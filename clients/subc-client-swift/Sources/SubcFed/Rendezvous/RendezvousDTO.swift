@@ -70,6 +70,12 @@ struct RdvFieldDecoder {
     }
 
     /// Reject any field that was not consumed during decoding.
+    ///
+    /// Of what the service sends, only registry rows, tombstones and the notices
+    /// in files of their own refuse unknown fields, because those decide who may
+    /// connect or what a person is shown. Everything else ignores them: a field
+    /// that the service adds must not keep every older app from connecting
+    /// (docs/rdv-wire.md §1.2).
     func finish() throws {
         for key in object.keys where !consumed.contains(key) {
             throw RdvJSONError.unknownField(key)
@@ -305,7 +311,6 @@ public struct RdvHelloChallenge: Sendable, Equatable {
             serverEphX25519Pubkey: try decoder.string("server_eph_x25519_pubkey"),
             expiresAtMs: try decoder.decimalString("expires_at_ms")
         )
-        try decoder.finish()
         return challenge
     }
 }
@@ -340,7 +345,6 @@ public struct RdvRefusal: Sendable, Equatable {
             message: try decoder.string("message"),
             retryAfterMs: try decoder.optionalDecimalString("retry_after_ms")
         )
-        try decoder.finish()
         return refusal
     }
 }
@@ -370,7 +374,6 @@ public struct RdvSignedEnvelope: Sendable, Equatable {
             payload: try decoder.object("payload"),
             signatureHex: try decoder.string("sig_hex")
         )
-        try decoder.finish()
         return envelope
     }
 }
@@ -403,7 +406,6 @@ public struct RdvRegistrySnapshot: Sendable, Equatable {
             devices.append(try RdvRegistryRow.decode(rowObject))
         }
         let snapshot = RdvRegistrySnapshot(serverSeq: try decoder.sequenceString("server_seq"), devices: devices)
-        try decoder.finish()
         return snapshot
     }
 }
@@ -428,7 +430,6 @@ public struct RdvRegistryDelta: Sendable, Equatable {
             device: try RdvRegistryRow.decode(decoder.object("device")),
             change: try decoder.rawRepresentable("change")
         )
-        try decoder.finish()
         return delta
     }
 }
@@ -458,7 +459,6 @@ public struct RdvDeviceJoined: Sendable, Equatable {
             device: try RdvRegistryRow.decode(decoder.object("device")),
             issuedAtMs: try decoder.decimalString("issued_at_ms")
         )
-        try decoder.finish()
         return notice
     }
 }
@@ -480,24 +480,41 @@ public struct RdvDeviceJoinedReceipt: Sendable, Equatable {
             serverSeq: try decoder.sequenceString("server_seq"),
             joinEventId: try decoder.string("join_event_id")
         )
-        try decoder.finish()
         return receipt
     }
 }
 
+/// `tombstone` (docs/rdv-wire.md §5.4): a device was removed from the account.
 public struct RdvTombstone: Sendable, Equatable {
     public let serverSeq: String
     public let x25519PubkeyHex: String
     public let enrollmentId: String
     public let generation: String
+    /// Orders this removal against the registry row of a device that joined
+    /// again with the same key. Without it, the removal holds for good.
+    public let supersessionGeneration: String?
     public let issuedAtMs: String
+    /// Whether the device removed itself. The service says so only to a
+    /// connection that asked for it, and nil means that nobody knows.
+    public let removedItself: Bool?
 
-    public init(serverSeq: String, x25519PubkeyHex: String, enrollmentId: String, generation: String, issuedAtMs: String) {
+    public init(serverSeq: String, x25519PubkeyHex: String, enrollmentId: String, generation: String,
+                supersessionGeneration: String? = nil, issuedAtMs: String, removedItself: Bool? = nil) {
         self.serverSeq = serverSeq
         self.x25519PubkeyHex = x25519PubkeyHex
         self.enrollmentId = enrollmentId
         self.generation = generation
+        self.supersessionGeneration = supersessionGeneration
         self.issuedAtMs = issuedAtMs
+        self.removedItself = removedItself
+    }
+
+    /// Whether `row` is a later enrollment of the same key. The service can
+    /// send an old removal again after the device has joined anew.
+    func isSuperseded(by row: RdvRegistryRow) -> Bool {
+        guard let removed = supersessionGeneration.flatMap(UInt64.init), let current = row.supersessionGeneration.flatMap(UInt64.init),
+              let enrollment = row.enrollmentID else { return false }
+        return enrollment != enrollmentId && current > removed
     }
 
     public static func decode(_ object: RdvJSONObject) throws -> RdvTombstone {
@@ -509,8 +526,13 @@ public struct RdvTombstone: Sendable, Equatable {
             x25519PubkeyHex: try decoder.string("x25519_pubkey_hex"),
             enrollmentId: try decoder.string("enrollment_id"),
             generation: try decoder.decimalString("generation"),
-            issuedAtMs: try decoder.decimalString("issued_at_ms")
+            supersessionGeneration: try decoder.optionalDecimalString("supersession_generation"),
+            issuedAtMs: try decoder.decimalString("issued_at_ms"),
+            removedItself: object["self"] == nil ? nil : try decoder.bool("self")
         )
+        guard tombstone.supersessionGeneration == nil || !tombstone.enrollmentId.isEmpty else {
+            throw RdvJSONError.missingField("enrollment_id")
+        }
         try decoder.finish()
         return tombstone
     }
@@ -528,7 +550,6 @@ public struct RdvResyncRequired: Sendable, Equatable {
         let type = try decoder.string("type")
         guard type == "resync_required" else { throw RdvJSONError.wrongType(field: "type") }
         let resync = RdvResyncRequired(serverSeq: try decoder.sequenceString("server_seq"))
-        try decoder.finish()
         return resync
     }
 }
@@ -543,18 +564,17 @@ public enum RdvEpochPushReason: String, Sendable, Equatable {
     case orgDissolved = "org_dissolved"
 }
 
-/// `epoch_push` (fed-core `pub struct EpochPush { pub jws: String }`,
-/// docs/rdv-wire.md §6.4.1). The wire shape is exactly
-/// `{"type":"epoch_push","jws":"<compact CKCRED JWS>"}` and NOTHING else. An
-/// epoch_push carries NO `server_seq`: it is a membership revocation for the
-/// receiving device's own org, not a peer-registry change, so it contributes
-/// no cursor advance and is excluded from gap detection (cursor advance is
-/// per-payload-kind; see `RdvSignedPayload.serverSeq`).
+/// `epoch_push` (docs/rdv-wire.md §6.4.1):
+/// `{"type":"epoch_push","jws":"<compact CKCRED JWS>","server_seq":"<n>"}`.
+/// It is a membership revocation for the receiving device's own org, not a
+/// peer-registry change, and takes its number in the sequence like every other
+/// signed payload.
 ///
 /// The compact JWS is carried verbatim. Its payload segment is parsed — NOT
 /// signature-verified — for the revocation claims
 /// `{typ:"epoch_push", org, account, new_epoch, reason}`.
 public struct RdvEpochPush: Sendable, Equatable {
+    public let serverSeq: String?
     public let jws: String
     public let org: String
     public let account: String
@@ -563,7 +583,8 @@ public struct RdvEpochPush: Sendable, Equatable {
     public let newEpoch: String
     public let reason: RdvEpochPushReason
 
-    public init(jws: String, org: String, account: String, newEpoch: String, reason: RdvEpochPushReason) {
+    public init(serverSeq: String? = nil, jws: String, org: String, account: String, newEpoch: String, reason: RdvEpochPushReason) {
+        self.serverSeq = serverSeq
         self.jws = jws
         self.org = org
         self.account = account
@@ -577,11 +598,9 @@ public struct RdvEpochPush: Sendable, Equatable {
         guard type == "epoch_push" else { throw RdvJSONError.wrongType(field: "type") }
         let jws = try decoder.string("jws")
         guard !jws.isEmpty else { throw RdvJSONError.missingField("jws") }
-        // deny-unknown-fields: the envelope carries `type` + `jws` and nothing
-        // else (in particular NO `server_seq`).
-        try decoder.finish()
         let claims = try parseClaims(jws: jws)
         return RdvEpochPush(
+            serverSeq: object["server_seq"] == nil ? nil : try decoder.sequenceString("server_seq"),
             jws: jws,
             org: claims.org,
             account: claims.account,
@@ -724,12 +743,9 @@ public enum RdvSignedPayload: Sendable, Equatable {
     case resyncRequired(RdvResyncRequired)
     case epochPush(RdvEpochPush)
 
-    /// The per-recipient contiguous server_seq this payload carries (§4), or
-    /// `nil` for a payload that carries NO sequence cursor. `epoch_push` carries
-    /// no `server_seq` (fed-core `EpochPush { jws }`): it is a membership
-    /// revocation, not a registry change, so it contributes no cursor advance
-    /// and is excluded from gap detection. Every other signed payload kind
-    /// carries `server_seq`.
+    /// The per-recipient contiguous server_seq this payload carries (§4). Every
+    /// signed payload takes one. An `epoch_push` from an older service can lack
+    /// it, and then it took none.
     public var serverSeq: String? {
         switch self {
         case .registrySnapshot(let value): return value.serverSeq
@@ -738,7 +754,7 @@ public enum RdvSignedPayload: Sendable, Equatable {
         case .deviceJoinedReceipt(let value): return value.serverSeq
         case .tombstone(let value): return value.serverSeq
         case .resyncRequired(let value): return value.serverSeq
-        case .epochPush: return nil
+        case .epochPush(let value): return value.serverSeq
         }
     }
 
@@ -911,7 +927,6 @@ public struct RdvRelayGrant: Sendable, Equatable {
             issuedAtMs: try decoder.decimalString("issued_at_ms"),
             expiresAtMs: try decoder.decimalString("expires_at_ms")
         )
-        try decoder.finish()
         return grant
     }
 }

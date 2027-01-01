@@ -135,6 +135,9 @@ struct HubFixture {
     fail_report: AtomicBool,
     review: AtomicBool,
     complete: AtomicBool,
+    /// Connected Devices doesn't know how to follow a pairing without a question.
+    always_asks: AtomicBool,
+    declines_unasked: AtomicBool,
     selected: Mutex<Option<Value>>,
     calls: Mutex<Vec<Value>>,
     enrollment: Mutex<Option<(u64, &'static str)>>,
@@ -160,7 +163,7 @@ impl HubFixture {
             }
             "catalog.list" => Some(json!({"op":op,"generation":1,"subc_ops":[],"modules":[{
                 "module_id":"callosum", "roles":[], "control_ops":[],
-                "capabilities":{"provides":["hub-set-after-pairing/v1"]}
+                "capabilities":{"provides": if self.always_asks.load(Ordering::SeqCst) { vec![] } else { vec!["hub-set-after-pairing/v1"] }}
             }]})),
             "supervisor.health_probe" => Some(
                 json!({"op":op,"module_id":body["module_id"],"status":"ok","metrics": {
@@ -175,6 +178,10 @@ impl HubFixture {
             "permissions.list_all" => result(json!({"modules":[]})),
             "callosum.hub_set" => {
                 self.calls.lock().unwrap().push(body["params"].clone());
+                if self.declines_unasked.load(Ordering::SeqCst) {
+                    return Some(json!({"refuses":{"code":"fed_hub_confirmation_required",
+                        "message":"Somebody has to confirm this."}}));
+                }
                 let hub = if body["params"]["self"] == true {
                     json!({"source":"self","fingerprint":LOCAL})
                 } else {
@@ -413,6 +420,32 @@ async fn setup_join_never_switches_a_computer_with_fonsos() {
         .asked()
         .iter()
         .any(|op| op == "hub.join_apply"));
+}
+
+/// A request without `after_pairing` opens "Verify it's you", and nobody may be there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn setup_join_leaves_what_needs_a_confirmation_to_the_person() {
+    let old = JoinFixture::new("join-old-devices").await;
+    old.membership(peers(true), None);
+    old.state.connected.store(true, Ordering::SeqCst);
+    old.state.always_asks.store(true, Ordering::SeqCst);
+    let rows = old.run(None, 0);
+    assert_eq!(rows.last().unwrap()["hub"]["state"], "question", "{rows:?}");
+    assert!(old.state.calls.lock().unwrap().is_empty());
+
+    let declined = JoinFixture::new("join-declined").await;
+    declined.membership(peers(true), None);
+    declined.state.connected.store(true, Ordering::SeqCst);
+    declined
+        .state
+        .declines_unasked
+        .store(true, Ordering::SeqCst);
+    let rows = declined.run(None, 0);
+    assert_eq!(rows.last().unwrap()["hub"]["state"], "question", "{rows:?}");
+    assert_eq!(
+        *declined.state.calls.lock().unwrap(),
+        [json!({"fingerprint":PEER,"after_pairing":true})]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

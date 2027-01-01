@@ -50,6 +50,8 @@ To go on with a Fonso of the lost computer, run `ck agents take <the Fonso's nam
 
 If the Fonso lived on that computer before and was moved away, it can't start there in this version, although `ck agents take` succeeds. Take another computer.
 
+**A memory or note that you delete for good** can stay readable in unused parts of Magic Context's database file on your computers until that space is used again. Agents and apps no longer find it. The next version overwrites it at once.
+
 ## Money
 
 **"Ask me first" at a spending limit, in Model Runner.** The card there allows exactly one more step, which is one reply of the model, and the next step asks again. If the Fonso should finish a longer piece of work, raise the limit on the Budgets page instead. In Claude Code, OpenCode and Pi, the card can also allow the whole message, up to the amount that it shows.

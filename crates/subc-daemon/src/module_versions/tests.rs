@@ -19,10 +19,17 @@ use crate::{
     router::{FrameSink, RouteCtx},
 };
 
+/// A copy of /bin/sleep fails where coreutils is one multi-call binary, which picks its
+/// utility from the file name. The native fixture sleeps for a numeric argument.
+#[cfg(unix)]
+fn sleep_program() -> PathBuf {
+    crate::config_gate::program::native_fixture_for_test()
+}
+
 #[cfg(target_os = "linux")]
 fn place_program(path: &Path, contents: &str) -> String {
     let staging = path.with_extension("next");
-    fs::copy("/bin/sleep", &staging).unwrap();
+    fs::copy(sleep_program(), &staging).unwrap();
     fs::OpenOptions::new()
         .append(true)
         .open(&staging)
@@ -234,7 +241,7 @@ async fn app_program_versions_follow_only_the_installers_direct_link() {
     for path in [old_target, new_target] {
         let file = root.join(path);
         fs::create_dir_all(file.parent().unwrap()).unwrap();
-        crate::program_place::tests::copy(Path::new("/bin/sleep"), &file);
+        crate::program_place::tests::copy(&sleep_program(), &file);
     }
     // Use an intact executable on macOS, where an appended marker would break its signature.
     let sha = format!(
@@ -270,7 +277,7 @@ async fn app_program_versions_follow_only_the_installers_direct_link() {
     // A replacement in the same app path must refresh the file identity even
     // when the link and receipt have not changed.
     let staged = root.join(old_target).with_extension("next");
-    crate::program_place::tests::copy(Path::new("/bin/sleep"), &staged);
+    crate::program_place::tests::copy(&sleep_program(), &staged);
     fs::rename(staged, root.join(old_target)).unwrap();
     let reads_before = observer.reads.digest_attempts;
     observer.sample(&handle);
@@ -301,7 +308,7 @@ async fn app_program_versions_follow_only_the_installers_direct_link() {
 
     let outside = Path::new("outside/ck-aft");
     fs::create_dir(root.join("outside")).unwrap();
-    crate::program_place::tests::copy(Path::new("/bin/sleep"), &root.join(outside));
+    crate::program_place::tests::copy(&sleep_program(), &root.join(outside));
     link_to(outside);
     publish
         .send(Arc::new(observer.sample(&handle)))

@@ -157,6 +157,9 @@ public struct DeviceAddChallenge: Sendable {
     public let action: Action
     public let requestID: DeviceApprovalValue
     public let transcript: DeviceApprovalTranscript
+    /// The device and its key that the service expects to sign. An app compares both with its own before it asks the person.
+    public let signerDeviceID: DeviceApprovalValue
+    public let signerKeyID: DeviceApprovalValue
     let challengeID: DeviceApprovalValue
 
     fileprivate struct Shown: Sendable {
@@ -189,13 +192,13 @@ public struct DeviceAddChallenge: Sendable {
             try approvalRequire(fingerprint == approval.fingerprint, "target_approval_fingerprint", .fingerprintMismatch)
         }
         // A phone has a key of its own for approvals, and `-` stands for a computer's.
-        let key = try object.ulid("actor_key_id").rawValue
+        signerKeyID = try object.ulid("actor_key_id")
+        signerDeviceID = try DeviceApprovalGrammar.hex32(object.string("approver_device_id"), field: "approver_device_id")
         let tag = action == .approve ? "ck-phone-device-add-v1" : "ck-phone-device-add-cancel-v1"
         let fields: [String] = try [
             tag, "account.cortexkit.io", shown.account, object.decimal("lifecycle_generation").rawValue, requestID.rawValue, firstMessage,
             fingerprint, DeviceAddComputer.metadataHash(name: shown.name, platform: shown.platform), network, wait,
-            DeviceApprovalGrammar.hex32(object.string("approver_device_id"), field: "approver_device_id").rawValue,
-            object.decimal("approver_generation", positive: true).rawValue, key, challengeID.rawValue,
+            signerDeviceID.rawValue, object.decimal("approver_generation", positive: true).rawValue, signerKeyID.rawValue, challengeID.rawValue,
             DeviceApprovalGrammar.nonce(object.string("nonce")).rawValue, object.decimal("expires_at_ms").rawValue,
         ]
         let built = fields.joined(separator: "|")

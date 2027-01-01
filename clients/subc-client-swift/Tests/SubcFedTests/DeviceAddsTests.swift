@@ -62,6 +62,8 @@ final class DeviceAddsTests: XCTestCase {
             guard case let .success(challenge) = try call.decodeReply(challenge("approve", network: network.rawValue), statusCode: 200) else {
                 return XCTFail("refused")
             }
+            XCTAssertEqual(challenge.signerDeviceID.rawValue, Self.phone)
+            XCTAssertEqual(challenge.signerKeyID.rawValue, "01ARZ3NDEKTSV4RRFFQ69G5FAW")
             let signature = try DeviceApprovalActionSigner.signForTesting(challenge.transcript, key: key)
             let decision = try DeviceAdds.decision(challenge, signature: signature)
             XCTAssertEqual(decision.path, "/v1/device/adds/\(Self.request)/approve")

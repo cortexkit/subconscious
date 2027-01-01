@@ -990,6 +990,14 @@ impl ControlHandler {
             detail["expected_back"] = serde_json::json!(expected_back);
         } else if update_hold_until_ms.is_some() {
             detail["expected_back"] = serde_json::json!(true);
+        } else if matches!(
+            status.state,
+            crate::supervise::ModuleState::Starting | crate::supervise::ModuleState::Running
+        ) && self.supervisor.has_yet_to_register(module_id)
+        {
+            // A process that is still on its way to registering needs no restart to serve,
+            // so the restart budget doesn't decide whether the module comes back.
+            detail["expected_back"] = serde_json::json!(true);
         } else if let Some(module) = module {
             match module.will_recover_after_connection_loss() {
                 Ok(expected_back) => detail["expected_back"] = serde_json::json!(expected_back),
@@ -1784,6 +1792,20 @@ impl ControlHandler {
             .map_err(|err| RouterError::backend(0, frame.header.corr, err.to_string()))?
         {
             None => {
+                let current = read_admission()?;
+                if crate::scopes::admission::registered_target(&current, &target_module_id)
+                    .is_some_and(|now| now.connection_id != registration.connection_id)
+                {
+                    return Ok(vec![self.route_open_refusal_frame(
+                        ctx,
+                        &caller,
+                        &frame,
+                        &target_module_id,
+                        "reloading",
+                        error_codes::MODULE_RELOADING,
+                        format!("module_id '{target_module_id}' was just replaced"),
+                    )?]);
+                }
                 return Ok(vec![self.inactive_registration_refusal_frame(
                     ctx,
                     &caller,

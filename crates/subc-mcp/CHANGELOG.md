@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.76
+
+- Built with subc-daemon 0.84.8. Nothing else changed.
+
 ## 0.2.75
 
 - Settings names are clearer: "Offer to apps", "What happens when it is used" and "App tools that CortexKit replaces".

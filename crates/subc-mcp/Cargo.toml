@@ -1,6 +1,6 @@
 [package]
 name = "subc-mcp"
-version = "0.2.75"
+version = "0.2.76"
 edition = "2021"
 license = "MIT"
 publish = false

@@ -3343,7 +3343,7 @@ fn doctor_warns_of_a_proxy_that_only_this_terminal_has() {
         .env("XDG_CONFIG_HOME", &settings)
         .env(PROXY.0, PROXY.1);
     let plain = text(&plain.output().unwrap().stdout).to_string();
-    assert!(plain.contains("CortexKit's parts go online without it.\n      Setup can save it for them, or you do it in Alfonso: Settings, CortexKit service.\n      Run: ck setup\n"), "{plain}");
+    assert!(plain.contains("CortexKit's parts go online without it.\n      Setup can save it for them.\n      Run: ck setup\n"), "{plain}");
     let warning = only_here(&[("ALL_PROXY", "http://me:tr0ub4dor@proxy.test:8080")]).unwrap();
     assert_eq!(warning["evidence"]["command"], Value::Null);
     assert!(warning["evidence"]["hint"]
@@ -3367,6 +3367,13 @@ fn doctor_warns_of_a_proxy_that_only_this_terminal_has() {
     let sign_in = r#"{"proxy": {"address": "http://me:tr0ub4dor@other.test:8080"}}"#;
     fs::write(&file, sign_in).unwrap();
     let unusable = finding("network.proxy_unusable", &[]).unwrap();
+    assert!(
+        unusable["evidence"]["hint"]
+            .as_str()
+            .unwrap()
+            .ends_with("Correct the proxy in the daemon.jsonc settings file."),
+        "{unusable}"
+    );
     let said = unusable["summary"].as_str().unwrap();
     assert!(said.ends_with("can't be used: /proxy/address must not have a name or password, because settings files don't keep secrets."), "{said}");
 }

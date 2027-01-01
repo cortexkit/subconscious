@@ -1487,7 +1487,7 @@ async fn an_update_that_the_service_cant_check() {
 
 /// What the terminal says about the module that an update leaves alone.
 fn left_out(verb: &str) -> String {
-    format!("Agent Foundational Toolkit {verb} updated. Settings protection is on, and the new file isn't a CortexKit release this computer can check. Approve it in Alfonso on the module's Settings page, then update again.")
+    format!("Agent Foundational Toolkit {verb} updated. Settings protection is on, and the new file isn't a CortexKit release this computer can check. Run ck upgrade again later.")
 }
 
 fn assert_waits(answer: &Value, module: &str, words: &str) {

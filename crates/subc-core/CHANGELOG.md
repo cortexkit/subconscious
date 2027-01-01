@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.25.80
+
+- On computers without Alfonso, `ck config status`, `ck doctor` and `ck upgrade` say what you can do in the terminal.
+
 ## 0.25.79
 
 - An update no longer waits three minutes and ends as unfinished while the computer that runs the message hub is switched off. It named the wrong fault, too: the message bus server had started.

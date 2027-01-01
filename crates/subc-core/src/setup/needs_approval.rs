@@ -14,6 +14,7 @@ use super::{
     components, local_mcp,
     model::{Component, UpgradeObserved, UpgradeOperation, UpgradeState, UpgradeTarget},
     owner_control, plan_upgrade,
+    presentation::alfonso_is_installed,
     release_index::ReleaseIndex,
     runtime,
     update_check::upgrade_target_index_path,
@@ -85,12 +86,14 @@ pub(crate) fn why(code: &str, file: &str) -> Option<String> {
     })
 }
 
-fn why_and_what_next(reason: &StoppedReason) -> String {
-    let next = match reason.code.as_str() {
-        codes::NEEDS_APPROVAL | codes::OLDER_VERSION => {
+fn why_and_what_next(reason: &StoppedReason, alfonso: bool) -> String {
+    let next = match (reason.code.as_str(), alfonso) {
+        (codes::NEEDS_APPROVAL | codes::OLDER_VERSION, true) => {
             "Approve it in Alfonso on the module's Settings page, then update again."
         }
-        codes::WITHDRAWN_VERSION => "Update again when there is a newer one.",
+        (codes::NEEDS_APPROVAL, false) => "Run ck upgrade again later.",
+        (codes::OLDER_VERSION, false) => "Run ck upgrade to install a newer version.",
+        (codes::WITHDRAWN_VERSION, _) => "Update again when there is a newer one.",
         _ => "Update again later.",
     };
     let file = if reason.code == codes::NEEDS_APPROVAL {
@@ -136,7 +139,7 @@ impl Group {
         when: When,
     ) -> Option<NeedsApproval> {
         if self.targets.contains(&target) {
-            return Some(self.named(reason, when));
+            return Some(self.named(reason, when, alfonso_is_installed()));
         }
         self.dependents
             .iter()
@@ -144,9 +147,14 @@ impl Group {
             .map(|(module, targets)| dependent(module, targets, when))
     }
 
-    fn named(&self, (module, reason): &(&'static str, StoppedReason), when: When) -> NeedsApproval {
+    fn named(
+        &self,
+        (module, reason): &(&'static str, StoppedReason),
+        when: When,
+        alfonso: bool,
+    ) -> NeedsApproval {
         let name = Component::module_name(None, module);
-        let (verb, why) = (when.verb(), why_and_what_next(reason));
+        let (verb, why) = (when.verb(), why_and_what_next(reason, alfonso));
         NeedsApproval {
             module_id: (*module).into(),
             name: name.into(),
@@ -165,12 +173,13 @@ impl Group {
         &self,
         reason: &(&'static str, StoppedReason),
         when: When,
+        alfonso: bool,
     ) -> impl Iterator<Item = NeedsApproval> + '_ {
         let dependents = self
             .dependents
             .iter()
             .map(move |(module, targets)| dependent(module, targets, when));
-        std::iter::once(self.named(reason, when)).chain(dependents)
+        std::iter::once(self.named(reason, when, alfonso)).chain(dependents)
     }
 }
 
@@ -362,13 +371,14 @@ fn waiting_parts_at(
         })
         .collect();
     let refused = refused_by_list(body, lists, index, |path| listed.get(path).cloned());
-    review_refusals(plan, observed, refused)
+    review_refusals(plan, observed, refused, alfonso_is_installed())
 }
 
 fn review_refusals(
     plan: &UpgradePlan,
     observed: &UpgradeObserved,
     mut refused: Vec<(String, StoppedReason)>,
+    alfonso: bool,
 ) -> Vec<NeedsApproval> {
     // Not seeing a current list here doesn't mean the service can't read one.
     refused.retain(|(_, reason)| reason.code != codes::RELEASE_LIST_MISSING);
@@ -380,7 +390,11 @@ fn review_refusals(
                 refusal(group, &refused, &observed.supervised_modules)?,
             ))
         })
-        .flat_map(|(group, reason)| group.all(&reason, When::Review).collect::<Vec<_>>())
+        .flat_map(|(group, reason)| {
+            group
+                .all(&reason, When::Review, alfonso)
+                .collect::<Vec<_>>()
+        })
         .collect()
 }
 
@@ -413,7 +427,7 @@ pub(super) fn sample(module: &'static str, target: UpgradeTarget, when: When) ->
         dependents: BTreeMap::new(),
     };
     let reason = StoppedReason::new(codes::NEEDS_APPROVAL, "");
-    group.named(&(module, reason), when)
+    group.named(&(module, reason), when, true)
 }
 
 #[cfg(test)]

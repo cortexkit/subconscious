@@ -738,7 +738,9 @@ impl SupervisorHandle {
     /// known of its registration then still belongs to the process before it.
     pub(crate) fn has_yet_to_register(&self, module: &str) -> bool {
         self.registration_launch(module, false)
-            .is_some_and(|spawn| spawn.launch_ready() && !spawn.registered())
+            .is_some_and(|spawn| {
+                !spawn.registered() && !spawn.nonce_registered.load(Ordering::Acquire)
+            })
     }
 
     #[cfg(test)]

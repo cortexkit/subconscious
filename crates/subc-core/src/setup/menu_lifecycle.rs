@@ -198,22 +198,27 @@ fn launch_command(path: &Path) -> Command {
         command.arg("-g").arg(bundle);
         return command;
     }
+    #[cfg_attr(windows, allow(unused_mut))]
     let mut command = Command::new(path);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
         command.process_group(0);
     }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const DETACHED_PROCESS: u32 = 0x0000_0008;
-        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-        command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
-    }
     command
 }
 
+/// The menu outlives `ck`. An ordinary child on Windows gets every handle that
+/// `ck` inherited, so a script that reads the output of `ck upgrade` through a
+/// pipe would wait until somebody quits the menu.
+#[cfg(windows)]
+fn launch(path: &Path) -> Result<(), String> {
+    subc_os::spawn_detached(path, &[])
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+}
+
+#[cfg(not(windows))]
 fn launch(path: &Path) -> Result<(), String> {
     let mut command = launch_command(path);
     #[cfg(target_os = "linux")]

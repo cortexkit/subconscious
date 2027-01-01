@@ -1,10 +1,11 @@
-use std::collections::VecDeque;
+use std::{collections::VecDeque, path::Path};
 
 use serde_json::{json, Value};
 
 use super::*;
 
 struct InventoryStub {
+    app: App,
     running: VecDeque<Value>,
     calls: Vec<&'static str>,
     paths: Vec<Option<Value>>,
@@ -13,6 +14,7 @@ struct InventoryStub {
 impl InventoryStub {
     fn new(running: impl Into<VecDeque<Value>>) -> Self {
         Self {
+            app: App::Pi,
             running: running.into(),
             calls: Vec::new(),
             paths: Vec::new(),
@@ -39,7 +41,7 @@ impl OwnAppsParts for InventoryStub {
                     self.running[0].clone()
                 };
                 Ok(
-                    json!({"apps": [{"harness": "pi", "version": "1.12.0", "config_dir": "/pi", "supported": true, "entry": {"file": "/pi/settings.json", "key": "packages", "value": "/loader/pi"}, "running": running}]}),
+                    json!({"apps": [{"harness": self.app.wire(), "version": "1.12.0", "config_dir": "/app", "supported": true, "entry": {"file": "/app/settings.json", "key": "packages", "value": "/loader/app"}, "running": running}]}),
                 )
             }
             "personal.check_app" => {
@@ -52,6 +54,53 @@ impl OwnAppsParts for InventoryStub {
     }
 }
 
+#[derive(Default)]
+struct Ui {
+    terminal: bool,
+    yes: bool,
+    questions: usize,
+    waiting: Vec<Vec<Waiting>>,
+}
+
+impl Interaction for Ui {
+    fn terminal(&self) -> bool {
+        self.terminal
+    }
+
+    async fn choose(
+        &mut self,
+        _: &[super::super::record::Claim],
+        _: Option<super::super::Search>,
+        _: super::super::pages::Survey,
+    ) -> Result<super::super::Search, Refusal> {
+        unreachable!("waiting only asks about the background service")
+    }
+
+    async fn ask_to_stop(&mut self) -> bool {
+        self.questions += 1;
+        self.yes
+    }
+
+    fn waiting(&mut self, rows: &[Waiting]) {
+        self.waiting.push(rows.to_vec());
+    }
+
+    fn progress(&mut self, _: &Movement) {}
+    fn changed(&mut self, _: &Path) {}
+}
+
+async fn wait(parts: &mut InventoryStub, ui: &mut Ui) -> Result<(), Refusal> {
+    let temp = tempfile::tempdir().unwrap();
+    let mut lock = Locked::acquire(temp.path()).ok().unwrap();
+    let app = parts.app;
+    let result = wait_closed(parts, &[app], &mut lock, ui, 1, "ck connect").await;
+    assert!(
+        lock.current().restart_services.is_empty(),
+        "the wait must not have attempted stop"
+    );
+    result
+}
+
 fn open() -> Value {
     json!([{"pid": 1, "folder": "folder\nwith\u{001b} controls", "kind": "window"}])
 }
@@ -59,36 +108,145 @@ fn open() -> Value {
 #[tokio::test(start_paused = true)]
 async fn waiting_only_reads_and_displays_safe_folder_names_until_the_app_is_closed() {
     let mut parts = InventoryStub::new([open(), json!([])]);
-    let mut showed = 0;
-    wait_closed(&mut parts, &[App::Pi], true, true, 10, |blocked| {
-        assert!(matches!(blocked, [Waiting::Open { app: App::Pi, names }] if names == &["folder?with? controls"]));
-        showed += 1;
-    }).await.unwrap();
-    assert_eq!(showed, 1);
+    let mut ui = Ui {
+        terminal: true,
+        ..Ui::default()
+    };
+    wait(&mut parts, &mut ui).await.unwrap();
+    assert_eq!(ui.waiting.len(), 1);
+    let [Waiting::Open(App::Pi, _)] = ui.waiting[0].as_slice() else {
+        panic!("expected an open Pi window")
+    };
+    assert_eq!(
+        ui.waiting[0][0].running_app().unwrap().folder.as_deref(),
+        Some("folder?with? controls")
+    );
     assert_eq!(parts.calls, ["personal.apps", "personal.apps"]);
 }
 
 #[tokio::test(start_paused = true)]
 async fn unknown_running_state_never_becomes_permission_even_without_legacy_plugins() {
     let mut parts = InventoryStub::new([Value::Null]);
-    let error = wait_closed(&mut parts, &[App::Pi], false, false, 10, |_| {
-        panic!("no terminal")
-    })
-    .await
-    .unwrap_err();
+    let error = require_closed(&mut parts, &[App::Pi], false, false)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "app_reopened");
+    let mut ui = Ui::default();
+    let error = wait(&mut parts, &mut ui).await.unwrap_err();
+    assert!(ui.waiting.is_empty());
     assert_eq!(error.code, "app_running_unknown");
-    assert_eq!(parts.calls, ["personal.apps"]);
+    assert_eq!(parts.calls, ["personal.apps", "personal.apps"]);
 }
 
 #[tokio::test(start_paused = true)]
 async fn wait_expires_with_a_distinct_code_and_does_not_signal_apps() {
     let mut parts = InventoryStub::new([open()]);
-    let error = wait_closed(&mut parts, &[App::Pi], false, true, 1, |_| {})
-        .await
-        .unwrap_err();
+    let error = wait(&mut parts, &mut Ui::default()).await.unwrap_err();
     assert_eq!(error.code, "apps_open_timeout");
     assert!(parts.calls.len() > 1);
     assert!(parts.calls.iter().all(|method| *method == "personal.apps"));
+}
+
+async fn background(
+    kind: &str,
+    busy: Option<bool>,
+    with_stop: bool,
+    with_start: bool,
+    yes: bool,
+) -> (Ui, Refusal) {
+    let temp = tempfile::tempdir().unwrap();
+    let program = temp.path().join("Open Code's service");
+    let mut row = json!({"pid":42,"kind":kind,"busy":busy,"folder":"workshop"});
+    if with_stop {
+        row["stop"] = json!([program, "service", "stop"]);
+    }
+    if with_start {
+        row["start"] = json!([program, "service", "start"]);
+    }
+    let mut parts = InventoryStub::new([json!([row])]);
+    parts.app = App::OpenCode;
+    let mut ui = Ui {
+        terminal: true,
+        yes,
+        ..Ui::default()
+    };
+    let error = wait(&mut parts, &mut ui).await.unwrap_err();
+    assert_eq!(error.code, "apps_open_timeout");
+    (ui, error)
+}
+
+#[tokio::test(start_paused = true)]
+async fn busy_service_is_not_stopped_even_with_yes() {
+    let (ui, _) = background("service", Some(true), true, true, true).await;
+    assert_eq!(ui.questions, 0);
+    assert_eq!(
+        ui.waiting[0][0].details(),
+        ["OpenCode is working in workshop"]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn service_with_unknown_activity_is_not_stopped_even_with_yes() {
+    let (ui, error) = background("service", None, true, true, true).await;
+    assert_eq!(ui.questions, 0);
+    assert!(error.sentence.contains("run this in a terminal:"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn user_started_server_is_not_stopped_even_with_yes() {
+    let (ui, _) = background("server", Some(false), true, true, true).await;
+    assert_eq!(ui.questions, 0);
+    assert_eq!(
+        ui.waiting[0][0].details(),
+        ["OpenCode, a server that you started yourself in workshop"]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn unknown_kind_and_service_without_stop_are_still_open() {
+    for (kind, with_stop) in [("service", false), ("other", true)] {
+        let (ui, error) = background(kind, Some(false), with_stop, true, true).await;
+        assert_eq!(ui.questions, 0);
+        assert!(!error.sentence.contains("run this in a terminal:"));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn missing_start_leaves_the_service_open_and_names_the_manual_stop() {
+    let (ui, error) = background("service", Some(false), true, false, true).await;
+    assert_eq!(ui.questions, 0);
+    assert!(error.sentence.contains("run this in a terminal:"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn not_now_does_not_repeat_the_question_while_the_service_is_unchanged() {
+    let (ui, error) = background("service", Some(false), true, true, false).await;
+    assert_eq!(ui.questions, 1);
+    assert!(ui.waiting.len() > 1, "the process was checked again");
+    let quoted_name = if cfg!(windows) {
+        "Open Code''s service' 'service' 'stop'"
+    } else {
+        "Open Code'\\''s service' 'service' 'stop'"
+    };
+    assert!(error.sentence.contains(quoted_name), "{}", error.sentence);
+}
+
+#[tokio::test(start_paused = true)]
+async fn consent_does_not_stop_a_service_that_became_busy() {
+    let temp = tempfile::tempdir().unwrap();
+    let program = temp.path().join("opencode");
+    let mut row = json!({"pid":42,"kind":"service","busy":false,"stop":[program,"service","stop"],"start":[program,"service","start"]});
+    let idle = json!([row]);
+    row["busy"] = json!(true);
+    let mut parts = InventoryStub::new([idle, json!([row]), json!([])]);
+    parts.app = App::OpenCode;
+    let mut ui = Ui {
+        terminal: true,
+        yes: true,
+        ..Ui::default()
+    };
+    wait(&mut parts, &mut ui).await.unwrap();
+    assert_eq!(ui.questions, 1);
 }
 
 #[tokio::test(start_paused = true)]

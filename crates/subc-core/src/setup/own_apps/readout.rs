@@ -6,7 +6,7 @@ use super::{
     connection::{Parts, Transport},
     driver::{recovery_error, validate_entry},
     entries, journal, offered,
-    protocol::{self, MoveRequest, MoveState, Progress, Refusal},
+    protocol::{self, MoveRequest, MoveState, PersonalApp, Progress, Refusal},
     record::{self, Marker},
     work::app_name,
 };
@@ -35,6 +35,42 @@ pub struct AppStatus {
     pub text: &'static str,
 }
 
+/// Which plugins an app loads when it starts.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Use {
+    Connected,
+    /// CortexKit's plugin, although CortexKit has no note that it switched the app.
+    WithoutNote,
+    OldPlugins,
+    NotConnected,
+}
+
+/// Read it from the app's settings and from CortexKit's note about the app.
+pub(super) fn use_of(root: &Path, app: entries::App, row: &PersonalApp) -> Result<Use, Refusal> {
+    if !row.supported {
+        return Ok(Use::NotConnected);
+    }
+    validate_entry(root, app, row)?;
+    let bytes = entries::read(&row.entry.file).map_err(|_| recovery_error())?;
+    let (old, installed) =
+        entries::inspect(bytes.as_deref(), app, &row.entry.value).map_err(|_| recovery_error())?;
+    let copied = bytes
+        .as_deref()
+        .map(|bytes| entries::copied_plugin(bytes, app, &row.entry.value))
+        .transpose()
+        .map_err(|_| recovery_error())?
+        .unwrap_or(false);
+    if copied && !installed {
+        return Ok(Use::WithoutNote);
+    }
+    Ok(match (installed, record::marker(root, app)?) {
+        (true, Some(Marker::NewPlugin)) => Use::Connected,
+        (true, _) => Use::WithoutNote,
+        (false, _) if old.aft || old.magic_context => Use::OldPlugins,
+        _ => Use::NotConnected,
+    })
+}
+
 pub async fn status(
     root: &Path,
     terminal: bool,
@@ -44,7 +80,7 @@ pub async fn status(
     let mut journal = journal::Journal::read(root).map_err(|_| recovery_error())?;
     if !journal.went_back.is_empty() {
         if let Ok(mut lock) = journal::Locked::acquire(root) {
-            super::back::retry_notices(&mut lock, &mut Parts { wire }).await?;
+            super::back::retry_notices(&mut lock, &mut Parts::new(wire, false)).await?;
             journal = lock.current().clone();
         }
     }
@@ -52,34 +88,16 @@ pub async fn status(
         .active
         .as_ref()
         .map(|active| active.position.step().number());
-    let mut parts = Parts { wire };
+    let mut parts = Parts::look_in(wire, terminal).await;
     let inventory = protocol::personal_apps(&mut parts, terminal).await?;
     let mut apps = Vec::new();
     for row in inventory.apps {
         let Some(app) = row.app() else { continue };
-        let (state, text) = if row.supported {
-            validate_entry(root, app, &row)?;
-            let bytes = entries::read(&row.entry.file).map_err(|_| recovery_error())?;
-            let (old, installed) = entries::inspect(bytes.as_deref(), app, &row.entry.value)
-                .map_err(|_| recovery_error())?;
-            let copied = bytes
-                .as_deref()
-                .map(|bytes| entries::copied_plugin(bytes, app, &row.entry.value))
-                .transpose()
-                .map_err(|_| recovery_error())?
-                .unwrap_or(false);
-            if copied && !installed {
-                apps.push(AppStatus { app: app_name(app), state: "incomplete", text: "This app already uses the CortexKit plugin, but CortexKit has no note of the switch. Run `ck doctor`." });
-                continue;
-            }
-            match (installed, record::marker(root, app)?) {
-                (true, Some(Marker::NewPlugin)) => ("connected", "Uses the CortexKit plugin"),
-                (true, _) => ("incomplete", "This app already uses the CortexKit plugin, but CortexKit has no note of the switch. Run `ck doctor`."),
-                (false, _) if old.aft || old.magic_context => ("old_plugins", "Uses the old plugins"),
-                _ => ("not_connected", "Not connected"),
-            }
-        } else {
-            ("not_connected", "Not connected")
+        let (state, text) = match use_of(root, app, &row)? {
+            Use::Connected => ("connected", "Uses the CortexKit plugin"),
+            Use::WithoutNote => ("incomplete", "This app already uses the CortexKit plugin, but CortexKit has no note of the switch. Run `ck doctor`."),
+            Use::OldPlugins => ("old_plugins", "Uses the old plugins"),
+            Use::NotConnected => ("not_connected", "Not connected"),
         };
         apps.push(AppStatus {
             app: app_name(app),
@@ -144,7 +162,7 @@ pub async fn report(
     let Some(done) = journal.completed.iter().rev().find(|row| row.moved_data) else {
         return Ok(());
     };
-    let mut parts = Parts { wire };
+    let mut parts = Parts::new(wire, false);
     let mut cursor = None;
     // Keep a finite bound even if a provider keeps producing new cursors.
     for _ in 0..10_000 {

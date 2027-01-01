@@ -8,6 +8,9 @@ use std::{
     time::Duration,
 };
 
+#[cfg(target_os = "linux")]
+#[path = "setup_stream/add_computer.rs"]
+mod add_computer;
 #[path = "setup_stream/bootstrap_expectation.rs"]
 mod bootstrap_expectation;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]

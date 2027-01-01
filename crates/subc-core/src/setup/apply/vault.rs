@@ -220,6 +220,18 @@ impl Auth<'_> {
         Ok(listing.credentials)
     }
 
+    /// Whether the vault can't read its own key, because the computer's store for
+    /// passwords is closed or refuses it. `ck auth` ends with 4 then.
+    pub(in crate::setup) fn key_store_is_closed(&mut self) -> bool {
+        matches!(
+            self.read_list(),
+            Err(ListError::Exit(CommandResult {
+                exit_code: Some(4),
+                ..
+            }))
+        )
+    }
+
     fn run(&mut self, args: &[String]) -> Result<CommandResult, String> {
         self.runner.run(&self.program.to_string_lossy(), args)
     }

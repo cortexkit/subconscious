@@ -177,10 +177,12 @@ public struct DeviceApprovalPush: Sendable, Equatable {
     public init(json: Data) throws {
         var fields = RdvFieldDecoder(try RdvJSONValue.parseObject(json))
         var aps = RdvFieldDecoder(try fields.object("aps"))
-        try approvalRequire(try aps.string("alert") == "A security action is waiting for review", "aps.alert")
+        let alert = try aps.string("alert")
         try aps.finish()
         kind = try fields.string("kind")
-        try approvalRequire(["device-approval-v1", "device-removal-v1", "device-merge-v1"].contains(kind), "kind")
+        try approvalRequire(["device-approval-v1", "device-removal-v1", "device-merge-v1", FedComputerAddedNotice.capability].contains(kind), "kind")
+        let text = kind == FedComputerAddedNotice.capability ? "A computer was added to your account" : "A security action is waiting for review"
+        try approvalRequire(alert == text, "aps.alert")
         noticeID = try DeviceApprovalGrammar.ulid(fields.string("notice_id"), field: "notice_id").rawValue
         try fields.finish()
     }

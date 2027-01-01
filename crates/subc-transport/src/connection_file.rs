@@ -629,16 +629,32 @@ fn candidates_and_data_homes(
         };
     #[cfg(not(target_os = "linux"))]
     let usual_runtime: Option<PathBuf> = None;
+    let temp_dir = env::temp_dir();
+    let mut temp_dirs = vec![temp_dir.as_path()];
+    if cfg!(windows) {
+        temp_dirs.extend(above_session_temp(&temp_dir));
+    }
     let candidates = ordered_candidates(
         explicit,
         env_named,
         runtime_dir.as_deref(),
         &data_paths,
-        &env::temp_dir(),
+        &temp_dirs,
         user_connection_token,
         usual_runtime.as_deref(),
     );
     (candidates, data_homes)
+}
+
+/// Windows Server gives every remote session a numbered folder of its own inside
+/// the account's temporary folder, such as `Temp\2`. The service starts outside
+/// of any such session and has its file in `Temp` itself.
+fn above_session_temp(temp_dir: &Path) -> Option<&Path> {
+    let name = temp_dir.file_name()?.to_str()?;
+    name.bytes()
+        .all(|byte| byte.is_ascii_digit())
+        .then(|| temp_dir.parent())
+        .flatten()
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -658,7 +674,7 @@ fn ordered_candidates(
     env_named: Option<&OsStr>,
     runtime_dir: Option<&OsStr>,
     data_paths: &[PathBuf],
-    temp_dir: &Path,
+    temp_dirs: &[&Path],
     temp_token: impl FnOnce() -> String,
     usual_runtime: Option<&Path>,
 ) -> Vec<PathBuf> {
@@ -695,10 +711,10 @@ fn ordered_candidates(
     for path in data_paths {
         push_unique(&mut candidates, path.clone());
     }
-    push_unique(
-        &mut candidates,
-        temp_dir.join(format!("subc-{}.connection.json", temp_token())),
-    );
+    let temp_name = format!("subc-{}.connection.json", temp_token());
+    for dir in temp_dirs {
+        push_unique(&mut candidates, dir.join(&temp_name));
+    }
     if let Some(dir) = usual_runtime.filter(|_| runtime_dir.is_none()) {
         push_unique(&mut candidates, dir.join(CONNECTION_FILE_NAME));
     }
@@ -718,7 +734,7 @@ fn discovery_candidates_with_environment(
         env_named,
         runtime_dir,
         data_paths,
-        temp_dir,
+        &[temp_dir],
         user_connection_token,
         None,
     )
@@ -1072,12 +1088,16 @@ mod discovery_vectors {
                     case.account.uid.unwrap().to_string()
                 }
             };
+            let mut temp_dirs = vec![case.temp_dir.as_path()];
+            if windows {
+                temp_dirs.extend(above_session_temp(&case.temp_dir));
+            }
             let actual = ordered_candidates(
                 case.explicit_path.as_deref(),
                 value("SUBC_CONNECTION_FILE"),
                 value("XDG_RUNTIME_DIR"),
                 &data_homes.ordered(),
-                &case.temp_dir,
+                &temp_dirs,
                 token,
                 usual_runtime.as_deref(),
             );

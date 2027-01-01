@@ -346,6 +346,58 @@ async fn route_open_failing_health_is_terminal_only_while_not_ready() {
     module.stop().await.unwrap();
 }
 
+/// Between a planned restart's new process and its registration, what is known of the
+/// module is still the old process's closed connection. With no crash restart left, the
+/// refusal used to say that the module isn't coming back, and callers gave up.
+#[tokio::test]
+async fn route_open_expects_back_a_started_process_that_has_yet_to_register() {
+    let registry = Arc::new(Registry::default());
+    let (supervisor, module) = recovery_module(
+        &registry,
+        "yet-to-register",
+        vec![("FAKE_AFT_NEVER_CONNECT".into(), "1".into())],
+        0,
+    );
+    let id = module.module_id().to_owned();
+    let handler = ControlHandler::new(Arc::clone(&registry)).with_supervisor(supervisor);
+    let verdict = || {
+        let detail = handler
+            .route_open_recovery_detail(&id, 1, None, None)
+            .unwrap()
+            .unwrap();
+        (detail["state"].clone(), detail["expected_back"].clone())
+    };
+    let (module_ctx, mut module_rx) = route_ctx(ConnectionId::new(2050));
+    hello_via_sink(
+        &handler,
+        &module_ctx,
+        &mut module_rx,
+        hello_frame(&id, PROTOCOL_VERSION, 1),
+    )
+    .await;
+    // It has registered, so only the restart budget could bring it back.
+    assert_eq!(verdict(), (json!("running"), json!(false)));
+
+    handler.cleanup_connection(module_ctx.connection_id).unwrap();
+    let previous = module.status().unwrap().spawn_generation;
+    module.restart(Some(0)).await.unwrap();
+    let started = tokio::time::timeout(Duration::from_secs(20), async {
+        while module.status().unwrap().spawn_generation <= previous
+            || module.status().unwrap().state != ModuleState::Running
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    assert!(
+        started.is_ok(),
+        "the supervisor should start a replacement: {:?}",
+        module.status()
+    );
+    assert_eq!(verdict(), (json!("running"), json!(true)));
+    module.stop().await.unwrap();
+}
+
 #[tokio::test]
 async fn route_open_registered_availability_refusals_report_supervised_recovery_only() {
     struct ReplacingLiveness(bool);

@@ -86,7 +86,7 @@
                 "default": 120000,
                 "description": "Milliseconds allowed for a request; zero uses the default",
                 "minimum": 0,
-                "title": "Request deadline (ms)",
+                "title": "Time limit for a request (milliseconds)",
                 "type": "integer",
                 "x-ck-apply": "live",
                 "x-ck-layers": [
@@ -162,7 +162,7 @@
                   "x-ck-path": "folder",
                   "x-ck-required": false
                 },
-                "title": "Folders",
+                "title": "Folders it may write to",
                 "type": "array",
                 "uniqueItems": true,
                 "x-ck-apply": "live",
@@ -186,7 +186,7 @@
                 "default": 300000,
                 "description": "Milliseconds before stopping an idle server; zero uses the default",
                 "minimum": 0,
-                "title": "Idle stop (ms)",
+                "title": "Stop when idle for (milliseconds)",
                 "type": "integer",
                 "x-ck-apply": "live",
                 "x-ck-layers": [
@@ -216,5 +216,5 @@
     "type": "object",
     "unevaluatedProperties": false
   },
-  "schema_digest": "sha256:53327f70bc9da2d0493ebdf8fed9576a81227b1c27ce196b94ed22efbe487c8b"
+  "schema_digest": "sha256:fcdbf136f9e56a0b8b3cdd61af6364f3e099d9eca8e2257b97ae230110ae96f8"
 }

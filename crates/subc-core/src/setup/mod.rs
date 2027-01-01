@@ -116,7 +116,7 @@ mod store_snapshot;
 mod synapse;
 pub(crate) use store_snapshot::{canonical_store_file, open_store_reader};
 #[doc(hidden)]
-pub use synapse::SynapseBackendCheck;
+pub use synapse::{marked_search_embedding, SynapseBackendCheck};
 pub(crate) mod systemd_unit;
 #[cfg(test)]
 mod test_downloads;
@@ -181,6 +181,8 @@ pub use apply::app_offer::AppOffer;
 pub use apply::data_directory;
 #[doc(hidden)]
 pub use apply::joining::{joins_other_computers, remember_computer};
+#[doc(hidden)]
+pub mod hub_join_later;
 #[doc(hidden)]
 pub use apply::share_keys::share_keys;
 pub(crate) use apply::user_home;

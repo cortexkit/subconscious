@@ -3426,11 +3426,15 @@ async fn assert_route_open_bind_grant_retries_after_registration_change(
     };
     assert_eq!(refusal.header.ty, FrameType::Error);
     let error = parse_error(refusal);
-    assert_eq!(error["code"], "target_unavailable", "{error}");
-    assert_eq!(error["message"], "module_id 'target' is not active");
-    assert!(subc_protocol::error_codes::is_retryable_route_open(
-        error["code"].as_str().unwrap()
-    ));
+    // A replacement that has registered proves a planned change: the caller only has to ask again.
+    let (code, message) = if replacement.is_some() {
+        ("module_reloading", "module_id 'target' was just replaced")
+    } else {
+        ("target_unavailable", "module_id 'target' is not active")
+    };
+    assert_eq!(error["code"], code, "{error}");
+    assert_eq!(error["message"], message);
+    assert!(subc_protocol::error_codes::is_retryable_route_open(code));
     assert!(module_rx.try_recv().is_err(), "no route.bind was relayed");
 }
 

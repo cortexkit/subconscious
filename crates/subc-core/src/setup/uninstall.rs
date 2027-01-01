@@ -479,6 +479,9 @@ pub fn uninstall<R: CommandRunner>(
     #[cfg(target_os = "macos")]
     super::desktop::forget_decline(inventory);
     super::apply::joining::forget(inventory);
+    if let Some(data_dir) = inventory.manifest().parent() {
+        super::hub_join_later::remove_from(data_dir)?;
+    }
 
     // A changed program keeps its inventory record. A removed bundle is reported
     // by its directory, which contains the program named in the record.

@@ -33,6 +33,12 @@ struct Fake<'a> {
     bus_is_configured: bool,
     /// Where the hub is after the join.
     hub_source: Value,
+    devices: Value,
+    own_hub: Option<HubStep>,
+    became_first: usize,
+    interactive: bool,
+    enrolled_at: Option<u64>,
+    scheduled: Vec<Option<u64>>,
 }
 
 impl<'a> Fake<'a> {
@@ -58,6 +64,12 @@ impl<'a> Fake<'a> {
             has_nothing: false,
             bus_is_configured: true,
             hub_source: json!("peer"),
+            devices: json!([]),
+            own_hub: None,
+            became_first: 0,
+            interactive: true,
+            enrolled_at: None,
+            scheduled: Vec::new(),
         }
     }
 }
@@ -66,8 +78,9 @@ impl Join for Fake<'_> {
     async fn read(&mut self, method: &str) -> Option<Value> {
         match method {
             callosum::DEVICES_READ => Some(
-                json!({"devices":[],"hub":{"source":self.hub_source},"self":{
+                json!({"devices":self.devices,"hub":{"source":self.hub_source},"self":{
                     "fingerprint":"fedcba9876543210fedcba9876543210","account_name":"New Mac","rendezvous":self.state,
+                    "account_joined_ms":self.enrolled_at,
                 }}),
             ),
             CANDIDATES_READ => Some(self.candidates.clone()),
@@ -103,8 +116,22 @@ impl Join for Fake<'_> {
         self.notices.push(line.to_owned());
     }
 
+    async fn become_first(&mut self) -> Option<HubStep> {
+        self.became_first += 1;
+        self.own_hub.take()
+    }
+
     fn cannot_confirm(&mut self) -> Option<String> {
         self.cannot_confirm.map(str::to_owned)
+    }
+
+    fn interactive(&self) -> bool {
+        self.interactive
+    }
+
+    fn retry_later(&mut self, _: &Enrollment, not_before: Option<u64>) -> bool {
+        self.scheduled.push(not_before);
+        true
     }
 }
 
@@ -204,6 +231,215 @@ async fn join_pair_exit_codes_leave_only_the_unfinished_steps() {
             assert_eq!(line, "Join your other computers: pair with Build box / join the hub. Run `ck setup join` to finish.");
         }
     }
+}
+
+fn added(works_with: &[(&str, bool)]) -> Added {
+    Added {
+        account_name: Some("olga@example.com".into()),
+        by: Some("iPhone".into()),
+        works_with: works_with
+            .iter()
+            .map(|(name, connected)| ((*name).to_owned(), *connected))
+            .collect(),
+        waits_until_ms: None,
+        accepted: true,
+    }
+}
+
+const IN_ACCOUNT: &str = "This computer is added to olga@example.com's account.";
+
+/// The yes on the other device was for everything: no list, no pairing, and no
+/// question about the hub on a computer that has nothing of its own.
+#[tokio::test]
+async fn join_after_a_scan_asks_nothing_more_on_a_computer_that_has_nothing() {
+    let hub = |target: Option<&str>| ck_hub::SetupHub {
+        paired: vec![
+            (BOX.into(), "Build box".into()),
+            (PC.into(), "Studio PC".into()),
+        ],
+        target: target.map(|id| ck_hub::SetupHubTarget {
+            fingerprint: id.into(),
+            via: id.into(),
+        }),
+        joined: false,
+    };
+    let works_with = [("Build box", true), ("Studio PC", false)];
+    let on = format!("{IN_ACCOUNT} Works with Build box. Studio PC connects when it's on.");
+    for (target, asked_for, said) in [
+        (Some(PC), PC, "This computer is on Studio PC's message hub."),
+        // Nobody has said yet which hub they use. The connected one leads to it.
+        (
+            None,
+            BOX,
+            "This computer is on your other computers' message hub.",
+        ),
+    ] {
+        let mut flow = Fake::new("connected", 2, &[], &[0]);
+        flow.devices =
+            json!([{"fingerprint":PC,"tunnel":"away"},{"fingerprint":BOX,"tunnel":"established"}]);
+        flow.has_nothing = true;
+        flow.hub = Some(hub(target));
+        let line = after(&mut flow, Outcome::Added(added(&works_with))).await;
+        assert_eq!(line, format!("{on} {said}"));
+        assert!(flow.questions.is_empty());
+        assert_eq!(
+            flow.commands,
+            [["hub", "join", asked_for, "--after-pairing"]]
+        );
+    }
+
+    // With projects of its own, the computer is asked, and can say no.
+    let mut flow = Fake::new("connected", 2, &[1], &[]);
+    flow.hub = Some(hub(Some(PC)));
+    let line = after(&mut flow, Outcome::Added(added(&works_with))).await;
+    assert_eq!(flow.questions.len(), 1);
+    assert_eq!(flow.questions[0].title, "Join the message hub");
+    assert!(flow.commands.is_empty());
+    assert!(
+        line.ends_with(
+            "isn't on your other computers' message hub yet. Run `ck setup join` to finish."
+        ),
+        "{line}"
+    );
+}
+
+/// Trying the hub now would only wait and fail.
+#[tokio::test]
+async fn join_after_a_scan_leaves_the_hub_while_nobody_can_be_reached() {
+    let mut waits = added(&[("Build box", false)]);
+    waits.waits_until_ms = Some(1_798_740_900_000);
+    let mut waits_alone = waits.clone();
+    waits_alone.works_with.clear();
+    let off = format!(
+        "{IN_ACCOUNT} Build box connects when it's on. Then run `ck setup join` to finish."
+    );
+    for (has_nothing, added, end) in [
+        (
+            true,
+            waits.clone(),
+            "After that, run `ck setup join` to use your other computers' message hub here, too.",
+        ),
+        (
+            false,
+            waits,
+            "After that, run `ck setup join` to use your other computers' message hub here, too.",
+        ),
+        (true, added(&[("Build box", false)]), &off),
+        (true, waits_alone, "It goes on by itself then."),
+    ] {
+        let mut flow = Fake::new("connected", 1, &[], &[]);
+        flow.has_nothing = has_nothing;
+        let line = after(&mut flow, Outcome::Added(added)).await;
+        assert!(line.ends_with(end), "{line}");
+        assert!(flow.questions.is_empty() && flow.commands.is_empty() && flow.notices.is_empty());
+        assert!(
+            flow.scheduled.is_empty(),
+            "the enrollment time was not reported"
+        );
+        // The others are only out of reach, so this computer doesn't become the hub.
+        assert_eq!(flow.became_first, 0);
+    }
+}
+
+#[tokio::test]
+async fn join_after_a_scan_saves_the_wait_on_an_empty_computer() {
+    let mut flow = Fake::new("connected", 1, &[], &[]);
+    flow.has_nothing = true;
+    flow.enrolled_at = Some(123_456);
+    let mut waits = added(&[("Build box", false)]);
+    waits.waits_until_ms = Some(1_798_740_900_000);
+    let line = after_adding(&mut flow, &waits).await;
+    assert!(line.ends_with(JOINS_LATER), "{line}");
+    assert_eq!(flow.scheduled, [waits.waits_until_ms]);
+    assert!(flow.commands.is_empty());
+}
+
+#[tokio::test]
+async fn join_for_the_window_lists_all_candidates_when_no_hub_is_known() {
+    let mut flow = Fake::new("connected", 2, &[], &[]);
+    flow.interactive = false;
+    flow.hub = Some(ck_hub::SetupHub {
+        paired: vec![(PC.into(), "Studio".into()), (BOX.into(), "Studio".into())],
+        ..Default::default()
+    });
+    let result = after_accepting(&mut flow, &added(&[("Studio", true)])).await;
+    let Hub::Question { choices, .. } = result.hub else {
+        panic!("a person's choice is needed")
+    };
+    assert_eq!(
+        choices
+            .iter()
+            .map(|choice| choice.to.as_str())
+            .collect::<Vec<_>>(),
+        [BOX, PC]
+    );
+    assert_ne!(choices[0].name, choices[1].name);
+    assert!(choices
+        .iter()
+        .all(|choice| choice.name.starts_with("Studio")));
+    assert!(flow.questions.is_empty() && flow.commands.is_empty());
+}
+
+/// Somebody who began with the phone has no other computer that could be the hub.
+#[tokio::test]
+async fn join_after_a_scan_makes_a_computer_that_is_alone_its_own_hub() {
+    let done = super::super::HUB_COMPLETED;
+    let not_done = "Message-bus hub: not done — the message bus did not answer.";
+    for (step, end) in [
+        (
+            Some(HubStep::Completed { message: done }),
+            format!("{IN_ACCOUNT} {done}"),
+        ),
+        (
+            Some(HubStep::Failed {
+                message: not_done.into(),
+            }),
+            format!("{IN_ACCOUNT} {not_done}"),
+        ),
+        (None, IN_ACCOUNT.to_owned()),
+    ] {
+        let mut flow = Fake::new("connected", 0, &[], &[]);
+        flow.own_hub = step;
+        assert_eq!(after(&mut flow, Outcome::Added(added(&[]))).await, end);
+        assert_eq!(flow.became_first, 1);
+        assert!(flow.questions.is_empty() && flow.commands.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn join_with_a_code_ends_with_what_is_true() {
+    for (outcome, end) in [
+        (
+            Outcome::LeavesByCommand("Run `ck account logout` in a terminal.".into()),
+            "Run `ck account logout` in a terminal.",
+        ),
+        (
+            Outcome::Later,
+            "Add this computer to your others: run `ck setup join`.",
+        ),
+        (
+            Outcome::NotConfirmed,
+            "Run `ck setup join` and press Go on, so that this computer works with your others.",
+        ),
+        (
+            Outcome::AlreadyAdded(Some("olga@example.com".into())),
+            "This computer is in olga@example.com's account already.",
+        ),
+    ] {
+        let mut flow = Fake::new("connected", 1, &[], &[]);
+        flow.has_nothing = true;
+        assert_eq!(after(&mut flow, outcome).await, end);
+        assert!(flow.questions.is_empty() && flow.commands.is_empty());
+    }
+
+    // Without a code, and after the sign-in, the pairing one by one follows.
+    let mut flow = Fake::new("not_enrolled", 1, &[1], &[]);
+    after(&mut flow, Outcome::WithoutCode).await;
+    assert_eq!(flow.questions[0].title, "Sign in to join");
+    let mut flow = Fake::new("waiting_for_approval", 1, &[1], &[]);
+    after(&mut flow, Outcome::SignedIn).await;
+    assert_eq!(flow.questions.len(), 1);
+    assert_eq!(flow.questions[0].title, "Pair with a computer");
 }
 
 /// On a computer with nothing of its own, the pairing is the last thing that the

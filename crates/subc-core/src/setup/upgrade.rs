@@ -1489,6 +1489,8 @@ pub struct SystemUpgradeBackend {
     planned_from: BTreeMap<String, String>,
     supervised_modules: BTreeSet<String>,
     left_stopped: BTreeSet<String>,
+    /// The vault can't read its key, so nothing that needs the vault can be set up.
+    keyring_is_closed: bool,
     approval: approval::Approval,
     rollback: RollbackRule,
     in_place: in_place::InPlace,
@@ -1780,6 +1782,7 @@ impl SystemUpgradeBackend {
             planned_from: BTreeMap::new(),
             supervised_modules: BTreeSet::new(),
             left_stopped: BTreeSet::new(),
+            keyring_is_closed: false,
             approval: approval::Approval::default(),
             rollback: RollbackRule::default(),
             in_place: in_place::InPlace::default(),
@@ -2699,6 +2702,22 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
             &mut *self.runner,
             super::upgrade_executor::RESTART_COMPLETION_TIMEOUT,
         )?;
+        // Somebody whose desktop logs in by itself has a closed keyring, and the vault
+        // can't read its key then. Everything else can still be updated.
+        let mut vault = super::apply::vault::Auth {
+            program: &auth,
+            runner: &mut *self.runner,
+            wait: std::thread::sleep,
+        };
+        if vault.key_store_is_closed() {
+            let detail = format!(
+                "This computer's {} isn't open, so the message bus could not be given its keys. Log out, log in with your password, then run ck setup",
+                if cfg!(target_os = "macos") { "keychain" } else { "keyring" }
+            );
+            self.keyring_is_closed = true;
+            self.lines.completed(detail.clone());
+            return Ok((false, detail));
+        }
         let (changed, detail) = super::message_plane::grant_keys(&auth, &mut *self.runner)?;
         self.lines.completed(detail.clone());
         let installed = self
@@ -2737,6 +2756,14 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
             return Ok((
                 false,
                 "The Credential Vault isn't running, so the message bus could not be set up. Run ck setup when it runs again".into(),
+            ));
+        }
+        // The step before has said what to do.
+        if self.keyring_is_closed {
+            return Ok((
+                false,
+                "The Credential Vault can't read its key, so the message bus could not be set up"
+                    .into(),
             ));
         }
         self.publish_index_once()?;
@@ -4444,6 +4471,7 @@ pub(super) mod tests {
             planned_from: BTreeMap::new(),
             supervised_modules: BTreeSet::new(),
             left_stopped: BTreeSet::new(),
+            keyring_is_closed: false,
             approval: approval::Approval::default(),
             rollback: RollbackRule::default(),
             in_place: Default::default(),
@@ -4714,6 +4742,7 @@ pub(super) mod tests {
             planned_from: BTreeMap::new(),
             supervised_modules: BTreeSet::new(),
             left_stopped: BTreeSet::new(),
+            keyring_is_closed: false,
             approval: approval::Approval::default(),
             rollback: RollbackRule::default(),
             in_place: Default::default(),
@@ -5193,6 +5222,7 @@ exit 1
             planned_from: BTreeMap::new(),
             supervised_modules: ["aft".to_string()].into_iter().collect(),
             left_stopped: BTreeSet::new(),
+            keyring_is_closed: false,
             approval: approval::Approval::default(),
             rollback: RollbackRule::default(),
             in_place: Default::default(),
@@ -5264,6 +5294,7 @@ exit 1
             planned_from: BTreeMap::new(),
             supervised_modules: BTreeSet::new(),
             left_stopped: BTreeSet::new(),
+            keyring_is_closed: false,
             approval: approval::Approval::default(),
             rollback: RollbackRule::default(),
             in_place: Default::default(),

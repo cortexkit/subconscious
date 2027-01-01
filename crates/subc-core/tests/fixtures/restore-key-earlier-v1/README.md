@@ -1,0 +1,1 @@
+`cases.json` is a byte-for-byte copy of what the Credential Vault's own command answered in the vault's tests, with made-up recovery keys, when a backup opens with an earlier recovery key. It contains neither words nor key bytes. Copy it again when the vault's answers change; don't edit it here.

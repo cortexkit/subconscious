@@ -231,6 +231,15 @@ mod tests {
             "{not_asked}"
         );
         assert!(not_asked.ends_with("then try again."), "{not_asked}");
+        let no_password = CkError::rejected_frame(
+            br#"{"code":"approval_surface_unavailable","message":"m","detail":{"reason":"account_without_password"}}"#,
+        );
+        let no_password = refusal(no_password, false, &Value::Null, None).to_string();
+        assert!(
+            no_password.starts_with("Nobody could be asked: this account has no password")
+                && no_password.ends_with(NOTHING),
+            "{no_password}"
+        );
         let file = "CortexKit doesn't accept `key` in ~/aft.jsonc, because it doesn't fill in {env:…} or {file:…}.";
         let refused = text(
             "stamp_needs_review",

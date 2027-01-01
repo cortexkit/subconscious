@@ -892,6 +892,11 @@ uses the following fields (`?` here denotes an optional key):
 | `module.config_project_scan_incomplete` | `modules:[string]` (ids of the modules whose project settings could not all be checked). One finding for the computer, with the owner `ck` |
 | `<layer>.timed_out`, `<layer>.check_failed` | `check:string`, `module:string\|null`, `message:string` |
 
+Doctor reports a refused user setting once, not once for every project that
+inherits it. A project view is left out when it repeats the user view's refusal
+for the same file and setting, or for the same setting when neither view names
+a file. Refusals from different project files are reported separately.
+
 `Manager` is `running`, `loaded`, `not_loaded` or `unknown`. `Marker` is
 `present`, `absent`, `stale` or `unknown`. `MemoryKind` is `phys_footprint`,
 `resident_set` or `windows_working_set`. An `ExitRecord` is
@@ -1246,6 +1251,7 @@ older `ck` without the stream.
 | `prompt` | `sentence` announcing a system prompt. The person answers on the computer; no stream command can answer it. When one settings approval covers both Setup's changes and other waiting changes, `other_changes` is an additional array of display lines, one for each of those other changes. Show it with the announcement. |
 | `prompt_end` | The last announced prompt was answered or is gone. |
 | `secret_needed` | `id`, `kind` (`recovery_words`), `title`, `body` (an array of sentences) and `word_count` (24). |
+| `add_computer` | `way`: `code` to start `ck account login --pair --json --new`, or `sign_in` to offer account sign-in instead. Sent once in an applying install when the person chose to add this computer to their others and the Credential Vault, Connected Devices, and CortexKit account are ready. |
 | `notice` | `text`, a notice to keep visible. |
 | `summary_note` | `kind` and `text`, with optional `lines` (further sentences shown under that one note). Kinds are `safety_level` (the chosen level's result), `recovery_key` (continue in Sign-ins & keys in the app), `join_computers` (join the other computers in the app), or `text` (just show the sentence). A successful safety result, including one where the settings already matched, has the level's explanatory `lines`; a decline, timeout, unavailable result, or failure does not. On timeout, `text` says that nobody answered. Show unknown kinds as text. |
 | `nothing_changed` | Nothing was applied: the person declined the plan, left the checklist, or chose the installed set. |
@@ -1263,6 +1269,13 @@ stream does not list the Alfonso desktop app as missing. A vault that needs
 its password ends the run with `vault_locked` before a plan is shown. A kept
 `account` part has an ordinary `keep` row and a `done` result; it counts even
 though it is a command, not a running module.
+
+Setup does not start the account program for the application or wait for it.
+Released CortexKit account versions before 0.1.12 always give `way: "sign_in"`.
+If an `add_computer` event doesn't arrive, a required part wasn't ready or the
+person didn't choose to add this computer. The `join_computers` summary note
+still comes when Setup offers to join. Skip it if the computer has already been
+added. The account program's code is never in the Setup stream.
 
 A part that is installed but doesn't answer its health check or reports a
 failure still ends with `state: "done"` and `text: "installed"`. That event also
@@ -1345,16 +1358,53 @@ move to continue, the existing stream may include:
 
 | Type | Additional fields |
 |---|---|
-| `question` | `kind: "connect_move"`, `"connect_search"`, or `"connect_project_plugins"`, using a single `choice` index. `"connect_projects"` uses `select: "many"`, `continue: "Continue"`, and a `choices` array of indexes. None are initially selected. Unselected project file model choices are not carried over. |
-| `connect_waiting` | `apps`, containing the names of the apps Setup is waiting for. Setup never closes an app. |
+| `question` | `kind: "connect_move"`, `"connect_search"`, `"connect_project_plugins"`, or `"connect_stop_service"`, using a single `choice` index. `"connect_stop_service"` offers `End it` (0) and `Not now` (1) for the idle OpenCode background service. `"connect_projects"` uses `select: "many"`, `continue: "Continue"`, and a `choices` array of indexes. None are initially selected in that checklist. Unselected project file model choices are not carried over. |
+| `connect_waiting` | `apps`, containing the names of the apps Setup is waiting for, and `details`, lines to show the person. `running` lists the processes Setup found as `{app, pid, folder, kind, busy, stop?, start?}`. `kind` is `window`, `server` (started by the person), `service` (OpenCode's background service), or `unknown`. `busy` is `true`, `false`, or `null` when the service did not say. When available, `stop` and `start` are arrays with the absolute program path followed by its arguments. The reader does not run them. |
 | `connect_progress` | `projects`, `chats`, and `messages`; each is a `[done, total]` array or null when the count isn't available. |
 | `connect_model_download` | `done_bytes` and `total_bytes`, or null if not yet known. |
 | `connect_projects_left` | `projects`, labels of projects whose choices from project settings were not used. |
-| `notice` | Also used for waiting for a Settings approval, a local file that changed, and the result of the switch. |
+| `notice` | Also used for waiting for a Settings approval, a local file that changed, a service command that did not work, and the result of the switch. |
 
 The [connect samples](../vectors/ck-connect-v1/README.md) show these events.
 The stream does not take a search key as input. A project folder shown to a
 person is a display label, never a path that an event reader should access.
+
+### `ck.setup.join/v1`
+
+```text
+ck setup join --continue --json
+```
+
+After the person chooses **Continue** on the add-computer page, this command
+confirms the computer in CortexKit account and sets up its message hub. If the
+Setup stream is still open, run `ck account devices accept --json` when the person
+presses Continue and run this command after Setup's `end`. While Setup or an update is changing
+this computer, it answers `refused` with `setup_running`.
+
+The command asks no questions and can be run again without undoing completed
+steps. Each line is a flushed UTF-8 JSON object with `schema: "ck.setup.join/v1"`
+and `event`. Ignore unknown events and members. The last line is `done` or
+`refused`; without either line the outcome is unknown.
+
+| Event | Members and meaning |
+|---|---|
+| `accepted` | The press counts. |
+| `working` | `sentence`: the message hub is being set up. This can take minutes. |
+| `done` | The account program's `account`, `account_name` (display name or null), `works_with` (an array of `{name, connected}`), and `waits_until_ms` (Unix time in milliseconds or null). `hub` has `state` and a `sentence` to show the person. |
+| `refused` | `code`, `message` and optional `causes`. Show the message and offer a retry. With `not_in_account`, return to the first page. With `account_update_required`, update CortexKit account before retrying. |
+
+| `hub.state` | Meaning |
+|---|---|
+| `this_computer` | This is the account's hub and the shared registry is on. |
+| `shared` | This computer is on the other computers' message hub. |
+| `later` | No other computer is reachable yet, or the safety wait hasn't passed. A computer without its own Fonsos or projects retries by itself; otherwise `sentence` says what's left. |
+| `question` | A person needs to look before proceeding. `choices` has one or more objects with `to` (the command's computer target) and `name` (the name to show). If there is more than one, let the person choose, then run `ck hub join <to> --stream`. |
+| `failed` | The computer is still added. `sentence` says what happened and how to continue. |
+
+Exit codes: 0 for `done`, 4 for `refused`, 3 when the service can't be reached,
+and 2 for wrong use. Use `ck setup join` for a terminal session.
+The [samples](../vectors/ck-setup-join-v1/README.md) show each outcome.
+The service alone uses `--retry` with `--continue --json`: it only checks for a hub and never counts as the press.
 
 ### `ck.connect/v1`
 
@@ -1365,11 +1415,16 @@ folder paths. The write command returns `state`, `step`, `sentence`, `code`
 and `exit_code`; `key_left_in` names an old local file when an old copy of a
 key remains, `missing_keys` lists reserved vault IDs, not key values, and
 `projects_left` lists display labels for project-file choices not brought over.
+`notices`, when present, includes warnings such as a failure to start OpenCode
+again. That warning does not change `exit_code`.
 Exit 0 means the switch completed or was declined before changing the apps;
 2 is usage or not offered; 3 is service unavailable; 4 is a refusal, rollback
 or an unconfirmed outcome (check `state` and `code`); 5 means the apps did not
-close within `--wait`; 130 means the person stopped the run. `--yes` never
-answers a Settings protection approval or accepts project file model choices.
+close within `--wait`; 130 means the person stopped the run. `--yes` lets
+`ck connect` and `ck disconnect` end an idle OpenCode background service when
+CortexKit can start it again. It does not end a window, a server the person
+started, or a service that is working or did not say whether it is working.
+It never answers a Settings protection approval or accepts project file model choices.
 
 When Setup offers both `search_models` and `speech_models`, it asks about search
 first and waits for both answers before starting either download. In
@@ -1468,7 +1523,8 @@ says how to do it later.
 **PowerShell 7 on Windows** (since `ck` 0.25.42). Windows' sandbox can't start the
 PowerShell that comes with Windows. When Agent Foundational Toolkit finds neither PowerShell 7 nor Git
 Bash, its doctor asks for the step `aft.powershell`, and setup installs PowerShell 7 with
-winget. The component, the action, the question's kind, `headings` and the states are
+winget. Until then, the commands of its Fonsos run without limits, or not at all where a
+person has chosen a sandbox for them. The component, the action, the question's kind, `headings` and the states are
 those from above. Without winget, setup offers nothing, and the module's finding only
 informs. These things differ:
 
@@ -2140,7 +2196,7 @@ the member is `null`. Each entry is
 | `operator_prompt` | false | It can't be asked because the account has no password, or because polkit isn't there. |
 | `operator_prompt` | true | Programs may look into each other: commands get no saved keys, and Alfonso's window stays empty where it is installed. |
 | `operator_prompt` | true | Agent Foundational Toolkit misses bubblewrap, and setup can install it on this system. |
-| `operator_prompt` | true | Agent Foundational Toolkit misses PowerShell 7 on this Windows, and setup can install it with winget. Until then, Fonsos can't run commands there. |
+| `operator_prompt` | true | Agent Foundational Toolkit misses PowerShell 7 on this Windows, and setup can install it with winget. Until then, CortexKit can't keep the commands of its Fonsos within their limits there. |
 | `safety_level` | true | No safety level is in force, and nobody was asked for one. |
 | `settings_protection` | true | Settings protection has never been on, and setup can turn it on. The cause code is `unfinished_settings_protection`. |
 | `recovery_key` | false | This computer has no recovery key, a change of it isn't finished, or the person's computers keep different ones. The app makes the key. |
@@ -2554,6 +2610,11 @@ one, the planning stream stops with the `needs_recovery_key` or
 `recovery_key_wrong` cause and `changed: false`. `--list --json` reports the
 refusal on stderr and exits with status 1. Run `ck restore` in a terminal to
 enter the recovery key; it never appears in JSON or stream output.
+
+If the vault's part of a restore needs an earlier recovery key,
+`ck restore --status --json` passes on the vault's cause `recovery_key_earlier` with
+`needs_key_id: {id}`, or without that value if the backup doesn't say the ID.
+Run `ck restore --continue <run>` in a terminal to type the key or to go on without it.
 
 A running restore has no stream of its own. Whoever shows one reads
 [`restore.watch`](control-plane.md#restore-runs). `ck restore --status [<run>] --json`

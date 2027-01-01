@@ -10,7 +10,7 @@ use super::{
     live_settings::Live,
     machine::{self, Outcome},
     offered,
-    pages::{self, Pages, Presentation},
+    pages::{self, Pages, Presentation, StopApproval},
     protocol::{self, MoveRequest, Refusal},
     work::app_name,
 };
@@ -44,7 +44,7 @@ pub struct Connect {
 pub fn needs_resume(root: &Path) -> Result<bool, Refusal> {
     offered()?;
     let journal = Journal::read(root).map_err(|_| recovery_error())?;
-    Ok(journal.active.is_some() || journal.back.is_some())
+    Ok(journal.active.is_some() || journal.back.is_some() || !journal.restart_services.is_empty())
 }
 
 /// A stopped connection is separate from the installation. Upgrade only reads
@@ -130,9 +130,34 @@ pub(super) async fn connect_in(
         )
         .await;
     }
-    super::preflight::check(wire, options.search).await?;
-    super::back::retry_notices(&mut lock, &mut Parts { wire }).await?;
+    if options.apps.is_empty()
+        && !options.from_setup
+        && lock.current().active.is_none()
+        && !lock.current().restart_services.is_empty()
+    {
+        let mut parts = Parts::look_in(wire, ui.terminal()).await;
+        super::service::restart(&mut lock, &mut parts, ui).await;
+        let sentence = if lock.current().restart_services.is_empty() {
+            "OpenCode is running again."
+        } else {
+            "CortexKit couldn't start OpenCode again."
+        };
+        return Ok(Connect::new("unchanged", 0, None, sentence.into(), None));
+    }
+    let service_environment = match super::preflight::check(wire, options.search).await {
+        Ok(service_environment) => service_environment,
+        Err(error) => {
+            super::service::restart(&mut lock, &mut Parts::new(wire, false), ui).await;
+            return Err(error);
+        }
+    };
+    let mut parts = Parts::new(wire, service_environment);
+    if let Err(error) = super::back::retry_notices(&mut lock, &mut parts).await {
+        super::service::restart(&mut lock, &mut parts, ui).await;
+        return Err(error);
+    }
     if !lock.current().went_back.is_empty() {
+        super::service::restart(&mut lock, &mut parts, ui).await;
         return Err(Refusal::new(
             "went_back_pending",
             super::back_pages::NOTICE_PENDING,
@@ -145,7 +170,7 @@ pub(super) async fn connect_in(
             .flatten()
             .is_some_and(|file| file.own_apps_only());
     let mut live = Live {
-        wire: Parts { wire },
+        wire: parts,
         root,
         manifest: &manifest,
         config,
@@ -159,6 +184,11 @@ pub(super) async fn connect_in(
     let mut pages = Pages {
         ui,
         yes: options.yes,
+        stop_approval: if options.yes {
+            StopApproval::Yes
+        } else {
+            StopApproval::Ask
+        },
         last_waiting: Vec::new(),
     };
     let mut driver = Driver {
@@ -178,6 +208,7 @@ pub(super) async fn connect_in(
     })
     .await;
     drop(driver);
+    super::service::restart(&mut lock, &mut live.wire, ui).await;
     let step = lock
         .current()
         .active
@@ -219,6 +250,9 @@ pub(super) async fn connect_in(
                         show_unmoved_chats(&mut live.wire, ui, &done.id, &apps).await;
                     }
                 }
+            }
+            if let Some(sentence) = live.own_chats_sentence() {
+                pages::notice(ui, sentence);
             }
             if let Some(path) = &live.key_left_in {
                 pages::notice(ui, format!("Your search key is in CortexKit's vault now. It also still stands in {path}, where the old plugin kept it. Delete it there when you don't need the old plugin any more."));

@@ -21,9 +21,9 @@ pub(super) fn document() -> Value {
             "tools": object("Tools", "Tool policy", json!({
                 "default_enabled": boolean("Expose tools by default", "Expose tools without an override", Some(true)),
                 "overrides": map("Tool overrides", "Overrides by tool name", object("Tool", "Tool override", json!({
-                    "enabled": boolean("Expose", "Expose this tool", None),
+                    "enabled": boolean("Offer to apps", "Expose this tool", None),
                     "description": leaf(json!({"type":"string"}), "Description", "Replace the provider's tool description"),
-                    "mode": leaf(json!({"type":"string", "enum":["forward", "ack_only"], "default":"forward"}), "Call handling", "Forward calls or acknowledge them locally"),
+                    "mode": leaf(json!({"type":"string", "enum":["forward", "ack_only"], "default":"forward"}), "What happens when it is used", "Forward calls or acknowledge them locally"),
                     "upfront": boolean("Show before search", "Expose this tool before search", None),
                 }))),
             })),
@@ -33,7 +33,7 @@ pub(super) fn document() -> Value {
     let mut app = layer;
     app["replace_groups"] = leaf(
         json!({"type":"array", "items": leaf(json!({"type":"string"}), "Tool group", "Name of an app tool group.")}),
-        "Groups to replace",
+        "App tools that CortexKit replaces",
         "Use CortexKit tools instead of these groups of app tools. Set this in user settings only.",
     );
     properties["harness"] = map(

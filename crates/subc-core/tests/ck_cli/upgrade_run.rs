@@ -1276,11 +1276,39 @@ fn upgrade_run_from_a_terminal_command_can_be_followed_too() {
     assert_eq!(phases(&said), ["download", "install", "check"]);
     assert_eq!(said.last().unwrap()["upgrade"]["result"], "updated");
     assert_texts_are_for_people(&said);
-    let human = install.run(&index, &["upgrade", "--last"]);
+    let last = install.last(&index);
+    assert_eq!(last["run_id"], id);
+    let started =
+        chrono::DateTime::from_timestamp_millis(last["started_at_ms"].as_i64().unwrap()).unwrap();
+    #[cfg(unix)]
+    let started = started.with_timezone(&chrono::FixedOffset::west_opt(8 * 3600).unwrap());
+    #[cfg(windows)]
+    let started = started.with_timezone(&chrono::Local);
+    let started = started.format("%Y-%m-%d %H:%M:%S %:z");
+    let summary = |args: &[&str]| {
+        let mut command = install.command(&index, args);
+        // Check a local time that differs from UTC even on a runner set to UTC.
+        #[cfg(unix)]
+        command.env("TZ", "Etc/GMT+8");
+        command.output().unwrap()
+    };
+    let human = summary(&["upgrade", "--last"]);
+    assert_exit(&human, 0);
     assert_eq!(
         text(&human.stdout),
-        format!("Last update: {id}. It succeeded.\n")
+        format!("Last update: {started}. It succeeded.\n")
     );
+    for args in [
+        ["upgrade", "--last", "--verbose"],
+        ["--verbose", "upgrade", "--last"],
+    ] {
+        let verbose = summary(&args);
+        assert_exit(&verbose, 0);
+        assert_eq!(
+            text(&verbose.stdout),
+            format!("Last update: {started}. It succeeded.\nRun ID: {id}\n")
+        );
+    }
 }
 
 #[test]

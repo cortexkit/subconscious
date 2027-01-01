@@ -7,11 +7,14 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use subc_core::window::{UndoAction, UndoAnswer, UndoProgress, UndoReport, UndoRequest};
+use subc_core::{
+    setup::{own_apps::NextPlugin, presentation::SetupLog},
+    window::{UndoAction, UndoAnswer, UndoProgress, UndoReport, UndoRequest},
+};
 
 use super::{
     super::{
-        app_cli, running_executable,
+        app_cli, connect_cli, running_executable,
         stack_cli::apart::{self, DETACHED},
     },
     in_place, progress, CkError, Undo,
@@ -58,12 +61,33 @@ pub(super) async fn run(subc: Option<&Path>, action: Undo, json: bool) -> Result
     } else {
         eprintln!("{}", answer.text);
     }
+    if answer.app_plugin_went_back {
+        name_open_apps(subc, json).await;
+    }
     if answer.exit == 0 {
         Ok(())
     } else {
         Err(CkError::RenderedExit {
             exit_code: answer.exit,
         })
+    }
+}
+
+/// Name the person's own apps that run the undone plugin until they start again.
+async fn name_open_apps(subc: Option<&Path>, json: bool) {
+    let log = |reason: &str| {
+        let written = SetupLog::create()
+            .and_then(|mut log| log.line(reason).map_err(|error| error.to_string()));
+        if let Err(error) = written {
+            tracing::debug!(%error, %reason, "the undo has no log");
+        }
+    };
+    for sentence in connect_cli::still_open(subc, NextPlugin::Earlier, log).await {
+        if json {
+            eprintln!("{sentence}");
+        } else {
+            println!("{sentence}");
+        }
     }
 }
 
@@ -94,10 +118,10 @@ async fn undo(subc: Option<&Path>, json: bool) -> Result<UndoAnswer, CkError> {
         Ok(request) => request,
         Err(answer) => return Ok(answer),
     };
-    let _hold = if super::super::connect_cli::OFFERED && request.own_apps().is_some() {
+    let _hold = if connect_cli::OFFERED && request.own_apps().is_some() {
         let root = subc_core::setup::data_directory().map_err(CkError::Message)?;
         Some(
-            super::super::connect_cli::before_removal(
+            connect_cli::before_removal(
                 &root,
                 request.own_apps(),
                 None,

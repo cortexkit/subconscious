@@ -215,7 +215,7 @@ mod module_dots {
             let (pixels, frame) = pixels(&data.to_vec());
             assert_eq!(frame.color_type, png::ColorType::Rgba);
             assert_eq!((frame.width, frame.height), (36, 36));
-            expected.check_picture(&pixels, 2);
+            expected.check_picture(&pixels, 2.0);
         }
     }
 }

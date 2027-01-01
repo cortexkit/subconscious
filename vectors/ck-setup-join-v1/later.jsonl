@@ -1,0 +1,2 @@
+{"event":"accepted","schema":"ck.setup.join/v1"}
+{"account":"example-account","account_name":"person@example.test","event":"done","hub":{"sentence":"This computer starts using your other computers' message hub by itself once one of them can be reached.","state":"later"},"schema":"ck.setup.join/v1","waits_until_ms":null,"works_with":[{"connected":false,"name":"Studio"}]}

@@ -252,6 +252,7 @@ struct FailingService {
     log: PathBuf,
     restarts: Rc<Cell<u32>>,
     enabled: bool,
+    logged_exits: usize,
 }
 
 impl CommandRunner for FailingService {
@@ -265,11 +266,12 @@ impl CommandRunner for FailingService {
                 (true, String::new())
             }
             ["--user", "start", _] => {
-                let now = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%S%.3fZ");
+                let now = chrono::Utc::now() + chrono::TimeDelta::milliseconds(1);
+                let now = now.format("%Y-%m-%dT%H:%M:%S%.3fZ");
                 fs::create_dir_all(self.log.parent().unwrap()).unwrap();
                 fs::write(
                     &self.log,
-                    format!("{now} ERROR subc: subc-core failed error=\"port 8757 in use on loopback 127.0.0.1: Address already in use (os error 98); set the port in config\"\n"),
+                    format!("{now} ERROR subc: subc-core failed error=\"port 8757 in use on loopback 127.0.0.1: Address already in use (os error 98); set the port in config\"\n").repeat(self.logged_exits),
                 )
                 .unwrap();
                 (true, String::new())
@@ -304,6 +306,15 @@ impl CommandRunner for FailingService {
 
 #[test]
 fn setup_stops_waiting_for_a_service_that_systemd_gave_up_on_and_says_why() {
+    setup_reports_service_start_failure(1, 3);
+}
+
+#[test]
+fn setup_stops_waiting_after_three_logged_exits_before_the_manager_gives_up() {
+    setup_reports_service_start_failure(3, 0);
+}
+
+fn setup_reports_service_start_failure(logged_exits: usize, manager_polls: u32) {
     use crate::setup::presentation::{self, PartState, SetupEvent};
 
     let root = ScratchDir::new("setup-service-gave-up");
@@ -326,6 +337,7 @@ fn setup_stops_waiting_for_a_service_that_systemd_gave_up_on_and_says_why() {
         )),
         restarts: Rc::clone(&restarts),
         enabled: false,
+        logged_exits,
     });
     backend.active_part = Some(Component::Core);
     backend.inventory.start_transaction().unwrap();
@@ -352,8 +364,8 @@ fn setup_stops_waiting_for_a_service_that_systemd_gave_up_on_and_says_why() {
     assert!(started.elapsed() < std::time::Duration::from_secs(30));
     assert_eq!(
         restarts.get(),
-        3,
-        "one answer per poll until systemd gave up"
+        manager_polls,
+        "how many times Setup had to ask systemd if it had given up"
     );
     assert_eq!(
         *states.lock().unwrap(),

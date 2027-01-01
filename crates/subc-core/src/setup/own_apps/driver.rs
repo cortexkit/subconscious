@@ -48,6 +48,10 @@ pub(super) trait Interaction {
         survey: Survey,
     ) -> Result<Search, Refusal>;
     fn waiting(&mut self, blocked: &[Waiting]);
+    async fn ask_to_stop(&mut self) -> bool {
+        false
+    }
+    fn notice(&mut self, _sentence: &str) {}
     fn progress(&mut self, movement: &Movement);
     fn changed(&mut self, path: &Path);
 }
@@ -347,7 +351,12 @@ impl<P: SettingsParts, I: Interaction> Actions for Driver<'_, P, I> {
         self.approved = approved.cloned();
     }
 
-    async fn apply(&mut self, step: Step, active: &Active) -> Result<(), Failure> {
+    async fn apply(
+        &mut self,
+        step: Step,
+        active: &Active,
+        lock: &mut super::journal::Locked,
+    ) -> Result<(), Failure> {
         if step == Step::Look {
             return self.look(active).await.map_err(Into::into);
         }
@@ -393,10 +402,10 @@ impl<P: SettingsParts, I: Interaction> Actions for Driver<'_, P, I> {
                 work::wait_closed(
                     self.parts,
                     &work.apps(),
-                    self.ui.terminal(),
-                    true,
+                    lock,
+                    self.ui,
                     self.wait_minutes,
-                    |waiting| self.ui.waiting(waiting),
+                    "ck connect",
                 )
                 .await?;
             }

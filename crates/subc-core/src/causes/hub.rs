@@ -109,7 +109,7 @@ definitions! {
     UNFINISHED_CONFIRM_NEEDS_SERVICE, "unfinished_confirm_needs_service", SETTINGS, "The part of Linux that asks for a password is not available. Ask the administrator to install it.";
     UNFINISHED_CONFIRM_NOT_SET_UP, "unfinished_confirm_not_set_up", SETTINGS, "This computer cannot ask whether it is you yet. Finish verification setup.";
     UNFINISHED_CONFIRM_OUTDATED, "unfinished_confirm_outdated", SETTINGS, "You can confirm only at this computer's own screen until verification setup is updated. Finish setting it up.";
-    UNFINISHED_POWERSHELL, "unfinished_powershell", NOT_FOUND, "PowerShell 7 is missing, so Fonsos cannot run commands. Finish setup to install it.";
+    UNFINISHED_POWERSHELL, "unfinished_powershell", NOT_FOUND, "PowerShell 7 is missing, so CortexKit cannot keep the commands of your Fonsos within their limits. Finish setup to install it.";
     UNFINISHED_RANKING_MODEL, "unfinished_ranking_model", NOT_FOUND, "Search finds by meaning but cannot use its second model to sort results. Finish setup to download it.";
     UNFINISHED_RECOVERY_KEY_CHANGE, "unfinished_recovery_key_change", WAIT, "A recovery key change is not finished yet. Review your recovery key.";
     UNFINISHED_RECOVERY_KEY_CONFLICT, "unfinished_recovery_key_conflict", SETTINGS, "Your computers keep different recovery keys. Review which keys are kept.";

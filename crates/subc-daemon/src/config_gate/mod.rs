@@ -431,19 +431,10 @@ impl PendingPlan {
     }
 }
 
-/// The row that says which of a module's programs has checked the settings.
-const REVIEWED_PROGRAM: &str = "reviewed_program";
-
 impl PendingPlan {
     /// The rows of policy that a person decides about.
-    ///
-    /// After an update, the next plan has a row for each module whose newer program has
-    /// checked the settings. That program was approved, or is a CortexKit release, before it
-    /// ran, and a new one would have its launch in the plan. So these rows only keep the
-    /// record up to date, and a question about the rest of the plan needn't name them.
     fn decided_rows(&self) -> impl Iterator<Item = &serde_json::Value> {
-        let rows = &self.view.plan.changeset.policy_changes;
-        rows.iter().filter(|row| row["path"] != REVIEWED_PROGRAM)
+        self.view.plan.changeset.policy_changes.iter()
     }
 
     /// Whether a person would find nothing in the plan. A file that was saved
@@ -889,18 +880,12 @@ impl ConfigGate {
                 } else {
                     reviewed_build::identity(&candidate, module)
                 };
-                if let Some(previous) = record.get(module).filter(|previous| **previous != program)
-                {
-                    if projects.is_some() {
-                        user_modules.insert(module.clone());
-                    }
-                    changeset.policy_changes.push(serde_json::json!({
-                        "module_id": module,
-                        "path": REVIEWED_PROGRAM,
-                        "old": previous,
-                        "new": program,
-                        "reason": "approved configuration re-reviewed by the module's newly approved program",
-                    }));
+                // No row in `policy_changes` says so: a person doesn't decide about it, and
+                // Alfonso up to 0.5.0 offers no answer for a plan with a row that it can't
+                // show. So after an update, no change of a settings file could be approved
+                // there.
+                if projects.is_some() && record.get(module).is_some_and(|last| *last != program) {
+                    user_modules.insert(module.clone());
                 }
                 record.insert(module.clone(), program);
             }

@@ -7047,7 +7047,7 @@ async fn describing_an_unknown_ref_answers_not_live_with_the_owners_state() {
     let owner_view = &run.results[1]["ok"];
     assert_eq!(owner_view["status"], "not_live", "{:?}", run.results);
     assert_eq!(owner_view["scope_epoch"], Value::Null);
-    assert_eq!(owner_view["owner_synced"], true);
+    assert_eq!(owner_view["owner_synced"], true, "{:?}", run.results);
     assert_eq!(owner_view["owner_configured"], true);
     assert_eq!(owner_view["scope"], Value::Null);
 

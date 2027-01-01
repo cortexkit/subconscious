@@ -2764,6 +2764,13 @@ pub(super) fn explain_decline(
         Some((message, detail)) if error.code == "approval_declined" => {
             GateError::new(&error.code, message).with_wire_detail(detail)
         }
+        // Why this computer couldn't ask, where the person can change it: for
+        // example an account without a password, or an earlier question that is still open.
+        _ if error.code == "approval_surface_unavailable" => match outcome.what_to_change() {
+            Some((reason, message)) => GateError::new(&error.code, message)
+                .with_wire_detail(serde_json::json!({"reason": reason})),
+            None => error,
+        },
         _ => error,
     };
     if matches!(

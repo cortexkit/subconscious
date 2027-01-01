@@ -1,0 +1,3 @@
+{"event":"accepted","schema":"ck.setup.join/v1"}
+{"event":"working","schema":"ck.setup.join/v1","sentence":"Setting up the message hub. This can take some minutes…"}
+{"account":"example-account","account_name":"person@example.test","event":"done","hub":{"sentence":"Could not read the join report. Try again shortly. Run `ck hub status` to check the join, or `ck hub join --cancel` to go back if the join is still pending.","state":"failed"},"schema":"ck.setup.join/v1","waits_until_ms":null,"works_with":[{"connected":true,"name":"Studio"}]}

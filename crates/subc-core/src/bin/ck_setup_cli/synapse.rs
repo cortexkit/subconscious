@@ -27,6 +27,7 @@ const DOWNLOAD_WINDOW: Duration = Duration::from_secs(60 * 60);
 const UNSUPPORTED: &str = "This computer has no graphics hardware Local AI Engine can use, so search works by exact words.";
 const UNCERTAIN: &str = "Setup couldn't decide whether Local AI Engine can run here. Search works by exact words for now. Setup will check again next time.";
 const CATALOG_UNAVAILABLE: &str = "Setup couldn't find local models it can use. Search works by exact words for now. Setup will check again next time.";
+const PROCESSOR_ONLY: &str = "This computer has no graphics card that the Local AI Engine can use. Search by meaning can run on the processor instead. Voice messages on this computer and better sorted results need a graphics card.";
 
 pub(super) async fn offer(
     session: &SetupSession,
@@ -35,6 +36,7 @@ pub(super) async fn offer(
     offer_search: bool,
     offer_speech: bool,
     check: SynapseBackendCheck,
+    fresh_engine: bool,
 ) -> Result<(), CkError> {
     if let Some(reason) = unavailable_reason(&check) {
         if offer_search {
@@ -46,8 +48,8 @@ pub(super) async fn offer(
         return Ok(());
     }
     let search = if offer_search {
-        if let Some(notice) = check.experimental_notice() {
-            presentation::limited(COMPONENT, notice);
+        if let Some(notice) = search_hardware_notice(&check, fresh_engine) {
+            presentation::emit(notice);
         }
         choose_search(session, connection, may_ask).await?
     } else {
@@ -71,6 +73,23 @@ pub(super) async fn offer(
         speech.start(connection).await;
     }
     Ok(())
+}
+
+fn search_hardware_notice(check: &SynapseBackendCheck, fresh_engine: bool) -> Option<SetupEvent> {
+    if let Some(notice) = check.experimental_notice() {
+        Some(SetupEvent::Part {
+            component: COMPONENT,
+            state: PartState::Limited {
+                reason: notice.into(),
+            },
+        })
+    } else if fresh_engine && *check == SynapseBackendCheck::ProcessorOnly {
+        Some(SetupEvent::Notice {
+            line: PROCESSOR_ONLY.into(),
+        })
+    } else {
+        None
+    }
 }
 
 async fn choose_search(
@@ -185,7 +204,9 @@ async fn ctrl_c() {
 
 fn unavailable_reason(check: &SynapseBackendCheck) -> Option<Cow<'static, str>> {
     match check {
-        SynapseBackendCheck::Usable | SynapseBackendCheck::UsableExperimental => None,
+        SynapseBackendCheck::Usable
+        | SynapseBackendCheck::UsableExperimental
+        | SynapseBackendCheck::ProcessorOnly => None,
         SynapseBackendCheck::Unsupported => Some(UNSUPPORTED.into()),
         SynapseBackendCheck::Blocked(reason) => Some(
             format!("{reason} Until then, search works by exact words. Setup will check again next time.")
@@ -232,7 +253,7 @@ fn deferred_download_lines(offer: &Offer) -> impl Iterator<Item = (String, Strin
     .chain(
         offer
             .downloads()
-            .map(|model| (later_command(model.id), model.name.clone())),
+            .map(|model| (later_command(&model.id), model.name.clone())),
     )
 }
 
@@ -450,7 +471,7 @@ fn report_download(model: &Model, result: Result<(), DownloadError>) {
                     "download failed"
                 }
             };
-            let command = later_command(model.id);
+            let command = later_command(&model.id);
             summary_note(
                 format!("{name}: {reason}. To retry, run `{command}`."),
                 format!("{name}: {reason}. See the log, then try the download again."),
@@ -467,7 +488,7 @@ async fn download_offer(
 ) -> bool {
     let mut installed = true;
     for model in offer.downloads() {
-        let result = time::timeout(DOWNLOAD_WINDOW, download(client, model.id, &mut progress))
+        let result = time::timeout(DOWNLOAD_WINDOW, download(client, &model.id, &mut progress))
             .await
             .unwrap_or(Err(DownloadError::TimedOut));
         installed &= result.is_ok();

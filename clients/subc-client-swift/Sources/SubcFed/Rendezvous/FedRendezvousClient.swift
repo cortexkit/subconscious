@@ -112,6 +112,9 @@ public actor FedRendezvousClient {
         /// service can replay a notice across sessions; handle `noticeID`
         /// idempotently if the app persists or presents a notification.
         public var accountDeletionNotice: (@Sendable (FedAccountDeletionNotice) throws -> Void)?
+        /// Install alongside `DeviceCapabilitiesUpdate.computerAdded`. The same rules as for `accountDeletionNotice`: return after accepting
+        /// the notice, throw to leave it unacknowledged, and expect one `noticeID` more than once.
+        public var computerAddedNotice: (@Sendable (FedComputerAddedNotice) throws -> Void)?
         /// Called once when this enrolled client's state becomes `.accountDeleted`.
         public var onAccountDeleted: (@Sendable () -> Void)?
 
@@ -764,7 +767,16 @@ public actor FedRendezvousClient {
             guard let notice = try? FedAccountDeletionNotice(envelope.payload) else {
                 return skipUnreadableNotice(envelope.payload)
             }
-            return await processAccountDeletionNotice(notice, accept: accept)
+            return await processNotice(notice.serverSeq, accept: { try accept(notice) }, receipt: notice.encodeReceipt)
+        }
+        if case .string(let type)? = envelope.payload["type"], FedComputerAddedNotice.isNoticeType(type) {
+            guard let accept = configuration.computerAddedNotice else {
+                return passOverNotice(envelope.payload)
+            }
+            guard let notice = try? FedComputerAddedNotice(envelope.payload) else {
+                return skipUnreadableNotice(envelope.payload)
+            }
+            return await processNotice(notice.serverSeq, accept: { try accept(notice) }, receipt: notice.encodeReceipt)
         }
 
         // The envelope's signature has already verified, so these bytes genuinely
@@ -894,23 +906,22 @@ public actor FedRendezvousClient {
         }
     }
 
-    private func processAccountDeletionNotice(
-        _ notice: FedAccountDeletionNotice,
-        accept: @Sendable (FedAccountDeletionNotice) throws -> Void
+    private func processNotice(
+        _ serverSeq: String, accept: @Sendable () throws -> Void, receipt: (_ seq: String) throws -> String
     ) async -> ReadLoopOutcome? {
         guard !quarantined, let stream else { return nil }
-        let disposition = classifyCursor(notice.serverSeq)
+        let disposition = classifyCursor(serverSeq)
         do {
             switch disposition {
             case .uninitialized: return nil
             case .gap: return .needsResync
-            case .apply: try accept(notice)
+            case .apply: try accept()
             case .dropped: break
             }
             // Like approval receipts, a duplicate uses a fresh client seq; no
             // receipt outbox is needed because the service replays after the barrier.
             sessionSeq += 1
-            try await sendControl(.text(try notice.encodeReceipt(seq: String(sessionSeq))), on: stream)
+            try await sendControl(.text(try receipt(String(sessionSeq))), on: stream)
             if case .apply = disposition { advanceCursor() }
             return nil
         } catch {

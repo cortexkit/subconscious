@@ -341,6 +341,9 @@ fn operator_request(argv: &[OsString]) -> Early {
             json = true;
             continue;
         }
+        if path == "setup join" && matches!(flag.as_ref(), "--continue" | "--retry") {
+            continue;
+        }
         if domain == "help" && flag != "--subc" {
             topic.push(arg.clone());
             continue;

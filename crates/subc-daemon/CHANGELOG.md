@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.84.9
+
+- After an update, a plan has no row any more for each part whose new version looked at the approved settings (`policy_changes` with the path `reviewed_program`). Nobody decides about them, and Alfonso up to 0.5.0 offers no "Approve" for a plan with such a row. What the plan records stays in `apply_plan.reviewed_programs`.
+- A module that is being restarted is expected back, also in the moment when its new process has started and not registered yet. A waiting call was told that the module had stopped, and gave up.
+
+## 0.84.8
+
+- A new computer starts using the message hub of the other computers by itself, once one of them can be reached: every ten minutes the service runs `ck setup join --continue --retry --json`, as long as `ck` has left a note that this is still to do.
+
+## 0.84.7
+
+- When nobody could be asked about a change of the settings, the refusal says why: for example, that this account has no password. It said that another question had perhaps taken its place.
+
 ## 0.84.6
 
 - In a restore, a part finds its empty undo folder already when it prepares its data.

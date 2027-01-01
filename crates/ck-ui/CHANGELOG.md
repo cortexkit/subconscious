@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.71
+
+- The setup screen has a page that changes while it is open. It shows the code that adds a computer, as a picture for a phone and as digits.
+
+## 0.9.70
+
+- No change in behaviour: its dependencies are newer.
+
 ## 0.9.69
 
 - Setup choice lists and checklists can show a short explanation under each row.

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.13.123
+
+- No change in behaviour: its tests use a newer `subc-core`.
+
+## 0.13.122
+
+- Tests only: they ask for the service version of this release.
+
 ## 0.13.121
 
 - Tests only: on a Mac they take the helper programs that the run built beforehand.

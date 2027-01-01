@@ -55,6 +55,10 @@ struct Work {
 }
 
 impl<T: Transport, P> OwnAppsParts for Live<'_, T, P> {
+    fn service_environment(&self) -> bool {
+        self.wire.service_environment()
+    }
+
     fn note_failure(&mut self, step: super::journal::Step, error: &Refusal) {
         self.wire.note_failure(step, error);
     }
@@ -99,9 +103,9 @@ impl<T: Transport, P: Presentation> SettingsParts for Live<'_, T, P> {
             survey.small_model |= aft_has_small_model(&read_doc(&self.current_file(AFT)?)?);
         }
         if survey.small_model {
-            survey.engine_size = engine::pair(&mut self.wire)
+            survey.engine = engine::models(&mut self.wire)
                 .await?
-                .map(|pair| crate::setup::presentation::rough_size(engine::bytes(pair)));
+                .map(|models| models.offer());
         }
         Ok(survey)
     }
@@ -499,6 +503,13 @@ impl<T: Transport, P: Presentation> Live<'_, T, P> {
         current_file(self.config, module)
     }
 
+    /// What Magic Context leaves to the app in the person's own chats. It comes from the
+    /// settings file as it is now, so a continued run says it, too.
+    pub(super) fn own_chats_sentence(&self) -> Option<&'static str> {
+        let file = self.current_file(CONTEXT).ok()?;
+        own_chats_sentence(&read_doc(&file).ok()?)
+    }
+
     fn unreadable_notice(&self, old: &OldSettings) -> Result<(), Refusal> {
         if let Some(unreadable) = &old.unreadable {
             if unreadable.file != self.file(CONTEXT, false) {
@@ -688,7 +699,7 @@ impl<T: Transport, P: Presentation> Live<'_, T, P> {
         if !matches!(search, Search::LocalEngine) {
             return Ok(search);
         }
-        let result = match engine::pair(&mut self.wire).await {
+        let result = match engine::models(&mut self.wire).await {
             Ok(Some(models)) => engine::download(&mut self.wire, self.ui, models).await,
             Ok(None) => {
                 if self.setup_search {
@@ -828,6 +839,14 @@ fn read_doc(path: &Path) -> Result<Value, Refusal> {
 /// Whether AFT's old plugin searches with its small built-in model, which it
 /// does unless its settings say otherwise. Older files name the switch
 /// `semantic_search`.
+fn own_chats_sentence(doc: &Value) -> Option<&'static str> {
+    match doc["own_chats"]["manage"].as_str()? {
+        "memories" => Some("In your own chats, Magic Context adds your memories and project documents, as before, and leaves long chats to the app. You can change this in Settings, Magic Context, \"Magic Context in your own chats\"."),
+        "nothing" => Some("Magic Context stays out of your own chats, as before. You can change this in Settings, Magic Context, \"Magic Context in your own chats\"."),
+        _ => None,
+    }
+}
+
 fn aft_has_small_model(doc: &Value) -> bool {
     let on = [&doc["indexes"]["semantic"], &doc["semantic_search"]]
         .into_iter()
@@ -1056,6 +1075,34 @@ mod tests {
             ),
         ] {
             assert_eq!(aft_has_small_model(&doc), small, "{doc}");
+        }
+    }
+
+    /// Magic Context's own examples of its report; Setup writes `settings` as the new file.
+    #[test]
+    fn the_last_page_says_what_magic_context_leaves_to_the_app() {
+        for (report, start) in [
+            (
+                include_str!(
+                    "../../../tests/fixtures/old-plugin-report-v2/own-chats-memories.json"
+                ),
+                "In your own chats, Magic Context adds your memories",
+            ),
+            (
+                include_str!("../../../tests/fixtures/old-plugin-report-v2/own-chats-nothing.json"),
+                "Magic Context stays out of your own chats, as before.",
+            ),
+        ] {
+            let report: Value = serde_json::from_str(report).unwrap();
+            let sentence = own_chats_sentence(&report["settings"]).unwrap();
+            assert!(sentence.starts_with(start), "{sentence}");
+        }
+        for doc in [
+            json!({}),
+            json!({"own_chats": {}}),
+            json!({"own_chats": {"manage": "context"}}),
+        ] {
+            assert_eq!(own_chats_sentence(&doc), None, "{doc}");
         }
     }
 }

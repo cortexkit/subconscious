@@ -81,7 +81,8 @@ public struct DeviceApprovalChallengeRequest: Sendable {
         let reply: DeviceApprovalChallengeReply
         switch route {
         case .approve, .cancel: reply = .action(try ActionChallenge(json: json))
-        case .removalAuthorize, .removalCancel, .selfRevoke: reply = .removal(try RemovalChallenge(json: json))
+        case .removalAuthorize, .removalCancel: reply = .removal(try RemovalChallenge(json: json))
+        case .selfRevoke: reply = .removal(try RemovalChallenge(json: json, byDeviceKey: expectations["actor_key_id"] == "-"))
         case .mergeCancel: reply = .merge(try MergeChallenge(json: json))
         case .register: reply = .registration(try RegistrationChallenge(json: json))
         case .collect, .refresh, .withdraw: reply = .possession(try PossessionChallenge(json: json))
@@ -153,13 +154,15 @@ public enum DeviceApprovalRequests {
                 ("target_approval_generation", view.targetApprovalGeneration.rawValue)]))
     }
 
+    /// `actorKeyID` is the id of the phone's action key at the account. Without one, pass nil: until a phone has registered an action key,
+    /// the account lets it remove itself with its device key. That key asks for no Face ID, so ask the person before.
     public static func selfRevokeChallenge(account: String, deviceID: String,
-                                            actorKeyID: String) throws -> DeviceApprovalChallengeRequest {
+                                            actorKeyID: String?) throws -> DeviceApprovalChallengeRequest {
         _ = try DeviceApprovalGrammar.ulid(account, field: "account")
         _ = try DeviceApprovalGrammar.x25519(deviceID, field: "target_device_id")
-        _ = try DeviceApprovalGrammar.ulid(actorKeyID, field: "actor_key_id")
+        if let actorKeyID { _ = try DeviceApprovalGrammar.ulid(actorKeyID, field: "actor_key_id") }
         let members = [("account", account), ("target_roster", "rendezvous"), ("target_device_id", deviceID),
-                       ("actor_key_id", actorKeyID), ("kind", "revoke")]
+                       ("actor_key_id", actorKeyID ?? "-"), ("kind", "revoke")]
         return DeviceApprovalChallengeRequest(path: "/v1/device/removals/self/challenge", body: approvalRequestBody(members), route: .selfRevoke,
             expectations: Dictionary(uniqueKeysWithValues: members + [("action", "authorize"), ("removal_version", "1"),
                 ("actor_roster", "rendezvous"), ("actor_device_id", deviceID)]))
@@ -210,6 +213,19 @@ public enum DeviceApprovalRequests {
         })
     }
 
+    /// The same under a check that the app shares with its other signatures for this answer. Registering this device's key and approving a
+    /// first request can go under one check, too.
+    public static func sign(_ decision: DeviceApprovalDecision, credentials: DeviceApprovalSigningCredentials,
+                             check: DeviceApprovalCheck) async throws -> DeviceApprovalDecisionRequest {
+        try await sign(decision, actionSign: { transcript in
+            guard let data = credentials.actionKeyData else { throw DeviceApprovalError(code: .missingMember, field: "action_key") }
+            return try DeviceApprovalActionSigner.sign(transcript, keyData: data, check: check)
+        }, companionSign: { transcript in
+            guard let store = credentials.companionKeyStore else { throw DeviceApprovalError(code: .missingMember, field: "companion_key") }
+            return try await DeviceApprovalCompanionSigner(keyStore: store).sign(transcript)
+        })
+    }
+
     // Package-only injection lets test support use the production body construction
     // without adding a software-key path to the public SubcFed API.
     package static func sign(_ decision: DeviceApprovalDecision,
@@ -218,13 +234,16 @@ public enum DeviceApprovalRequests {
         let members: [(String, String)]
         switch decision {
         case .action(let c): members = [("challenge_id", c.challengeID.rawValue), ("signature", try actionSign(c.transcript))]
-        case .removal(let c): members = [("challenge_id", c.challengeID.rawValue), ("signature", try actionSign(c.transcript))]
+        case .removal(let c):
+            try approvalRequire(!c.isByDeviceKey, "actor_key_id")
+            members = [("challenge_id", c.challengeID.rawValue), ("signature", try actionSign(c.transcript))]
         case .selfRevoke(let c):
             try approvalRequire(c.action == .authorize, "action")
             try approvalRequire(c.kind.rawValue == "revoke", "kind")
             try approvalRequire(c.target.roster == .rendezvous && c.target.deviceID == c.actor.deviceID, "actor_device_id")
             try approvalRequire(c.targetApprovalGeneration == c.actor.approvalGeneration, "actor_approval_generation")
-            members = [("challenge_id", c.challengeID.rawValue), ("signature", try actionSign(c.transcript))]
+            let signature = c.isByDeviceKey ? try await companionSign(c.transcript) : try actionSign(c.transcript)
+            members = [("challenge_id", c.challengeID.rawValue), ("signature", signature)]
         case .merge(let c): members = [("challenge_id", c.challengeID.rawValue), ("signature", try actionSign(c.transcript))]
         case .registration(let c):
             members = [("challenge_id", c.challengeID.rawValue), ("ed25519_sig_hex", try await companionSign(c.deviceTranscript)),

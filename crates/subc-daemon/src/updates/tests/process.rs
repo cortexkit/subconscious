@@ -149,6 +149,83 @@ fn request(body: impl serde::Serialize) -> Frame {
     .unwrap()
 }
 
+#[tokio::test(start_paused = true)]
+async fn hub_join_retry_runs_only_for_a_due_file_and_uses_fixed_arguments() {
+    use crate::hub_join_later::{Enrollment, Retry, FILE};
+
+    let _time = ManualTime::new();
+    for (record, expected) in [
+        (None, false),
+        (Some(WALL_TIME + 1), false),
+        (Some(WALL_TIME), true),
+    ] {
+        let fixture = Fixture::new();
+        fixture
+            .updates
+            .read_app_records_in(fixture.root.to_path_buf());
+        let called = fixture.root.join("hub-join");
+        fixture.ck(r#"
+if [ "$1" = setup ]; then printf '%s\n' "$@" > "$home/hub-join"; fi
+exit 2
+"#);
+        if let Some(not_before) = record {
+            let mut record = serde_json::to_value(Retry::new(
+                Enrollment::new(1, "example-account").unwrap(),
+                WALL_TIME,
+                Some(not_before),
+            ))
+            .unwrap();
+            record["args"] = json!(["--uninstall", "a replacement argument"]);
+            fs::write(fixture.root.join(FILE), record.to_string()).unwrap();
+        }
+        let (_stop, mut stopped) = oneshot::channel();
+        fixture.updates.retry_hub_join(&mut stopped).await.unwrap();
+        assert_eq!(called.exists(), expected);
+        if expected {
+            assert_eq!(
+                fs::read_to_string(called).unwrap(),
+                "setup\njoin\n--continue\n--retry\n--json\n"
+            );
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn hub_join_retry_runs_after_the_services_first_check_and_cleanup() {
+    use crate::hub_join_later::{Enrollment, Retry, FILE};
+
+    let _time = ManualTime::new();
+    let fixture = Fixture::new();
+    fixture
+        .updates
+        .read_app_records_in(fixture.root.to_path_buf());
+    let record = Retry::new(
+        Enrollment::new(1, "example-account").unwrap(),
+        WALL_TIME,
+        None,
+    );
+    fs::write(
+        fixture.root.join(FILE),
+        serde_json::to_vec(&record).unwrap(),
+    )
+    .unwrap();
+    fixture.ck(r#"
+if [ "$*" = 'setup join --continue --retry --json' ]; then
+    test -s "$home/clean-ups" && echo ready > "$home/retried"
+fi
+exit 2
+"#);
+    let checking = fixture.publish();
+    ready(|| {
+        fs::read_to_string(fixture.root.join("retried"))
+            .ok()
+            .filter(|s| s == "ready\n")
+    })
+    .await;
+    checking.shutdown().await;
+    assert_eq!(fixture.clean_ups(), 1);
+}
+
 async fn wire_status(handler: &ControlHandler, ctx: &RouteCtx, refresh: bool) -> Frame {
     let replies = handler
         .handle_control_frame(ctx, request(UpdatesStatusRequest::new(refresh)))

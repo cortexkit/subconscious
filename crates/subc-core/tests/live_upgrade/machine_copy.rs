@@ -166,8 +166,9 @@ impl Rig {
     pub(super) fn starts(&self, id: &str) -> Vec<String> {
         fs::read_to_string(self.root.join(format!("{id}.started")))
             .unwrap_or_default()
-            .lines()
-            .map(str::to_owned)
+            // A part may still be writing its last line.
+            .split_inclusive('\n')
+            .filter_map(|line| line.strip_suffix('\n').map(str::to_owned))
             .collect()
     }
 

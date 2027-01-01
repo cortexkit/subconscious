@@ -142,7 +142,13 @@ export async function connectionFileCandidates(
     ? (["USER", "USERNAME", "HOME", "USERPROFILE"].map(read).find((value) => value !== undefined) ?? "unknown")
       .replace(/[^A-Za-z0-9_-]/gu, "_")
     : String(identity.uid ?? "unknown");
-  push(join(await osTempDirectory(platform, env, signal), `subc-${token}.connection.json`), "ordinary");
+  const temporary = await osTempDirectory(platform, env, signal);
+  push(join(temporary, `subc-${token}.connection.json`), "ordinary");
+  // Windows Server gives every remote session a numbered folder of its own inside
+  // the account's temporary folder, such as Temp\2. The service starts outside of
+  // any such session and has its file in Temp itself.
+  const above = windows ? /^(.*[^\\/])[\\/]+[0-9]+[\\/]*$/.exec(temporary)?.[1] : undefined;
+  if (above) push(join(above, `subc-${token}.connection.json`), "ordinary");
   if (platform === "linux" && !runtime && home && identity.realHome && posix.isAbsolute(identity.realHome)
       && pathKey(home, false) === pathKey(identity.realHome, false) && identity.effectiveUid !== undefined) {
     push(join(`/run/user/${identity.effectiveUid}`, FILE_NAME), "ordinary");

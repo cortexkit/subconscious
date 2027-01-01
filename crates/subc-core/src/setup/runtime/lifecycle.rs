@@ -362,7 +362,7 @@ pub(crate) fn wait_for_service_ready<R: CommandRunner>(
     ready: impl FnMut() -> Result<bool, String>,
 ) -> Result<(), String> {
     let _quiet = crate::setup::presentation::waiting("the CortexKit service");
-    poll_service_ready(platform, paths, runner, timeout, ready)
+    poll_service_ready(platform, paths, runner, started_after, timeout, ready)
         .map_err(|error| start_failure::explain(platform, paths, runner, started_after, error))
 }
 
@@ -370,6 +370,7 @@ fn poll_service_ready<R: CommandRunner>(
     platform: RuntimePlatform,
     paths: &RuntimePaths,
     runner: &mut R,
+    started_after: SystemTime,
     timeout: Duration,
     mut ready: impl FnMut() -> Result<bool, String>,
 ) -> Result<(), String> {
@@ -379,6 +380,9 @@ fn poll_service_ready<R: CommandRunner>(
         let began = Instant::now();
         if ready()? {
             return Ok(());
+        }
+        if start_failure::exited_repeatedly(paths, started_after) {
+            return Err(start_failure::EXITED_REPEATEDLY.into());
         }
         let observation = service_observation(platform, paths, runner)?;
         let detail = format!(
@@ -846,6 +850,169 @@ mod tests {
         )
         .unwrap();
         assert_eq!(manager.starts, 0);
+    }
+
+    fn service_wait_log(root: &cortexkit_test_support::ScratchDir, at: SystemTime, line: &str) {
+        use std::{fs, io::Write as _};
+
+        let logs = root.join("run/logs");
+        fs::create_dir_all(&logs).unwrap();
+        let mut file = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(logs.join(cortexkit_log::segment_name("subc", at)))
+            .unwrap();
+        let stamp = chrono::DateTime::<chrono::Utc>::from(at).format("%Y-%m-%dT%H:%M:%S%.3fZ");
+        writeln!(file, "{stamp} {line}").unwrap();
+    }
+
+    #[test]
+    fn completion_stops_at_the_third_logged_start_failure_on_every_platform() {
+        for (platform, observation) in [
+            (RuntimePlatform::Macos, "state = spawn scheduled"),
+            (
+                RuntimePlatform::Linux,
+                "ActiveState=activating\nSubState=auto-restart\nResult=exit-code\nExecMainStatus=1",
+            ),
+            (
+                RuntimePlatform::Windows,
+                r#"{"state":"Queued","result":"0x00041325"}"#,
+            ),
+        ] {
+            let root = cortexkit_test_support::ScratchDir::new("service-wait-repeated");
+            let paths = RuntimePaths {
+                config_store_root: root.join("config-store"),
+                ..paths()
+            };
+            let mut manager = Manager {
+                observation: Some(observation.into()),
+                ..Manager::default()
+            };
+            let since = SystemTime::now();
+            for attempt in 1..=3 {
+                service_wait_log(
+                    &root,
+                    since - Duration::from_secs(attempt),
+                    "ERROR subc: subc-core failed error=old",
+                );
+            }
+            let mut probes = 0;
+            let error = wait_for_service_ready(
+                platform,
+                &paths,
+                &mut manager,
+                since,
+                Duration::from_secs(5),
+                || {
+                    probes += 1;
+                    if probes <= 3 {
+                        service_wait_log(
+                            &root,
+                            since + Duration::from_millis(probes),
+                            &format!("ERROR subc: subc-core failed error=attempt-{probes}"),
+                        );
+                    }
+                    Ok(probes == 4)
+                },
+            )
+            .expect_err("the three new exits must end the wait before a fourth probe");
+            assert_eq!(probes, 3, "{error}");
+            assert_eq!(manager.starts, 0);
+            assert_eq!(
+                start_failure::sentence(&error, "try again").as_deref(),
+                Some("The CortexKit service couldn't start: attempt-3")
+            );
+        }
+    }
+
+    #[test]
+    fn completion_keeps_waiting_for_a_slow_healthy_service() {
+        let root = cortexkit_test_support::ScratchDir::new("service-wait-slow");
+        let paths = RuntimePaths {
+            config_store_root: root.join("config-store"),
+            ..paths()
+        };
+        let mut manager = Manager {
+            present: true,
+            observation: Some("state = running".into()),
+            ..Manager::default()
+        };
+        let since = SystemTime::now();
+        for attempt in 1..=3 {
+            service_wait_log(
+                &root,
+                since - Duration::from_secs(attempt),
+                "ERROR subc: subc-core failed error=old",
+            );
+        }
+        service_wait_log(
+            &root,
+            since + Duration::from_millis(1),
+            "INFO subc: daemon exiting: bootstrap completed normally",
+        );
+        service_wait_log(
+            &root,
+            since + Duration::from_millis(2),
+            "ERROR subc: subc-core failed error=first-attempt",
+        );
+        let mut probes = 0;
+        wait_for_service_ready(
+            RuntimePlatform::Macos,
+            &paths,
+            &mut manager,
+            since,
+            Duration::from_secs(5),
+            || {
+                probes += 1;
+                service_wait_log(
+                    &root,
+                    since + Duration::from_millis(2 + probes),
+                    "ERROR subc: a module failed error=other",
+                );
+                Ok(probes == 4)
+            },
+        )
+        .unwrap();
+        assert_eq!((probes, manager.starts), (4, 0));
+    }
+
+    #[test]
+    fn completion_timeout_reports_the_last_current_error_as_evidence() {
+        let root = cortexkit_test_support::ScratchDir::new("service-wait-current-error");
+        let paths = RuntimePaths {
+            config_store_root: root.join("config-store"),
+            ..paths()
+        };
+        let mut manager = Manager {
+            present: true,
+            ..Manager::default()
+        };
+        let since = SystemTime::now();
+        service_wait_log(
+            &root,
+            since - Duration::from_secs(1),
+            "ERROR subc: subc-core failed error=old",
+        );
+        for (ms, error) in [(1, "First error"), (2, "Last error")] {
+            service_wait_log(
+                &root,
+                since + Duration::from_millis(ms),
+                &format!("ERROR subc: {error}"),
+            );
+        }
+        let error = wait_for_service_ready(
+            RuntimePlatform::Windows,
+            &paths,
+            &mut manager,
+            since,
+            Duration::ZERO,
+            || Ok(false),
+        )
+        .unwrap_err();
+        assert_eq!(
+            start_failure::sentence(&error, "try again").as_deref(),
+            Some("The last error while the CortexKit service was starting was: Last error")
+        );
     }
 
     #[test]

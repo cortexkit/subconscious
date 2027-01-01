@@ -1,11 +1,13 @@
 //! The setup screen's golden frames: one view per frame, as the setup
 //! command fills it from the engine's events.
 
-use ck_ui::setup::{Checklist, ChecklistRow, Mark, PasswordForm, Question, Row, SetupView, Tone};
+use ck_ui::setup::{
+    AddCode, Checklist, ChecklistRow, Mark, Page, PasswordForm, Question, Row, SetupView, Tone,
+};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 /// Every setup frame, by golden name.
-pub const FRAMES: [&str; 47] = [
+pub const FRAMES: [&str; 56] = [
     "setup-confirm-120x36",
     "setup-open-points-120x40",
     "setup-open-points-80x24",
@@ -53,6 +55,15 @@ pub const FRAMES: [&str; 47] = [
     "setup-own-apps-project-plugins-120x36",
     "setup-own-apps-project-models-80x24",
     "setup-own-apps-project-models-120x36",
+    "setup-add-starting-80x24",
+    "setup-add-starting-120x36",
+    "setup-add-code-80x24",
+    "setup-add-code-120x36",
+    "setup-add-code-no-room-70x24",
+    "setup-add-allow-120x36",
+    "setup-add-last-80x24",
+    "setup-add-last-120x36",
+    "setup-add-last-waits-120x36",
 ];
 
 const NAMES: [&str; 6] = [
@@ -354,6 +365,8 @@ pub fn view(name: &str) -> SetupView {
                 (DETAILS, Tone::Quiet),
             ]);
         }
+        // The words are those of `ck_hub_setup::add_computer` in subc-core.
+        _ if name.starts_with("setup-add-") => view.page = Some(add_page(name)),
         "setup-join-sign-in-120x36"
         | "setup-join-pair-120x36"
         | "setup-join-choose-hub-120x36"
@@ -504,4 +517,41 @@ fn checklist_view(scenario: &str) -> SetupView {
         view.key(KeyEvent::new(key, KeyModifiers::NONE));
     }
     view
+}
+
+fn add_page(name: &str) -> Page {
+    let with_code = ["Sign in instead", "Later"];
+    let mut page = Page::new("Add this computer", &[], &with_code);
+    let lines: &[&str] = match name {
+        "setup-add-starting-80x24" | "setup-add-starting-120x36" => &["Getting a code…"],
+        "setup-add-allow-120x36" => &["Now allow it on your device."],
+        "setup-add-last-80x24" | "setup-add-last-120x36" => &[
+            "Go on only if this is your account. Until then nothing is shared.",
+            "",
+            "It will work with:",
+            "  mac-studio",
+            "  server",
+        ],
+        "setup-add-last-waits-120x36" => &[
+            "Go on only if this is your account. Until then nothing is shared.",
+            "For your safety it works with your other computers from 18:42.",
+            "",
+            "It will work with:",
+            "  mac-studio",
+        ],
+        _ => {
+            page.code = Some(AddCode::new(
+                "471183025519",
+                "https://cortexkit.io/add#4711.SAMPLE1NOTAREALCODEAAAAAAAAAAAAAAAAAAAAAAAA",
+            ));
+            &[]
+        }
+    };
+    page.lines = lines.iter().map(|line| line.to_string()).collect();
+    if name.starts_with("setup-add-last-") {
+        page.lead =
+            Some("This computer is added to olga@example.com's account, allowed on iPhone.".into());
+        page.choices = vec!["Go on".into(), "That's wrong: undo it".into()];
+    }
+    page
 }

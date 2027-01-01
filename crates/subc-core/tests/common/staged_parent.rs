@@ -373,15 +373,16 @@ impl Ck {
 
     async fn line(&mut self) -> Result<Vec<u8>> {
         let mut line = Vec::new();
-        (&mut self.output)
-            .take(512)
-            .read_until(b'\n', &mut line)
-            .await?;
+        self.read_line(&mut line).await?;
+        Ok(line)
+    }
+
+    async fn read_line(&mut self, line: &mut Vec<u8>) -> Result<()> {
+        (&mut self.output).take(512).read_until(b'\n', line).await?;
         require(
             !line.is_empty() && line.ends_with(b"\n"),
             "missing, overlong or truncated output",
-        )?;
-        Ok(line)
+        )
     }
 
     pub async fn approved(&mut self, digest: &str) -> Result<Approval> {
@@ -437,14 +438,39 @@ impl Ck {
 
     /// The final line of a ck that stops by itself. Stdin stays open.
     pub async fn unprompted_terminal(mut self) -> Result<Terminal> {
-        let line = self.line().await?;
+        self.read_terminal(&mut Vec::new()).await
+    }
+
+    // Not all binaries that use this fixture log process details on a timeout.
+    #[allow(dead_code)]
+    pub async fn terminal_within(
+        mut self,
+        wait: Duration,
+        abandon_approval: bool,
+        diagnose: impl FnOnce(Option<u32>, &[u8]) -> String,
+    ) -> Result<Terminal> {
+        if abandon_approval && self.approval.is_some() {
+            self.input = None;
+        }
+        let mut line = Vec::new();
+        match timeout(wait, self.read_terminal(&mut line)).await {
+            Ok(result) => result,
+            Err(_) => Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                diagnose(self.child.id(), &line),
+            )),
+        }
+    }
+
+    async fn read_terminal(&mut self, line: &mut Vec<u8>) -> Result<Terminal> {
+        self.read_line(line).await?;
         require(
             self.output.fill_buf().await?.is_empty(),
             "unexpected output after final line",
         )?;
         let status = self.child.wait().await?;
         let terminal = Terminal::checked(
-            &line,
+            line,
             status.code(),
             self.approval
                 .as_ref()

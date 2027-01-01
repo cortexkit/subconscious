@@ -684,6 +684,20 @@ closed enrollment/removal/merge view, registration, collection or refresh result
 Refusal decoding checks the status/code set for that exact route and returns
 `DeviceApprovalServerRefusal`, including a numeric retry delay when applicable.
 
+When a page's one answer needs several signatures, such as registering the key
+and approving the first request, or a signature by another key of the app, give
+them one `DeviceApprovalCheck` and call
+`DeviceApprovalRequests.sign(_:credentials:check:)`. The person is asked once,
+with the first signature. Use a new check for each page and end it after the last
+signature.
+
+`DeviceAdds` is the account service's part in adding a computer with one scan. Each
+function returns a `DeviceAddCall` with the method, path and body to send with the
+device's token; hand the answer to its `decodeReply`. A `.refused` answer changed
+nothing. If `decodeReply` throws or no answer comes, the call may have counted: send
+the same bytes again. The exchange between the two devices is
+`cortexkit-add-computer`'s.
+
 Collect uses `decodeCollectReply(_:trust:)` (or the overload with HTTP status),
 with an explicit `DeviceApprovalCollectTrust` and **no default**:
 
@@ -841,6 +855,10 @@ The handler should accept the notice before returning, handle replay idempotentl
 by `noticeID`, and throw if it cannot accept the notice. SubcFed sends only a
 receipt, not approval of any action. Read the current view before drawing a card;
 the pending notice contains the original view, not necessarily the latest one.
+
+`Configuration.computerAddedNotice` works the same way for computers that somebody adds to the account with
+one scan: advertise `computer-added-v1` with `DeviceCapabilitiesUpdate.computerAdded(enabled:current:)`. The
+second notice for one computer says that the adding was taken back. `DeviceAdds.list()` has the current state.
 
 #### Replace the device Noise identity before enrolling again
 

@@ -116,6 +116,13 @@ impl Rig {
         // A debug daemon on a busy runner can need longer than the shipped
         // budget to start again and hash itself.
         command.env("CK_FIXTURE_STAGED_SERVING_WAIT_MS", "40000");
+        command.stderr(
+            fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(home.join("stderr"))
+                .unwrap(),
+        );
         command
     }
 
@@ -161,17 +168,23 @@ impl Rig {
     }
 
     async fn finished(&self, ck: Ck) -> Terminal {
-        Self::ended(&self.daemon, ck.terminal()).await
+        self.ended(ck, true).await
     }
 
-    async fn ended(
-        daemon: &Daemon,
-        terminal: impl std::future::Future<Output = std::io::Result<Terminal>>,
-    ) -> Terminal {
-        timeout(UPGRADE_WAIT + UPGRADE_WAIT, terminal)
-            .await
-            .unwrap_or_else(|_| panic!("ck hung: {}", daemon.timeout_diagnostics()))
-            .unwrap_or_else(|error| panic!("{error}: {}", daemon.timeout_diagnostics()))
+    async fn ended(&self, ck: Ck, abandon_approval: bool) -> Terminal {
+        ck.terminal_within(UPGRADE_WAIT + UPGRADE_WAIT, abandon_approval, |pid, stdout| {
+            #[cfg(target_os = "linux")]
+            let threads = pid.map_or_else(String::new, |pid| {
+                super::daemon_thread_states(pid).replacen("daemon", "ck", 1)
+            });
+            #[cfg(not(target_os = "linux"))]
+            let threads = format!("ck pid: {pid:?}\n");
+            let stderr = fs::read_to_string(self.daemon.root.join("ck/stderr")).unwrap_or_default();
+            let events = fs::read_to_string(self.daemon.root.join("operator-events")).unwrap_or_default();
+            format!("ck hung\n{threads}ck stdout: {:?}\nck stderr:\n{stderr}\noperator events:\n{events}", String::from_utf8_lossy(stdout))
+        })
+        .await
+        .unwrap_or_else(|error| panic!("{error}: {}", self.daemon.timeout_diagnostics()))
     }
 
     /// Ask for an upgrade that must be refused before anyone is prompted.
@@ -293,7 +306,7 @@ async fn a_restart_between_placement_and_commit_is_never_reported_as_not_sent() 
         }
         rig.restart_cold().await;
         // The parent hasn't sent its commit and keeps ck's stdin open.
-        let terminal = Rig::ended(&rig.daemon, ck.unprompted_terminal()).await;
+        let terminal = rig.ended(ck, false).await;
         assert_eq!(
             summary(&terminal),
             (
@@ -567,44 +580,70 @@ async fn a_planned_shutdown_refuses_a_prepare_without_a_prompt() {
     rig.refused("shutdown").await;
 }
 
-/// A module that ignores the request to stop, so stopping it takes the whole
-/// drain time.
-async fn boot_with_stubborn_module() -> Rig {
-    let rig = Rig::boot_with(
-        None,
-        &[("stubborn", "")],
-        false,
-        json!({
-            "program": "/bin/sh",
-            // It ends with its daemon, so a test run that is killed leaves
-            // nothing behind.
-            "args": ["-c", "trap '' TERM; while kill -0 $PPID 2>/dev/null; do sleep 1; done"],
-            "protocol": "none",
-            "reserved": false,
-            "registration_channel": false,
-            // The module must still be stopping when `ck` asks, which can take
-            // long on a computer that runs many of these tests at once.
-            "drain_timeout_ms": 120_000,
-        }),
-    )
-    .await;
-    wait_for_stubborn(&rig, |state| state == "running").await;
-    rig
+struct StopHold(subc_os::Process);
+
+impl Drop for StopHold {
+    fn drop(&mut self) {
+        // The module's connection-end hook will not finish when the test
+        // drops its daemon. Stop the specific child that this test started.
+        let _ = self.0.signal(subc_os::Signal::Kill);
+    }
 }
 
-async fn wait_for_stubborn(rig: &Rig, wanted: impl Fn(&Value) -> bool) {
+async fn boot_with_stubborn_module() -> (Rig, StopHold) {
+    // This module receives GOODBYE and stays in its connection-end hook. A
+    // module stopped by signal in a plain process group only gets the group's
+    // short TERM grace, even when configured with a longer drain timeout.
+    let rig = Rig::boot_with(
+        None,
+        &[("stubborn", "slow-stop")],
+        false,
+        json!({"drain_timeout_ms": 120_000}),
+    )
+    .await;
+    let pid = rig.daemon.named_module_pid("stubborn", None).await;
+    (rig, StopHold(subc_os::Process::open(pid).unwrap().unwrap()))
+}
+
+async fn wait_for_stubborn_goodbye(rig: &Rig, module: &StopHold) {
+    let path = rig.daemon.root.join("stubborn.events");
+    // A restart acknowledges admission, not completion. Wait for the original
+    // child to report GOODBYE and enter the hook that keeps it from exiting.
     timeout(UPGRADE_WAIT, async {
-        while !wanted(&stubborn(rig).await["state"]) {
+        loop {
+            assert!(
+                module.0.observe().is_some(),
+                "module exited before reporting GOODBYE: {}",
+                rig.daemon.timeout_diagnostics()
+            );
+            if fs::read_to_string(&path)
+                .unwrap_or_default()
+                .lines()
+                .any(|line| {
+                    serde_json::from_str::<Value>(line).is_ok_and(|event| {
+                        event["event"] == "connection_end"
+                            && event["reason"] == "goodbye"
+                            && event["pid"] == module.0.pid()
+                    })
+                })
+            {
+                break;
+            }
             sleep(Duration::from_millis(20)).await;
         }
     })
     .await
-    .unwrap_or_else(|_| panic!("{}", rig.daemon.timeout_diagnostics()));
+    .unwrap_or_else(|_| {
+        panic!(
+            "module did not receive GOODBYE: {}",
+            rig.daemon.timeout_diagnostics()
+        )
+    });
 }
 
 #[tokio::test]
 async fn another_upgrade_refuses_a_prepare_without_a_prompt() {
-    let rig = boot_with_stubborn_module().await;
+    let (rig, module) = boot_with_stubborn_module().await;
     rig.allow();
     let candidate = rig.candidate("candidate");
     let digest = Image::at(&candidate).unwrap().digest;
@@ -614,36 +653,20 @@ async fn another_upgrade_refuses_a_prepare_without_a_prompt() {
         .issue(json!({"op": "daemon.upgrade_in_place", "executable_sha256": digest}))
         .await
         .unwrap();
-    // The other upgrade has begun once it stops the module.
-    wait_for_stubborn(&rig, |state| state != "running").await;
+    wait_for_stubborn_goodbye(&rig, &module).await;
     rig.refused("upgrade").await;
 }
 
 #[tokio::test]
 async fn a_module_that_is_stopping_refuses_a_prepare_without_a_prompt() {
-    let rig = boot_with_stubborn_module().await;
+    let (rig, module) = boot_with_stubborn_module().await;
     let _restart = rig
         .daemon
         .issue(json!({"op": "supervisor.restart", "module_id": "stubborn"}))
         .await
         .unwrap();
-    wait_for_stubborn(&rig, |state| state != "running").await;
+    wait_for_stubborn_goodbye(&rig, &module).await;
     rig.refused("module_lifecycle").await;
-}
-
-async fn stubborn(rig: &Rig) -> Value {
-    let (_, reply) = rig
-        .daemon
-        .call(json!({"op": "supervisor.list"}))
-        .await
-        .unwrap();
-    reply["modules"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|module| module["module_id"] == "stubborn")
-        .unwrap()
-        .clone()
 }
 
 #[tokio::test]

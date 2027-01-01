@@ -440,12 +440,22 @@ struct VaultCommands {
     service: Service,
     auth: PathBuf,
     grants: Arc<Mutex<Vec<Vec<String>>>>,
+    keyring_is_closed: bool,
 }
 
 impl CommandRunner for VaultCommands {
     fn run(&mut self, program: &str, args: &[String]) -> Result<CommandResult, String> {
         if Path::new(program) != self.auth {
             return self.service.run(program, args);
+        }
+        if self.keyring_is_closed {
+            assert_eq!(args, ["list", "--json"]);
+            return Ok(CommandResult {
+                success: false,
+                exit_code: Some(4),
+                stderr: "The system key store could not be reached".into(),
+                ..Default::default()
+            });
         }
         let names = args.iter().map(String::as_str).collect::<Vec<_>>();
         let stdout = match names.as_slice() {
@@ -475,6 +485,7 @@ fn a_repaired_vault_gives_the_message_bus_its_keys_after_update() {
         service: update.service.clone(),
         auth: update.backend.targets[auth.label()].destination.clone(),
         grants: grants.clone(),
+        keyring_is_closed: false,
     });
     let waited = update.restarted(&[(0, Some(HEALTHY))]).0.unwrap();
     assert!(waited.contains("live and healthy"), "{waited}");
@@ -501,6 +512,33 @@ fn a_repaired_vault_gives_the_message_bus_its_keys_after_update() {
         .printed
         .iter()
         .any(|line| line.contains("isn't")));
+}
+
+/// On a desktop that logs in by itself, the keyring is closed and the vault runs
+/// without its key. The update goes on with the parts that come after this step.
+#[test]
+fn a_closed_keyring_does_not_end_the_update() {
+    let mut update = vault_update();
+    let auth = tests::upgrade_target("ck-auth");
+    update.backend.runner = Box::new(VaultCommands {
+        service: update.service.clone(),
+        auth: update.backend.targets[auth.label()].destination.clone(),
+        grants: Arc::default(),
+        keyring_is_closed: true,
+    });
+    update.restarted(&[(0, Some(HEALTHY))]).0.unwrap();
+    let (changed, said) = update.backend.grant_message_keys(auth).unwrap();
+    assert!(!changed);
+    assert!(
+        said.contains("Log out, log in with your password, then run ck setup"),
+        "{said}"
+    );
+    assert!(update.backend.lines.printed.contains(&said));
+    // The bus needs the vault, too. Its step asks no program.
+    let bus = tests::upgrade_target("ck-bus");
+    let (changed, said) = update.backend.configure_message_bus(bus).unwrap();
+    assert!(!changed);
+    assert!(said.contains("can't read its key"), "{said}");
 }
 
 #[test]

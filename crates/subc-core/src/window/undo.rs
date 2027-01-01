@@ -25,6 +25,7 @@ use crate::{
 };
 
 pub(super) mod kept;
+mod last_app;
 
 const PREFIX: &str = "upgrade-undo-";
 /// A queue is in the copy as it was. The module may already have sent what
@@ -209,6 +210,10 @@ pub struct UndoReport {
     #[serde(skip)]
     message: Option<String>,
     #[serde(skip)]
+    last_app_notice: Option<String>,
+    #[serde(skip)]
+    app_notice_was_asked: bool,
+    #[serde(skip)]
     abandoned: bool,
     #[serde(skip)]
     app_plugin_went_back: bool,
@@ -262,6 +267,7 @@ pub(super) struct UndoCandidate {
     pub snapshot: Snapshot,
     pub metadata: Option<UpdateMetadata>,
     pub holders: permissions::Holders,
+    pub last_app: Option<String>,
 }
 
 impl UndoCandidate {
@@ -335,6 +341,10 @@ impl UndoCandidate {
         } else {
             format!("Undo {title} and restart CortexKit? {intent}")
         };
+        if let Some(version) = &self.last_app {
+            text =
+                format!("Alfonso {version} stays. This takes back the update before it:\n{text}");
+        }
         let mut stores = self.stores();
         stores.retain(SavedStore::goes_back);
         if !stores.is_empty() {
@@ -500,6 +510,10 @@ impl Windows {
             items
                 .into_iter()
                 .map(|(snapshot, metadata)| UndoCandidate {
+                    last_app: metadata
+                        .as_ref()
+                        .map_or(Some(snapshot.began_ms), |m| m.finished_ms)
+                        .and_then(|finished| last_app::after(&self.root, Some(finished))),
                     snapshot,
                     metadata,
                     holders: holders.clone(),
@@ -567,6 +581,8 @@ impl UndoReport {
             waiting_app_removed: None,
             app_unchanged: None,
             message: None,
+            last_app_notice: None,
+            app_notice_was_asked: false,
             abandoned: false,
             app_plugin_went_back: false,
             exit: 0,
@@ -733,6 +749,11 @@ impl UndoReport {
                 "none_open",
                 deleted.unwrap_or_else(|| "No open update.".into()),
             );
+            if matches!((&self.action, &part), (UndoAction::Undo, Part::Ask)) {
+                self.last_app_notice = last_app::after(&root, None).map(|version| {
+                    format!("Your last update changed only Alfonso ({version}). An undo doesn't change Alfonso.")
+                });
+            }
             return Ok(None);
         };
         self.updates.push(newest.summary());
@@ -774,6 +795,7 @@ impl UndoReport {
                     );
                 } else {
                     self.message = result.report.message;
+                    self.app_notice_was_asked = newest.last_app.is_some();
                     let part = setup::Component::Thalamus.module_id();
                     self.app_plugin_went_back = newest.snapshot.steps.iter().any(|entry| {
                         entry.step.role == Some(Role::Binary)
@@ -906,7 +928,10 @@ impl UndoReport {
 
     pub fn human(&self) -> String {
         if let Some(error) = &self.error {
-            return error.message.clone();
+            return self.last_app_notice.as_ref().map_or_else(
+                || error.message.clone(),
+                |notice| format!("{notice}\n{}", error.message),
+            );
         }
         let mut text = String::new();
         if let Some(version) = &self.waiting_app {
@@ -973,7 +998,11 @@ impl UndoReport {
                 }
             }
         }
-        if let Some(version) = &self.app_unchanged {
+        if let Some(version) = self
+            .app_unchanged
+            .as_ref()
+            .filter(|_| !self.app_notice_was_asked)
+        {
             if !text.is_empty() {
                 text.push('\n');
             }

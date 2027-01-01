@@ -46,6 +46,7 @@ fn undo_warns_about_the_recovery_key_only_when_restoring_a_vault_copy() {
         snapshot: windows.snapshot(OLDER).unwrap(),
         metadata: None,
         holders: permissions::Holders::default(),
+        last_app: None,
     };
     candidate.snapshot.steps.push(Entry {
         step: Step {

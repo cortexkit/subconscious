@@ -21,6 +21,7 @@
 - Without Alfonso on the computer, the end of Setup names the terminal's way, for example `ck config protect on`, and no longer the app. That command doesn't send you to Alfonso there either.
 - While `ck connect` and `ck disconnect` wait for an open app, they don't speak of Setup, name each app once, and show `opencode2 service stop` instead of a long path where that is the same program.
 - A computer that knows of no other one is told how to make a recovery key, not how to bring one over from "your other computer".
+- `ck hub join` no longer sends you to an update that doesn't exist yet when two computers changed their shared lists separately. It says that nothing is lost and that a coming version can put the lists together.
 
 ## 0.25.78
 

@@ -491,8 +491,9 @@ named join follows an accepted reconciliation without asking again. Its `done`
 has `result: "joined_again"`, `backup_path`, and `permissions: "on"` or
 `"paused"`. `"paused"` includes `offline` and still exits 0. `stopping` can also
 say that the work continues. Other split failures include `split_blocked` and
-`permission_recovery_unavailable`. The failure `lists_parted` means Fonsos and
-Projects needs an update and sets `retry: true`.
+`permission_recovery_unavailable`. The failure `lists_parted` means that this
+version of Fonsos and Projects can't put the lists together, and sets
+`retry: true`. A newer version may not be out yet, so show `next` as it is.
 
 **`before`.** Each item has `kind` and `count`, and most have `names`, at most 20.
 `count` can be larger than the number of names. New kinds can come later.
@@ -565,7 +566,7 @@ person has just confirmed the pairing and Connected Devices provides
 | `declined`, `asked_too_often`, `cannot_verify`, `app_only` | "Verify it's you" was declined, isn't asked again yet, couldn't be asked, or isn't allowed at this safety level. |
 | `computer_unavailable`, `still_connecting`, `hub_unavailable`, `report_timeout` | The other computer can't be reached or didn't answer in time. |
 | `hub_change_refused`, `hub_change_unconfirmed`, `join_unconfirmed` | The change wasn't accepted, or nobody knows whether it was. Since `ck` 0.25.71, `hub_change_refused` has `refused_with`, the code of Connected Devices, such as `join_archived_agents_present`, and `sentence` and `next` are its own words where it has some. |
-| `lists_parted` | Since `ck` 0.25.48. This computer and the others changed their shared lists of Fonsos and projects separately after a common beginning. Nothing is lost, but this version can't join them again, so `retry` is false. |
+| `lists_parted` | Since `ck` 0.25.48. This computer and the others changed their shared lists of Fonsos and projects separately after a common beginning. Nothing is lost, but this version of Fonsos and Projects can't put them together. |
 | `pending_writes` | Changes of this computer aren't saved yet with the main computer it used before. |
 | `report_changed`, `report_of_another_hub`, `no_join_pending` | The report isn't valid any more. Start again. |
 | `join_residence_unknown`, `join_agent_retired_in_fleet`, `join_archived_agents_present`, `join_agent_archived_in_fleet`, `join_agent_conflict`, `join_agent_held_in_fleet`, `join_agent_name_unavailable`, `join_record_refused`, `join_hub_replaced`, `join_not_cancellable`, `join_member_removed` | Fonsos and Projects, which keeps the shared records, refused the join with this code. `sentence` says why. |

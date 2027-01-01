@@ -294,6 +294,7 @@ async fn config_plan_proceeds_without_an_unavailable_rereview_and_keeps_it_owed(
             crate::config_gate::runtime::daemon_review,
         )
         .unwrap();
+    let reviewer = launch_only.plan.changeset.apply_plan["reviewed_programs"]["a"].clone();
     assert_eq!(approve(launch_only, 2), 2);
     let spawn = owner
         .spawned(
@@ -348,13 +349,8 @@ async fn config_plan_proceeds_without_an_unavailable_rereview_and_keeps_it_owed(
     let ConfigControlResponse::Plan { view } = response else {
         panic!("config.plan answers with a plan");
     };
-    assert!(
-        !view
-            .plan
-            .changeset
-            .policy_changes
-            .iter()
-            .any(|change| change["path"] == "reviewed_program"),
+    assert_eq!(
+        view.plan.changeset.apply_plan["reviewed_programs"]["a"], reviewer,
         "the plan binds no re-review it did not perform"
     );
     assert!(rereview_owed(), "status still names the owed re-review");

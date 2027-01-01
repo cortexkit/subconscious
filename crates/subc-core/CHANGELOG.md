@@ -2,6 +2,8 @@
 
 ## 0.25.76
 
+- After an update with Settings protection on, a settings file that changed can be approved in Alfonso again. Alfonso said that it couldn't show all of the change, and had no button for a yes, until something else was approved in a terminal or on a paired device.
+- Setup's sentence about search by meaning on a computer without a graphics card is also right when you say no to it.
 - `ck connect` (not offered yet): when Magic Context was switched off in your own chats, or only added memories there, the last page says that it stays so, and where to change it.
 
 ## 0.25.75

@@ -834,12 +834,7 @@ impl OneCard {
                     | subc_control::config::left_out_codes::WAITING
                     | subc_control::config::setting_note_codes::MORE)
             }))
-            && view
-                .plan
-                .changeset
-                .policy_changes
-                .iter()
-                .all(|row| row["path"] == "reviewed_program")
+            && view.plan.changeset.policy_changes.is_empty()
         {
             self.history.each(new, result(current, Review::Kept));
         } else if let Some(surface) = surface {

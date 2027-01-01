@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.19
+
+- A local MCP server that takes a key from the Credential Vault (`vault_ref` in its `env`) now starts. The adapter read the key as text, but the vault sends it as bytes. (#321)
+
 ## 0.12.18
 
 - Built with subc-daemon 0.84.8. Nothing else changed.

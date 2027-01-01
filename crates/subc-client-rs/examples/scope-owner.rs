@@ -21,7 +21,7 @@ use std::{
     fs,
     io::Write as _,
     path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use serde_json::{json, Value};
@@ -38,6 +38,8 @@ use subc_protocol::{
 const DEFAULT_MODULE_ID: &str = "subc-client-rs-scope-owner";
 const SCRIPT_ENV: &str = "SUBC_SCOPE_OWNER_SCRIPT";
 const RESULTS_ENV: &str = "SUBC_SCOPE_OWNER_RESULTS";
+/// How long a step that the daemon answers with `busy` is tried again.
+const BUSY_LIMIT: Duration = Duration::from_secs(10);
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
@@ -60,37 +62,48 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
             .await?;
     let serving = tokio::spawn(serve);
 
-    for (step, request) in script.iter().enumerate() {
-        let mut request = request.clone();
-        let outcome = match request.get("op").and_then(Value::as_str) {
-            Some("sync") => {
-                let generation = request["generation"].as_u64().unwrap_or(0);
-                resolve_scope_expiries(&mut request["scopes"], wall_now_ms()?)?;
-                let scopes: Vec<ScopeRecord> = serde_json::from_value(request["scopes"].clone())?;
-                match handle.scope_sync(generation, scopes).await {
-                    Ok(reply) => json!({ "ok": sync_json(&reply) }),
-                    Err(error) => error_json(&error),
+    for (step, scripted) in script.iter().enumerate() {
+        let deadline = Instant::now() + BUSY_LIMIT;
+        let (request, outcome) = loop {
+            let mut request = scripted.clone();
+            let outcome = match request.get("op").and_then(Value::as_str) {
+                Some("sync") => {
+                    let generation = request["generation"].as_u64().unwrap_or(0);
+                    resolve_scope_expiries(&mut request["scopes"], wall_now_ms()?)?;
+                    let scopes: Vec<ScopeRecord> =
+                        serde_json::from_value(request["scopes"].clone())?;
+                    match handle.scope_sync(generation, scopes).await {
+                        Ok(reply) => json!({ "ok": sync_json(&reply) }),
+                        Err(error) => error_json(&error),
+                    }
                 }
-            }
-            Some("apply") => {
-                let generation = request["generation"].as_u64().unwrap_or(0);
-                resolve_scope_expiries(&mut request["upsert"], wall_now_ms()?)?;
-                let upsert: Vec<ScopeRecord> = serde_json::from_value(request["upsert"].clone())?;
-                let end: Vec<ScopeEnd> = serde_json::from_value(request["end"].clone())?;
-                match handle.scope_apply(generation, upsert, end).await {
-                    Ok(reply) => json!({ "ok": apply_json(&reply) }),
-                    Err(error) => error_json(&error),
+                Some("apply") => {
+                    let generation = request["generation"].as_u64().unwrap_or(0);
+                    resolve_scope_expiries(&mut request["upsert"], wall_now_ms()?)?;
+                    let upsert: Vec<ScopeRecord> =
+                        serde_json::from_value(request["upsert"].clone())?;
+                    let end: Vec<ScopeEnd> = serde_json::from_value(request["end"].clone())?;
+                    match handle.scope_apply(generation, upsert, end).await {
+                        Ok(reply) => json!({ "ok": apply_json(&reply) }),
+                        Err(error) => error_json(&error),
+                    }
                 }
-            }
-            Some("describe") => {
-                let owner: Principal = serde_json::from_value(request["owner"].clone())?;
-                let scope_ref = request["ref"].as_str().unwrap_or_default().to_string();
-                match handle.scope_describe(owner, scope_ref).await {
-                    Ok(reply) => json!({ "ok": describe_json(&reply) }),
-                    Err(error) => error_json(&error),
+                Some("describe") => {
+                    let owner: Principal = serde_json::from_value(request["owner"].clone())?;
+                    let scope_ref = request["ref"].as_str().unwrap_or_default().to_string();
+                    match handle.scope_describe(owner, scope_ref).await {
+                        Ok(reply) => json!({ "ok": describe_json(&reply) }),
+                        Err(error) => error_json(&error),
+                    }
                 }
+                other => json!({ "other": format!("unknown step op {other:?}") }),
+            };
+            // For a moment after the start the daemon can't tell yet whether this is the
+            // module's current launch. It says so, and asks for another try.
+            if outcome["refused"]["code"] != "busy" || Instant::now() >= deadline {
+                break (request, outcome);
             }
-            other => json!({ "other": format!("unknown step op {other:?}") }),
+            tokio::time::sleep(Duration::from_millis(20)).await;
         };
         record(
             results_path.as_deref(),

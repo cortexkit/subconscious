@@ -294,7 +294,14 @@ async fn an_undo_whose_second_process_cannot_start_changes_nothing() {
     let service = &updated.service;
     service.let_the_stop_end();
     let ck = service.folder.join("ck");
-    fs::copy(env!("CARGO_BIN_EXE_ck-under-test"), &ck).unwrap();
+    // `cp` writes it, not this process: a child of another test could hold the
+    // copy open for writing, and Linux then refuses to start it.
+    let copied = std::process::Command::new("cp")
+        .arg(env!("CARGO_BIN_EXE_ck-under-test"))
+        .arg(&ck)
+        .status()
+        .unwrap();
+    assert!(copied.success());
     // The stand-in for systemd takes it away before the question.
     fs::write(service.folder.join("remove"), ck.to_str().unwrap()).unwrap();
     let refused = output(updated.undo_with(&ck, &[])).await;

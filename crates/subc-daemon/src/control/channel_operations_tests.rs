@@ -636,6 +636,11 @@ const MODULE_TO_DAEMON_OPERATIONS: &[(&str, bool)] = &[
     ("config.fleet_deliver", true),
     ("config.edit_note", true),
     ("trust.keys_get", true),
+    // Only for the registration of Connected Devices. Their handler checks that
+    // itself, before this check and more strictly, with a refusal of its own.
+    ("updates.accept", false),
+    ("updates.start", false),
+    ("updates.withdraw", false),
     // Connection setup, and reads a module makes as a client.
     ("claim.present", false),
     ("activity.query", false),

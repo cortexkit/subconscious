@@ -693,6 +693,13 @@ impl Rig {
         }
     }
 
+    /// The last lines that the `ck` of [`Self::show`] wrote.
+    fn ck_log_end(&self) -> String {
+        let log = fs::read_to_string(self.root.join("ck.log")).unwrap_or_default();
+        let lines: Vec<_> = log.lines().collect();
+        lines[lines.len().saturating_sub(40)..].join("\n")
+    }
+
     /// Run `ck` beside the test, as in a terminal that somebody may close.
     fn show(&self, args: &[&str]) -> Shown {
         let mut command = Command::new(self.program("ck"));
@@ -756,8 +763,9 @@ impl Rig {
         loop {
             assert!(
                 started.elapsed() < limit,
-                "it never ended: {:?}",
-                self.try_status().await
+                "it never ended: {:?}\n{}",
+                self.try_status().await,
+                self.ck_log_end()
             );
             tokio::time::sleep(Duration::from_millis(50)).await;
             let service = self.service.as_mut().unwrap();

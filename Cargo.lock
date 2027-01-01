@@ -2672,7 +2672,7 @@ dependencies = [
 
 [[package]]
 name = "mcp-stdio-adapter"
-version = "0.12.18"
+version = "0.12.19"
 dependencies = [
  "cortexkit-cli-output",
  "cortexkit-log",

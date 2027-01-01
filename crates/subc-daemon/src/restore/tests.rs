@@ -1452,6 +1452,13 @@ fn restore_repairs_status_names_an_unanswered_start_only_while_open() {
             .as_deref(),
         Some("Fonsos and Projects hasn't answered yet. CortexKit waits up to five minutes.")
     );
+    // A notice about an earlier opening of a step says nothing about this one.
+    let earlier = Live {
+        waiting_for_start: Some((RUN.into(), open.opening - 1)),
+        ..Live::default()
+    };
+    let status = rig.records.status(&earlier).unwrap().status;
+    assert_eq!(status.run.unwrap().summary, None);
     assert_eq!(
         rig.records
             .status(&Live::default())

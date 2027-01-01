@@ -8,6 +8,7 @@
 
 - An update no longer waits three minutes and ends as unfinished while the computer that runs the message hub is switched off. It named the wrong fault, too: the message bus server had started.
 - When you add a computer that was in another account, Setup waits for you to decide whether to bring its earlier chats, saved keys and permissions along.
+- `ck module status` shows the module's version when known and says when another release is waiting for its restart.
 - When Setup stops before its end, the installer says how this terminal finds `ck`, so the command that Setup names can be run.
 - `ck config protect on|off`, `apply`, `approve-program` and `approvers start-anew` say that they wait for your answer on the computer's screen. They showed nothing until then.
 - `ck setup join --continue --json` passes on each computer's `fingerprint`, and its sentence about the message hub tells two computers with the same name apart.

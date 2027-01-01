@@ -6,6 +6,7 @@
 
 ## 0.84.11
 
+- The supervisor reports module versions when the program matches the installer receipt, without making a list request wait for disk reads.
 - A `$schema` line in a module's settings file no longer keeps Settings protection from going on without a question. It tells an editor where to look up the settings, and older installers wrote it.
 - The service finishes pending updates to the extension for your own Chrome and checks again so the reminder goes away.
 

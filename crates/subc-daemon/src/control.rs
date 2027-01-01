@@ -292,6 +292,8 @@ pub struct ControlHandler {
     process_liveness: Option<Arc<dyn ModuleProcessLiveness>>,
     supervisor: SupervisorHandle,
     pub(crate) resource_tracker: Arc<crate::resource_totals::Tracker>,
+    pub(crate) release: Option<String>,
+    pub(crate) module_versions: Option<crate::module_versions::View>,
     agent_declarations: agent_commands::Queues,
     list_admission: Arc<tokio::sync::Semaphore>,
     subc_capabilities: Arc<[String]>,
@@ -669,6 +671,8 @@ impl ControlHandler {
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             upgrade: None,
             daemon_provenance: DaemonProvenanceFacts::default(),
+            release: None,
+            module_versions: None,
             disk_status: None,
             #[cfg(test)]
             control_dispatch_delay: None,

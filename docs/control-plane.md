@@ -242,6 +242,30 @@ configured entry (for example, a daemon without a config file), and on older
 daemons. Absent values are omitted rather than serialized as `null`, preserving
 older list-entry bytes.
 
+`supervisor.list` can report three more optional fields per module:
+
+- `version` is the release of the program running now, or the installed
+  program's release if the module is stopped.
+- `installed_version` is present only when a different known version is on disk
+  and will take effect at the next restart.
+- `comes_with` names the installer component when it isn't the module's own
+  component. For example, `ckbus` comes with `core` and `mcp-stdio-adapter` comes
+  with `plexus`. `magic-context` is the `mc` component's own module.
+
+These are installer-receipt observations, not versions declared in HELLO. A
+missing receipt or entry, a program whose bytes differ from the receipt, or an
+unknown running image leaves the fields absent. They can also be absent briefly
+while the daemon measures a new process or refreshes the installed versions.
+During an in-place daemon upgrade, a process that keeps running can recover its
+version if the daemon can still match it to the installed program. It does not
+guess from a newer file on disk. List requests use the cached observations; they
+do not read the receipt or hash programs for these fields.
+
+The list's `daemon.release` is the CortexKit release of `ck-subc` (for example,
+`0.25.79`). The existing `daemon.version` is still the daemon library's version.
+`release` is omitted when the binary did not supply it. See the [list
+examples](../vectors/supervisor-reads-v1/README.md).
+
 When a module-control operation, a module-control grant, or an in-place daemon
 upgrade needs the local OS prompt, the daemon also opens an [operator review](#operator-review)
 on the marked Alfonso Desktop and through Connected Devices when it advertises

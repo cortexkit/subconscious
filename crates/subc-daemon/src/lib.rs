@@ -73,6 +73,7 @@ mod machine_copy;
 pub use machine_copy::machine_copy_state;
 pub mod machine_id;
 mod memory_peak;
+mod module_versions;
 pub mod observability;
 pub mod operator_apps;
 pub mod operator_confirm;

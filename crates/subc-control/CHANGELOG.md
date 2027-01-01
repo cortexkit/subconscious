@@ -2,6 +2,7 @@
 
 ## 0.52.42
 
+- `supervisor.list` can report the running and waiting-to-restart versions, the component that ships a module, and the answering daemon's CortexKit release.
 - `SupervisorHealthReport::answered` puts a fresh `supervisor.health_probe` answer in the place of the cached one.
 
 ## 0.52.41

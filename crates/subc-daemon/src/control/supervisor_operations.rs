@@ -374,6 +374,10 @@ impl ControlHandler {
             );
         }
         let readings = self.resource_tracker.list(supervised.clone());
+        let versions = self
+            .module_versions
+            .as_ref()
+            .map(|view| Arc::clone(&view.borrow()));
         let mut modules = Vec::new();
         for module in supervised {
             let status = statuses
@@ -501,33 +505,37 @@ impl ControlHandler {
                 status.enabled,
                 status.live,
                 health,
-            )
-            .with_configured_enabled(configured_enabled)
-            .with_script(script)
-            .with_admission_refused(admission_refused)
-            .with_stopped(stopped)
-            .with_next_retry_at_ms(next_retry_at_ms)
-            .with_launch_nonce_env(Some(!cfg!(any(unix, windows))))
-            .with_launch_nonce_source(status.launch_nonce_source)
-            .with_waiting_for_previous_pid(status.waiting_for_previous_pid)
-            .with_waiting_for_previous_detail(status.waiting_for_previous_detail)
-            .with_protocol(status.protocol)
-            .with_pending_reload(pending_reload)
-            .with_last_probe_ms(status.health.last_probe_ms)
-            .with_last_exit_code(status.last_exit.as_ref().and_then(|e| e.code))
-            .with_last_exit_signal(status.last_exit.as_ref().and_then(|e| e.signal))
-            .with_last_exit_ms(status.last_exit.as_ref().map(|e| e.at_ms))
-            .with_last_exit_kind(status.last_exit.as_ref().map(|e| e.kind.into()))
-            .with_restart_count(Some(status.restart_count))
-            .with_max_restarts(Some(status.max_restarts))
-            .with_lifetime_restarts(Some(status.lifetime_restarts))
-            .with_spawn_generation(Some(status.spawn_generation))
-            .with_restart_window_secs(Some(status.restart_window.as_secs()))
-            .with_drain_timeout_ms(Some(status.drain_timeout.as_millis() as u64))
-            .with_restart_backoff_ms(Some(status.restart_backoff.as_millis() as u64))
-            .with_restart_max_backoff_ms(Some(status.restart_max_backoff.as_millis() as u64))
-            .with_resources(resources)
-            .with_update_hold_until_ms(update_hold_until_ms);
+            );
+            if let Some(versions) = &versions {
+                versions.apply(&mut entry, &status, &configured);
+            }
+            let mut entry = entry
+                .with_configured_enabled(configured_enabled)
+                .with_script(script)
+                .with_admission_refused(admission_refused)
+                .with_stopped(stopped)
+                .with_next_retry_at_ms(next_retry_at_ms)
+                .with_launch_nonce_env(Some(!cfg!(any(unix, windows))))
+                .with_launch_nonce_source(status.launch_nonce_source)
+                .with_waiting_for_previous_pid(status.waiting_for_previous_pid)
+                .with_waiting_for_previous_detail(status.waiting_for_previous_detail)
+                .with_protocol(status.protocol)
+                .with_pending_reload(pending_reload)
+                .with_last_probe_ms(status.health.last_probe_ms)
+                .with_last_exit_code(status.last_exit.as_ref().and_then(|e| e.code))
+                .with_last_exit_signal(status.last_exit.as_ref().and_then(|e| e.signal))
+                .with_last_exit_ms(status.last_exit.as_ref().map(|e| e.at_ms))
+                .with_last_exit_kind(status.last_exit.as_ref().map(|e| e.kind.into()))
+                .with_restart_count(Some(status.restart_count))
+                .with_max_restarts(Some(status.max_restarts))
+                .with_lifetime_restarts(Some(status.lifetime_restarts))
+                .with_spawn_generation(Some(status.spawn_generation))
+                .with_restart_window_secs(Some(status.restart_window.as_secs()))
+                .with_drain_timeout_ms(Some(status.drain_timeout.as_millis() as u64))
+                .with_restart_backoff_ms(Some(status.restart_backoff.as_millis() as u64))
+                .with_restart_max_backoff_ms(Some(status.restart_max_backoff.as_millis() as u64))
+                .with_resources(resources)
+                .with_update_hold_until_ms(update_hold_until_ms);
             entry.pending = pending;
             entry.observed = observed;
             entry.accepting_drain = drain.is_some().then_some(true);
@@ -556,10 +564,26 @@ impl ControlHandler {
                 );
             }
         }
+        let mut daemon = readings.daemon;
+        if let Some(release) = &self.release {
+            if daemon.is_none() {
+                // Release identification is available even before resources are sampled.
+                daemon = self
+                    .daemon_provenance
+                    .pid
+                    .zip(self.daemon_provenance.started_at_ms)
+                    .map(|(pid, start)| {
+                        subc_control::DaemonResources::new(pid, start, crate::VERSION)
+                    });
+            }
+            if let Some(daemon) = &mut daemon {
+                daemon.release = Some(release.clone());
+            }
+        }
         let response = ClientControlResponse::SupervisorList {
             generation,
             modules,
-            daemon: readings.daemon,
+            daemon,
             agent_commands: readings.agent_commands,
         };
         Ok(vec![control_response_body_frame(

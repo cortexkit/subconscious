@@ -44,7 +44,7 @@ impl FileVersion {
         }
     }
 
-    pub(super) fn at_path(path: &Path) -> io::Result<Option<Self>> {
+    pub(crate) fn at_path(path: &Path) -> io::Result<Option<Self>> {
         let _metadata = match std::fs::symlink_metadata(path) {
             Ok(metadata) if metadata.is_file() => metadata,
             Ok(_) => return Err(io::Error::other("not a regular file")),

@@ -31,6 +31,7 @@ pub(super) struct SpawnEventState {
     pub(super) events: VecDeque<SpawnEvent>,
     subscribers: HashMap<SpawnSubscriberKey, SpawnSubscriber>,
     pub(super) process_changes: HashMap<String, tokio::sync::watch::Sender<u64>>,
+    versions_changed: Arc<tokio::sync::Notify>,
 }
 
 impl Default for SpawnEventState {
@@ -44,6 +45,7 @@ impl Default for SpawnEventState {
             events: VecDeque::new(),
             subscribers: HashMap::new(),
             process_changes: HashMap::new(),
+            versions_changed: Arc::default(),
         }
     }
 }
@@ -244,6 +246,7 @@ impl SpawnEventFeed {
         if let Some(changed) = state.process_changes.get(&event.module_id) {
             changed.send_replace(state.seq);
         }
+        state.versions_changed.notify_one();
         state.events.push_back(event.clone());
         while state.events.len() > state.capacity {
             state.events.pop_front();
@@ -454,6 +457,17 @@ fn spawn_subscriber_lagged_frame(
 }
 
 impl SupervisorHandle {
+    pub(crate) fn version_wake(&self) -> Arc<tokio::sync::Notify> {
+        Arc::clone(
+            &self
+                .spawn_events
+                .0
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .versions_changed,
+        )
+    }
+
     pub(crate) fn spawn_snapshot(&self) -> SpawnSnapshot {
         self.spawn_events.snapshot()
     }

@@ -3368,6 +3368,15 @@ pub struct SupervisorEntry {
     pub waiting_for_previous_detail: Option<String>,
     pub module_id: String,
     pub state: String,
+    /// Receipt-verified version of the running program, or the installed program if stopped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    /// A different receipt-verified version waiting on disk for a restart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installed_version: Option<String>,
+    /// Installer component that ships the program, if not the module's own component.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comes_with: Option<String>,
     /// Present and true while a draining module still admits routes and requests.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accepting_drain: Option<bool>,
@@ -3579,6 +3588,9 @@ impl SupervisorEntry {
             module_id: module_id.into(),
             script: None,
             state: state.into(),
+            version: None,
+            installed_version: None,
+            comes_with: None,
             admission_refused: None,
             stopped: None,
             next_retry_at_ms: None,

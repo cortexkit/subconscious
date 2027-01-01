@@ -110,7 +110,11 @@ impl Samples {
             .into_iter()
             .map(|row| format!("{row}\n"))
             .collect();
-        let sums = format!("{:x}  samples.jsonl\n", Sha256::digest(bytes.as_bytes()));
+        let sums = format!(
+            "{:x}  samples.jsonl\n{:x}  versions.json\n",
+            Sha256::digest(bytes.as_bytes()),
+            Sha256::digest(include_bytes!("../../../../vectors/supervisor-reads-v1/versions.json")),
+        );
         for (name, got) in [("samples.jsonl", bytes), ("SHA256SUMS", sums)] {
             let path = dir.join(name);
             if output.is_some() || std::env::var_os("UPDATE_GOLDEN").is_some() {

@@ -1,14 +1,13 @@
 import type { Env, FetchFn } from "./env";
 import { canonicalize } from "./canonicalize";
 import {
-  applyComponentResult,
+  ALFONSO_DESKTOP_RELEASE,
   COMPONENTS,
   derivedReports,
   parseTag,
   type ChangelogAsset,
   type ComponentEntry,
   type ComponentId,
-  type ComponentResult,
   type ComponentSpec,
 } from "./components";
 import { parseSidecar, parseZipName, platformKey, sha256Hex, sha256HexStream } from "./assets";
@@ -70,6 +69,7 @@ export interface IndexBundle {
   body: string;
   sig: string;
   setup?: SetupFiles;
+  partRequirements?: PartRequirements;
 }
 
 export interface ReleaseIndex {
@@ -88,9 +88,15 @@ export interface Refusal {
 }
 
 export type RebuildResult = { ok: true; continuation?: boolean } | { ok: false; error: string };
-type IngestResult = Exclude<ComponentResult, { kind: "ok" }>
-  | { kind: "ok"; entry: ComponentEntry; release: GitHubRelease; releases: GitHubRelease[] };
-type NotesWork = { spec: ComponentSpec; result: Extract<IngestResult, { kind: "ok" }>; known?: ChangelogAsset };
+type PartFloors = Readonly<Record<string, string>>;
+type PartRequirements = Partial<Record<string, { tag: string; floors: PartFloors }>>;
+type ListedCandidate = { entry: ComponentEntry; floors?: PartFloors };
+type IngestedCandidate = { entry: ComponentEntry; floors: PartFloors; release: GitHubRelease; releases: GitHubRelease[] };
+type Candidate = ListedCandidate | IngestedCandidate;
+type NotesWork = { spec: ComponentSpec; result: IngestedCandidate; known?: ChangelogAsset };
+
+const componentOrder = new Map<string, number>(COMPONENTS.map(({ id }, index) => [id, index]));
+if (!componentOrder.has(ALFONSO_DESKTOP_RELEASE.id)) componentOrder.set(ALFONSO_DESKTOP_RELEASE.id, COMPONENTS.length);
 
 /**
  * Opening a GitHub issue on the refused component's repository (once per
@@ -111,44 +117,68 @@ export async function rebuild(
   }
   const fetchFn = patientFetch(githubFetch, options.answerMs);
   const budget = new DownloadBudget(options);
-  const { doc: previousDoc, setup: previousSetup } = await readPublishedIndex(env.RELEASE_INDEX);
+  const { doc: previousDoc, setup: previousSetup, partRequirements: previousRequirements } =
+    await readPublishedIndex(env.RELEASE_INDEX);
   // While the public list is held, releases that are already on the next list are checked against that one.
   const nextBundle = isListHeld(env) ? parseIndexBundle(await env.RELEASE_INDEX.get(KV_NEXT_BUNDLE) ?? "") : null;
   const listedNow = nextBundle && parseReleaseIndex(nextBundle.body);
   const copies = await FileCopies.open(env, options.storage, (options.now ?? Date.now)());
   const refusals = await readRefusals(env.RELEASE_INDEX);
   const components: Record<string, ComponentEntry> = {};
+  const partRequirements: PartRequirements = {};
   const notes: NotesWork[] = [];
   let desktopRelease: GitHubRelease | undefined;
 
-  for (const spec of specs) {
+  const selected: { spec: ComponentSpec; candidates: AsyncGenerator<Candidate, void>; choice: Candidate | void }[] = [];
+  let coreVersion: string | null | undefined;
+  // Keep the normal verification order even when callers supply specs in another order: the archive budget is shared.
+  const ordered = [...specs].sort((a, b) => (componentOrder.get(a.id) ?? Infinity) - (componentOrder.get(b.id) ?? Infinity));
+  for (const spec of ordered) {
+    const listed = previousDoc?.components[spec.id];
+    const waiting = listedNow?.components[spec.id];
+    const previousEntry = newerEntry(listed, waiting);
+    const requirements = previousEntry === waiting ? nextBundle?.partRequirements : previousRequirements;
+    const record = requirements?.[spec.id];
     const loggedTags = new Set<string>();
-    // The next list keeps a version that it already names while a newer one is still being checked.
-    const previousEntry = newerEntry(previousDoc?.components[spec.id], listedNow?.components[spec.id]);
     // An explicitly withheld release cannot serve as last-known-good fallback.
     const previous = previousEntry && !isWithheldRelease(spec, previousEntry.release, loggedTags)
-      ? previousEntry
+      ? { entry: previousEntry, floors: record?.tag === previousEntry.release
+        ? parsePartFloors(spec.id, record.floors) ?? undefined : undefined }
       : undefined;
-    // Core is resolved first. Both a new entry and its fallback must be
-    // compatible with the core selected for this rebuild, not yesterday's core.
-    const coreVersion = components.core?.version;
-    const result = await ingestComponent(env, fetchFn, spec, coreVersion, refusals, loggedTags, options, budget, copies);
-    // A deferred release uses the same last-known-good entry as a refused one.
-    // In particular, neither can bypass this run's core floor or withheld tag.
+    const candidates = componentCandidates(env, fetchFn, spec, coreVersion, previous, refusals, loggedTags, options, budget, copies);
+    const { value: choice } = await candidates.next();
+    if (spec.id === "core") coreVersion = choice?.entry.version;
+    selected.push({ spec, candidates, choice });
+  }
+
+  for (;;) {
+    const current = new Map(selected.map(({ spec, choice }) => [spec.id, choice || undefined]));
+    const refused = selected.filter(({ spec, choice }) => choice && !meetsPartFloors(spec.id, choice, current, refusals));
+    if (!refused.length) break;
+    // Drop all failing releases together so mutually compatible releases can pass together.
+    // Each cursor only moves forward: a refused release stays out of this rebuild even if
+    // a dependency's fallback later turns out to have a higher version.
+    for (const candidate of refused) candidate.choice = (await candidate.candidates.next()).value;
+  }
+
+  for (const { spec, choice } of selected) {
+    if (!choice) continue;
     const hasOwnNotes = copies?.listsNotes && (spec.id === "core" || spec.repository !== "cortexkit/subconscious");
-    const fallback = (result.kind === "refused" || result.kind === "deferred") && previous &&
-      (spec.id === "core" || meetsCoreFloor(spec.id, previous, coreVersion, refusals))
-      ? { ...previous, changelog: hasOwnNotes ? FileCopies.ownNotes(previous.changelog) : undefined } : undefined;
-    applyComponentResult(components, spec.id, fallback, result);
-    if (result.kind === "ok") {
-      if (spec.id === "alfonso-desktop") desktopRelease = result.release;
+    if (choice.floors && Object.keys(choice.floors).length) {
+      partRequirements[spec.id] = { tag: choice.entry.release, floors: choice.floors };
+    }
+    if ("release" in choice) {
+      components[spec.id] = choice.entry;
+      if (spec.id === "alfonso-desktop") desktopRelease = choice.release;
       if (hasOwnNotes) {
-        const known = [listedNow?.components[spec.id], previousEntry]
-          .filter((entry) => entry?.release === result.entry.release)
+        const known = [listedNow?.components[spec.id], previousDoc?.components[spec.id]]
+          .filter((entry) => entry?.release === choice.entry.release)
           .map((entry) => FileCopies.ownNotes(entry?.changelog))
           .find((asset) => asset !== undefined);
-        notes.push({ spec, result, known });
+        notes.push({ spec, result: choice, known });
       }
+    } else {
+      components[spec.id] = { ...choice.entry, changelog: hasOwnNotes ? FileCopies.ownNotes(choice.entry.changelog) : undefined };
     }
   }
 
@@ -180,9 +210,11 @@ export async function rebuild(
     return { ok: false, error: "index_sign_failed" };
   }
 
-  // Store the installer record with the body and signature so they move together,
-  // without adding the installer to the signed index.
-  const bundle = canonicalize({ body: canonical, sig: signature, setup });
+  // Keep the installer and the floors for the selected tags with this exact list,
+  // without adding worker-only metadata to the signed index.
+  const bundle = canonicalize({ body: canonical, sig: signature, setup,
+    partRequirements: Object.keys(partRequirements).length ? partRequirements : undefined,
+  });
   const held = isListHeld(env);
   const key = held ? KV_NEXT_BUNDLE : KV_BUNDLE;
   await env.RELEASE_INDEX.put(key, bundle);
@@ -264,6 +296,34 @@ function meetsCoreFloor(
   return false;
 }
 
+function parsePartFloors(component: ComponentId, value: unknown): PartFloors | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const floors = Object.entries(value);
+  // The updater installs core first, so core must already work with older parts.
+  if (component === "core" && floors.length) return null;
+  return floors.every(([id, floor]) => id !== "core" && id !== component && componentOrder.has(id) &&
+    typeof floor === "string" && !floor.includes("+") && parseSemVer(floor) !== null)
+    ? Object.fromEntries(floors) : null;
+}
+
+function meetsPartFloors(
+  component: ComponentId,
+  candidate: Candidate,
+  current: ReadonlyMap<string, Candidate | undefined>,
+  refusals: Refusal[],
+): boolean {
+  for (const [id, floor] of Object.entries(candidate.floors ?? {})) {
+    const version = current.get(id)?.entry.version;
+    const listed = version == null ? null : parseSemVer(version);
+    const required = parseSemVer(floor)!;
+    if (listed && compareSemVer(listed, required) >= 0) continue;
+    refuse(refusals, component, candidate.entry.release, "release-manifest.json",
+      `requires_parts_above_index: needs ${id} ${floor}, index has ${version ?? "missing"}`);
+    return false;
+  }
+  return true;
+}
+
 /** The components with the releases of `NEXT_ONLY` withheld, unless this rebuild makes the next list. */
 function withoutNextOnly(specs: readonly ComponentSpec[], env: Env): readonly ComponentSpec[] | null {
   const waiting = new Map<string, Record<string, string>>();
@@ -291,61 +351,134 @@ function isWithheldRelease(spec: ComponentSpec, tag: string, loggedTags: Set<str
   return true;
 }
 
-async function ingestComponent(
+async function* componentCandidates(
   env: Env,
   fetchFn: FetchFn,
   spec: ComponentSpec,
   coreVersion: string | null | undefined,
+  previous: ListedCandidate | undefined,
   refusals: Refusal[],
   loggedTags: Set<string>,
   options: RebuildOptions,
   budget: DownloadBudget,
   copies: FileCopies | null,
-): Promise<IngestResult> {
-  let releases: GitHubRelease[];
+): AsyncGenerator<Candidate, void> {
+  let releases: GitHubRelease[] | undefined;
   try {
     releases = await listReleases(env, fetchFn, spec.repository);
   } catch (err) {
-    if (err instanceof GitHubSilent) return budget.wasSilent();
-    const msg = err instanceof Error ? err.message : "github_error";
-    refuse(refusals, spec.id, null, null, `github_releases_unavailable:${msg}`);
-    return { kind: "refused" };
+    if (err instanceof GitHubSilent) budget.wasSilent();
+    else {
+      const msg = err instanceof Error ? err.message : "github_error";
+      refuse(refusals, spec.id, null, null, `github_releases_unavailable:${msg}`);
+    }
   }
 
-  let eligibleReleases = releases.filter(({ tag_name: tag }) => !isWithheldRelease(spec, tag, loggedTags));
-  for (let tried = 0; tried < MAX_RELEASE_CANDIDATES; tried++) {
-    const release = pickCurrentRelease(spec, eligibleReleases);
-    if (!release) return tried === 0 ? { kind: "absent" } : { kind: "refused" };
-    eligibleReleases = eligibleReleases.filter(({ tag_name: tag }) => tag !== release.tag_name);
-
-    const fields = parseTag(spec.id, release.tag_name);
-    if (!fields) {
-      refuse(refusals, spec.id, release.tag_name, null, "tag_shape");
-      continue;
-    }
-
-    try {
-      const entry = await buildEntry(env, fetchFn, spec, release, fields, refusals, options, budget, copies);
-      if (entry && (spec.id === "core" || meetsCoreFloor(spec.id, entry, coreVersion, refusals))) {
-        return { kind: "ok", entry, release, releases };
+  const previousTag = previous?.entry.release;
+  let previousManifest: ReleaseManifest | null | undefined;
+  let offeredPrevious = false;
+  let eligible: GitHubRelease[] = [];
+  if (releases) {
+    eligible = releases.filter(({ tag_name: tag }) => !isWithheldRelease(spec, tag, loggedTags));
+    let remaining = eligible;
+    for (let tried = 0; tried < MAX_RELEASE_CANDIDATES; tried++) {
+      const release = pickCurrentRelease(spec, remaining);
+      if (!release) {
+        // A repository with no eligible releases is absent, not refused.
+        if (tried === 0) return;
+        break;
       }
-    } catch (err) {
-      if (err === DEFERRED) return { kind: "deferred" };
-      if (err instanceof GitHubSilent) return budget.wasSilent();
-      const msg = err instanceof Error ? err.message : "ingest_error";
-      refuse(refusals, spec.id, release.tag_name, null, msg);
+      const tag = release.tag_name;
+      remaining = remaining.filter(({ tag_name }) => tag_name !== tag);
+
+      const fields = parseTag(spec.id, tag);
+      if (!fields) {
+        refuse(refusals, spec.id, tag, null, "tag_shape");
+        continue;
+      }
+
+      try {
+        const manifest = await readReleaseManifest(env, fetchFn, spec, release, refusals);
+        if (tag === previousTag) previousManifest = manifest;
+        if (!manifest || manifest.floors === null) continue;
+        const entry = await buildEntry(env, fetchFn, spec, release, fields, manifest, refusals, options, budget, copies);
+        if (entry && (spec.id === "core" || meetsCoreFloor(spec.id, entry, coreVersion, refusals))) {
+          if (tag === previousTag) offeredPrevious = true;
+          yield { entry, floors: manifest.floors, release, releases };
+        }
+      } catch (err) {
+        if (err === DEFERRED) break;
+        if (err instanceof GitHubSilent) {
+          budget.wasSilent();
+          break;
+        }
+        const msg = err instanceof Error ? err.message : "ingest_error";
+        refuse(refusals, spec.id, tag, null, msg);
+      }
     }
   }
-  return { kind: "refused" };
+
+  if (!previous || offeredPrevious ||
+      (spec.id !== "core" && !meetsCoreFloor(spec.id, previous.entry, coreVersion, refusals))) return;
+  const tag = previous.entry.release;
+  if (previousManifest === undefined && !previous.floors) {
+    // Older bundles did not record floors. Learn them if this exact release is
+    // still available, but don't lose a good entry just because the record is missing.
+    const release = eligible.find((candidate) => !candidate.draft && candidate.tag_name === tag);
+    if (release) {
+      try {
+        previousManifest = await readReleaseManifest(env, fetchFn, spec, release, refusals);
+      } catch (err) {
+        if (err instanceof GitHubSilent) budget.wasSilent();
+        else refuse(refusals, spec.id, tag, null, err instanceof Error ? err.message : "ingest_error");
+      }
+    }
+  }
+  if (previousManifest?.floors !== null) yield { entry: previous.entry, floors: previousManifest?.floors ?? previous.floors };
 }
 
 interface ManifestFile {
   min_version?: unknown;
   requires_core?: string | null;
+  requires_parts?: unknown;
   stores?: unknown;
   formats?: unknown;
   restore?: unknown;
   binaries?: unknown;
+}
+
+interface ReleaseManifest {
+  file: ManifestFile | null;
+  json: string;
+  floors: PartFloors | null;
+}
+
+async function readReleaseManifest(
+  env: Env,
+  fetchFn: FetchFn,
+  spec: ComponentSpec,
+  release: GitHubRelease,
+  refusals: Refusal[],
+): Promise<ReleaseManifest | null> {
+  const asset = (release.assets ?? []).find(({ name }) => name === "release-manifest.json");
+  if (!asset) return { file: null, json: "", floors: {} };
+  const res = await githubDownload(env, fetchFn, asset.browser_download_url);
+  if (!res.ok) {
+    refuse(refusals, spec.id, release.tag_name, asset.name, `manifest_download_${res.status}`);
+    return null;
+  }
+  // A body that didn't arrive isn't a broken manifest; let the caller retry.
+  const json = await res.text();
+  let file: ManifestFile | null;
+  try {
+    file = JSON.parse(json) as ManifestFile;
+  } catch {
+    refuse(refusals, spec.id, release.tag_name, asset.name, "manifest_unparseable");
+    return null;
+  }
+  const floors = file && Object.hasOwn(file, "requires_parts") ? parsePartFloors(spec.id, file.requires_parts) : {};
+  if (floors === null) refuse(refusals, spec.id, release.tag_name, asset.name, "requires_parts_malformed");
+  return { file, json, floors };
 }
 
 type BinaryReports = Record<string, { reports?: string | null }>;
@@ -363,34 +496,13 @@ async function buildEntry(
   spec: ComponentSpec,
   release: GitHubRelease,
   fields: { version: string | null; train: string | null },
+  { file: manifest, json: manifestJson }: ReleaseManifest,
   refusals: Refusal[],
   options: RebuildOptions,
   budget: DownloadBudget,
   copies: FileCopies | null,
 ): Promise<ComponentEntry | null> {
-  const assetsByName = new Map<string, GitHubAsset>();
-  for (const asset of release.assets ?? []) {
-    assetsByName.set(asset.name, asset);
-  }
-
-  let manifest: ManifestFile | null = null;
-  let manifestJson = "";
-  const manifestAsset = assetsByName.get("release-manifest.json");
-  if (manifestAsset) {
-    const res = await githubDownload(env, fetchFn, manifestAsset.browser_download_url);
-    if (!res.ok) {
-      refuse(refusals, spec.id, release.tag_name, "release-manifest.json", `manifest_download_${res.status}`);
-      return null;
-    }
-    // Outside the try: a manifest that didn't arrive isn't a broken manifest.
-    manifestJson = await res.text();
-    try {
-      manifest = JSON.parse(manifestJson) as ManifestFile;
-    } catch {
-      refuse(refusals, spec.id, release.tag_name, "release-manifest.json", "manifest_unparseable");
-      return null;
-    }
-  }
+  const assetsByName = new Map((release.assets ?? []).map((asset) => [asset.name, asset]));
 
   let minVersion: string | undefined;
   if (manifest && Object.hasOwn(manifest, "min_version")) {
@@ -646,9 +758,8 @@ export class DownloadBudget {
   }
 
   /** Keeps the component's earlier entry for now; the coordinator tries again soon. */
-  wasSilent(): { kind: "deferred" } {
+  wasSilent(): void {
     this.githubSilent = true;
-    return { kind: "deferred" };
   }
 
   outcome(): RebuildResult {
@@ -768,13 +879,15 @@ function refuse(
 
 export function parseIndexBundle(raw: string): IndexBundle | null {
   try {
-    const parsed = JSON.parse(raw) as { body?: unknown; sig?: unknown; setup?: unknown };
+    const parsed = JSON.parse(raw) as { body?: unknown; sig?: unknown; setup?: unknown; partRequirements?: unknown };
     if (!parsed || typeof parsed !== "object") return null;
     if (typeof parsed.body !== "string" || typeof parsed.sig !== "string") return null;
-    const { body, sig, setup } = parsed;
-    return setup && typeof setup === "object" && !Array.isArray(setup)
-      ? { body, sig, setup: setup as SetupFiles }
-      : { body, sig };
+    const { body, sig, setup, partRequirements } = parsed;
+    return { body, sig,
+      ...(setup && typeof setup === "object" && !Array.isArray(setup) ? { setup: setup as SetupFiles } : {}),
+      ...(partRequirements && typeof partRequirements === "object" && !Array.isArray(partRequirements)
+        ? { partRequirements: partRequirements as PartRequirements } : {}),
+    };
   } catch {
     return null;
   }
@@ -801,11 +914,13 @@ export async function loadIndexBundle(
   return { ok: true, ...parsed };
 }
 
-async function readPublishedIndex(kv: KVNamespace): Promise<{ doc: ReleaseIndex | null; setup?: SetupFiles }> {
+async function readPublishedIndex(kv: KVNamespace): Promise<{
+  doc: ReleaseIndex | null; setup?: SetupFiles; partRequirements?: PartRequirements;
+}> {
   const bundled = await kv.get(KV_BUNDLE);
   if (bundled !== null) {
     const parsed = parseIndexBundle(bundled);
-    if (parsed) return { doc: parseReleaseIndex(parsed.body), setup: parsed.setup };
+    if (parsed) return { doc: parseReleaseIndex(parsed.body), setup: parsed.setup, partRequirements: parsed.partRequirements };
   }
   const legacy = await kv.get(KV_LEGACY_INDEX);
   return { doc: legacy === null ? null : parseReleaseIndex(legacy) };

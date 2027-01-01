@@ -1964,7 +1964,31 @@ async fn a_renewal_across_an_in_flight_pull_acks_nothing_twice_and_loses_nothing
     let mut deliveries = 0usize;
     // Unacked messages come back after the durable's ack wait, so the loop allows it.
     let deadline = Instant::now() + durable.ack_wait + Duration::from_secs(40);
-    while confirmed.len() < PULL_MESSAGES {
+    loop {
+        // The connection can end between the server taking an ack and its answer. Such a
+        // message never comes back, and only the server can say that it has the ack.
+        let unanswered = unconfirmed_acks
+            .iter()
+            .map(|(id, _)| id)
+            .filter(|id| !confirmed.contains_key(*id))
+            .collect::<std::collections::BTreeSet<_>>()
+            .len();
+        if confirmed.len() + unanswered >= PULL_MESSAGES {
+            if unanswered == 0 {
+                break;
+            }
+            let info = observer
+                .get_consumer_from_stream::<pull::Config, _, _>(&durable.durable, &durable.stream)
+                .await
+                .unwrap()
+                .info()
+                .await
+                .unwrap()
+                .clone();
+            if info.num_pending == 0 && info.num_ack_pending == 0 {
+                break;
+            }
+        }
         assert!(
             Instant::now() < deadline,
             "not every message was acked: confirmed {}, unconfirmed {unconfirmed_acks:?}, \
@@ -2041,6 +2065,7 @@ async fn a_renewal_across_an_in_flight_pull_acks_nothing_twice_and_loses_nothing
     assert_eq!(
         confirmed
             .keys()
+            .chain(unconfirmed_acks.iter().map(|(id, _)| id))
             .cloned()
             .collect::<std::collections::BTreeSet<_>>(),
         expected,

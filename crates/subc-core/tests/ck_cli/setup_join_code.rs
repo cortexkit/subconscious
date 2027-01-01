@@ -323,6 +323,7 @@ while [ $# -gt 0 ]; do
   shift
 done
 while [ "$(cat "$STAND_IN/asked" 2>/dev/null)" != "$program" ]; do sleep 0.02; done
+while [ ! -f "$STAND_IN/room" ]; do sleep 0.02; done
 printf 'Password: ' > /dev/tty
 IFS= read -rs typed < /dev/tty
 printf '\n' > /dev/tty
@@ -348,12 +349,12 @@ fn the_password_for_verify_its_you_is_typed_where_setup_was() {
         .env("CK_TEST_PKTTYAGENT", stand_in.files.join("agent"))
         .env("SSH_TTY", "/dev/pts/0");
     let mut terminal = Terminal::start(&command);
+    // polkit takes a moment before it asks. The stand-in would ask at once, perhaps
+    // before Setup has read that its page has to go.
+    terminal.wait_for("Verify it's you to show the code.");
+    fs::write(stand_in.files.join("room"), "").unwrap();
     terminal.wait_for("Password:");
     let shown = terminal.screen.screen().contents();
-    assert!(
-        shown.contains("Verify it's you to show the code."),
-        "{shown}"
-    );
     assert!(!shown.contains("CortexKit setup"), "{shown}");
     terminal.press("open sesame\r");
     terminal.wait_for("4711 8302 5519");

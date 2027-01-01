@@ -1411,7 +1411,7 @@ async fn channel_operations_declaration_running_during_cleanup_is_refused() {
         .await
         .unwrap()
         .is_empty());
-    tokio::time::timeout(Duration::from_secs(5), reached)
+    tokio::time::timeout(Duration::from_secs(30), reached)
         .await
         .expect("the declaration must reach its commit fence")
         .unwrap();

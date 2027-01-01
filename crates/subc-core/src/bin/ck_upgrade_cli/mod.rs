@@ -303,7 +303,10 @@ pub(super) async fn upgrade_command(
     options: Options,
     undo: Option<Undo>,
 ) -> Result<(), CkError> {
-    let _progress = (!options.json)
+    // A script that reads what an update would bring gets only that.
+    let only_looks = options.check || options.dry_run;
+    let terminal = std::io::IsTerminal::is_terminal(&std::io::stdout());
+    let _progress = elapsed::wanted(options.json, only_looks, terminal)
         .then(|| elapsed::TerminalWait::start(super::ck_terminal_confirm::is_asking))
         .flatten();
     let _waiting = elapsed::step("the update to get ready");

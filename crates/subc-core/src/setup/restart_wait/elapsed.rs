@@ -70,6 +70,11 @@ thread_local! {
     static ACTIVE: RefCell<Option<Shared>> = const { RefCell::new(None) };
 }
 
+/// Whether a run says what it waits for. In a log of a whole update the lines help, too.
+pub fn wanted(json: bool, only_looks: bool, terminal: bool) -> bool {
+    !json && (terminal || !only_looks)
+}
+
 /// One writer per invocation. It does not go through the log or event stream.
 pub struct TerminalWait {
     shared: Shared,
@@ -193,6 +198,14 @@ impl Drop for Step {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_piped_check_holds_nothing_but_its_result() {
+        assert!(!wanted(false, true, false));
+        assert!(wanted(false, true, true));
+        assert!(wanted(false, false, false));
+        assert!(!wanted(true, false, true));
+    }
 
     #[test]
     fn upgrade_wait_names_the_step_at_growing_intervals_and_resets_after_output() {

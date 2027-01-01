@@ -225,6 +225,53 @@ impl Rig {
     }
 }
 
+#[test]
+fn the_waiting_part_has_no_part_line_until_its_wait_ends() {
+    use crate::setup::restart_wait::WaitStream;
+
+    let mut rig = Rig::planned();
+    let run = rig.run.clone();
+    let target = "ck-mc";
+    let module = "magic-context";
+    let part = Component::Mc.label();
+    UpdateRun::with_log(Some(&run), || {
+        rig.started(target, "restart-initiation");
+        rig.started(target, "restart-completion");
+        let mut wait = WaitStream::new(part, module);
+        wait.observe(
+            std::time::Instant::now(),
+            &subc_control::SupervisorDrain::new(0, 60_000),
+        );
+        rig.stage(
+            target,
+            "restart-completion",
+            StageStatus::Draining {
+                line: "Magic Context is finishing its work.".into(),
+                action: None,
+            },
+        );
+        wait.end();
+        rig.stage(target, "restart-completion", StageStatus::DrainOver);
+        rig.ok(target, "restart-completion");
+        rig.ok(target, "post-verification");
+    });
+    let events: Vec<Value> = rig
+        .stream()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let part_events: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event["type"].as_str() {
+            Some("waiting") if event["part"] == part => Some("waiting"),
+            Some("waiting_over") if event["module_id"] == module => Some("waiting over"),
+            Some("part") if event["component"] == part => event["state"].as_str(),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(part_events, ["working", "waiting", "waiting over", "done"]);
+}
+
 fn last(root: &Path) -> String {
     let run = records::newest_value(root).unwrap();
     document(last_answer(run, None))

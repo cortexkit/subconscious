@@ -236,6 +236,12 @@ impl Component {
                 && matches!(target, AlphaTarget::WindowsX64 | AlphaTarget::WindowsArm64))
     }
 
+    /// Model Runner and Third-Party Harnesses can finish work for up to 10 and
+    /// 30 minutes before restarting. Upgrade the other parts before that wait.
+    pub(super) const fn can_take_long_to_restart(self) -> bool {
+        matches!(self, Self::Broca | Self::Thalamus)
+    }
+
     pub fn plan_name(self) -> String {
         self.plain_name()
             .map_or_else(|| self.to_string(), |name| format!("{self} ({name})"))

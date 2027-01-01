@@ -201,6 +201,7 @@ impl SystemUpgradeBackend {
         }
         // Without an answer nothing counts as degraded or down before, so every
         // module has to become healthy.
+        let _quiet = crate::setup::presentation::waiting("the initial health check");
         let started = Instant::now();
         let (list, answered, not_ready) = loop {
             let list = self.module_list();
@@ -263,6 +264,7 @@ impl SystemUpgradeBackend {
         if ran.is_empty() {
             return None;
         }
+        let _quiet = crate::setup::presentation::waiting("CortexKit's parts to be healthy");
         let mut watch = Watch::new(ran, self.health_before.patience, Instant::now());
         let mut told = false;
         loop {
@@ -436,6 +438,7 @@ impl SystemUpgradeBackend {
     /// The last look at a module after its update. A module can stop being ready
     /// for a moment, and that alone must not take a good update back.
     pub(super) fn final_fitness(&mut self, target: UpgradeTarget) -> Result<Fitness, String> {
+        let _quiet = crate::setup::presentation::waiting(target.component.person_name());
         let started = Instant::now();
         loop {
             let fitness = self.fitness(target)?;
@@ -775,6 +778,7 @@ impl SystemUpgradeBackend {
         let Some(mut comeback) = self.health_before.comeback(VAULT) else {
             return false;
         };
+        let _quiet = crate::setup::presentation::waiting(Component::Claustrum.person_name());
         let was_seen = self.health_before.still_down.contains_key(VAULT);
         let deadline = Instant::now() + RESTART_COMPLETION_TIMEOUT;
         loop {

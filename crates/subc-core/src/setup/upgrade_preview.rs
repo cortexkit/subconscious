@@ -161,10 +161,6 @@ impl UpgradePreview {
                 }
             })
             .collect();
-        parts.sort_by_key(|part| {
-            let place = |id: &str| Component::ALL.iter().position(|c| c.label() == id);
-            place(&part.component).map_or((place("plexus"), true), |at| (Some(at), false))
-        });
         let assets = assets(plan, observed, index, &parts);
         for (at, part) in parts.iter_mut().enumerate() {
             part.download_bytes = assets

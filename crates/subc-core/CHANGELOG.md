@@ -11,6 +11,8 @@
 - Setup's page about search by meaning says what it installs without the words "embedding model" and "reranker".
 - Where `ck setup` tells two computers with the same name apart, it writes "Studio · 1a2b3c4d", as Alfonso and `ck account` do.
 - `ck setup` shows the code for adding a computer only while the account service takes such codes, and the sign-in otherwise. This needs `ck account` 0.1.13; older ones show the sign-in.
+- `ck upgrade` updates the other parts before Model Runner and Third-Party Harnesses, which can take longer to restart. The plan shows the order of the update.
+- The setup and update logs no longer repeat long replies while waiting. They show what changed and keep error messages in full.
 
 ## 0.25.78
 

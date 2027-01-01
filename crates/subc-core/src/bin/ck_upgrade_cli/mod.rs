@@ -736,6 +736,14 @@ async fn look(
                 _ => None,
             }
         }));
+        updates.sort_by_key(|update| {
+            observed
+                .roster
+                .iter()
+                .find(|target| target.label() == update.target)
+                .and_then(|target| plan.work_order(*target))
+                .unwrap_or(usize::MAX)
+        });
     }
     out.text(setup::text::print_verbose_outcomes(&plan.outcomes, verbose));
     out.line(format_args!("Backup size: {} bytes.", backup.bytes));

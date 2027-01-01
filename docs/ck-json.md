@@ -1768,6 +1768,11 @@ commands exit with the `exit_code` of the last line.
 The lines are those of setup, with these differences. Unknown types, fields,
 codes and phases can come later; ignore what you don't know.
 
+The plan lists parts in the order the update starts them. The service goes
+first. Model Runner and Third-Party Harnesses go after the other modules, in
+that order, so their restart waits don't hold up those modules. The menu,
+`ck` itself and the app download still go at the end.
+
 A run that replaces `ck` can end with a `notice` asking you to update an
 installed part again with the new command. The notice does not change the result
 of the run that just completed.
@@ -2463,7 +2468,9 @@ on this computer. A held
 component can still have an update row if another target can be updated.
 
 `plan_digest` is the lowercase hex SHA-256 of RFC 8785 canonical JSON for
-`{schema:"ck.upgrade.plan/v2", rows}`. Rows are sorted by `id` and contain `{id, from, to, finish, targets}`. Each target is `{label, sha256}`
+`{schema:"ck.upgrade.plan/v2", rows}`. Unlike `updates`, which follows the run,
+the digest rows are sorted by `id`, with the Local MCP Servers row first.
+They contain `{id, from, to, finish, targets}`. Each target is `{label, sha256}`
 with its signed archive hash, sorted by label. The targets cover replacements,
 a new version of the app
 and Plexus catalog refreshes (including a refresh of an already current

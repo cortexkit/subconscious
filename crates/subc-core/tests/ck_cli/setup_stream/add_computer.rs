@@ -121,7 +121,12 @@ async fn setup_stream_announces_once_after_healthy_parts_and_never_starts_the_co
             "{events:?}"
         );
         let calls = fs::read_to_string(fixture.home.join("account-calls")).unwrap_or_default();
-        assert_eq!(calls, if bad { "" } else { "login --methods\n" });
+        // Setup also reads whether an earlier addition waits. That starts nothing.
+        let calls: Vec<_> = calls
+            .lines()
+            .filter(|call| *call != "status --json")
+            .collect();
+        assert_eq!(calls, if bad { vec![] } else { vec!["login --methods"] });
     }
 }
 

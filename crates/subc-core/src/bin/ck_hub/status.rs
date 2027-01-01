@@ -929,7 +929,10 @@ impl Progress {
                 } else {
                     ""
                 };
-                output_line(out, format_args!("{} | {role}{state}", row.label(&self.computers)))?;
+                output_line(
+                    out,
+                    format_args!("{} | {role}{state}", row.label(&self.computers)),
+                )?;
             }
             for computer in &self.removed_computers {
                 let name = terminal_safe_string(&computer.name);

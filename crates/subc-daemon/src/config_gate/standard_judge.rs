@@ -746,7 +746,19 @@ fn own_settings(module: &str, schema: &Schema, file: &CapturedFile) -> Option<(V
         .review_tuple(&layers, &ValidationContext::new(module, None))
         .ok()?
         .effective;
-    Some((written, effective))
+    Some((without_editor_line(written), without_editor_line(effective)))
+}
+
+/// A settings file without its `$schema` line. That line tells an editor where
+/// to look up the settings, older installers wrote it, and it changes nothing
+/// in the module.
+fn without_editor_line(mut document: Value) -> Value {
+    if let Some(members) = document.as_object_mut() {
+        if members.get("$schema").is_some_and(Value::is_string) {
+            members.remove("$schema");
+        }
+    }
+    document
 }
 
 fn forget(document: &mut Value, setting: &str) {

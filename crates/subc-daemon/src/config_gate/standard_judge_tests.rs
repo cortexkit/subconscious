@@ -349,6 +349,7 @@ const AFT: &str = r#"{
             "careful": {"value": "sometimes", "line": "Asks sometimes"},
             "locked": {"value": "always", "line": "Always asks"}}},
     "lines": {"type": "integer", "description": "Lines", "default": 40},
+    "$schema": {"type": "string", "description": "For editors"},
     "labels": {"type": "object", "unevaluatedProperties": false, "patternProperties": {
         "^[a-z]+$": {"type": "string", "description": "Label", "x-ck-required": false}}}
 }"#;
@@ -807,6 +808,8 @@ fn a_changed_setting_needs_the_review() {
         r#"{}"#,
         r#"{"lines": 40, "asks": "sometimes"}"#,
         r#"{"asks": "always"}"#,
+        // For an editor, written by older installers.
+        r#"{"$schema": "https://example.com/aft.schema.json"}"#,
     ] {
         computer.write_settings("aft", settings);
         assert_eq!(

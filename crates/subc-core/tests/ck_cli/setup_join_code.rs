@@ -69,9 +69,11 @@ impl StandIn {
         command
     }
 
+    /// What it was asked to do. Setup also reads whether an earlier addition waits.
     fn calls(&self) -> Vec<String> {
         let calls = fs::read_to_string(self.files.join("calls")).unwrap();
-        calls.lines().map(str::to_owned).collect()
+        let calls = calls.lines().filter(|call| *call != "status --json");
+        calls.map(str::to_owned).collect()
     }
 }
 

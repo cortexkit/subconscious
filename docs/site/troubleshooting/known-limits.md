@@ -162,10 +162,6 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **An approval that a Claude Code chat waits for.** It ends after about 28 hours, and the chat goes on without it. In the other programs it waits.
 
-## Archiving and retiring a Fonso
-
-**A Fonso without a project folder.** If it runs on Claude Code, OpenCode or Pi, you can archive it, but you can't bring it back or move it to another computer until the next version of Third-Party Harnesses. Nothing is lost. So leave such a Fonso where it is for now.
-
 ## Automations, plugins and GitHub
 
 **Reminders while your computer is off.** A reminder that falls due while your computer is off comes when you start it again, for at least a week after its time. If the computer stays off for longer, the reminder can be lost without a message.

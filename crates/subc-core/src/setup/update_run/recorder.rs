@@ -52,6 +52,7 @@ pub struct Outcome {
     pub needs_approval: Vec<NeedsApproval>,
     /// Modules that don't run after the update, as before it.
     pub not_running: Vec<StillDown>,
+    pub worse: Option<Vec<String>>,
     pub(super) still_to_do: Vec<super::super::upgrade_chrome::StillToDo>,
 }
 
@@ -64,6 +65,7 @@ impl Outcome {
             undo: None,
             needs_approval: Vec::new(),
             not_running: Vec::new(),
+            worse: None,
             still_to_do: Vec::new(),
         }
     }
@@ -390,13 +392,18 @@ impl Recorder {
     pub fn finish(
         &mut self,
         result: &Result<UpgradeExecutionReport, UpgradeExecutionFailure>,
-        backend: &SystemUpgradeBackend,
+        backend: &mut SystemUpgradeBackend,
         update_id: Option<String>,
         finished_ms: Option<u64>,
     ) -> i32 {
         let has_app = self.rows.iter().any(|row| row.component == APP);
         let app = has_app.then(waiting_app::state).flatten();
         let report = result.as_ref().unwrap_or_else(|failure| &failure.report);
+        let worse = if !report.nothing_changed() || self.chrome.changed {
+            backend.worse_after_update(report.parts_off())
+        } else {
+            None
+        };
         self.app_refused = report.app_needs_newer_system().map(str::to_owned);
         self.left_out = report.needs_approval().to_vec();
         self.not_running = report.still_down().to_vec();
@@ -425,6 +432,7 @@ impl Recorder {
         outcome.app = app;
         outcome.needs_approval = std::mem::take(&mut self.left_out);
         outcome.not_running = std::mem::take(&mut self.not_running);
+        outcome.worse = worse;
         outcome.still_to_do.extend(self.chrome.note.take());
         self.run.end(&outcome);
         code

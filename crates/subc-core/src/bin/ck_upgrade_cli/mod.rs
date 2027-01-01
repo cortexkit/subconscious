@@ -1461,6 +1461,7 @@ async fn apply_command(
     let finish_run =
         |result: &Result<setup::UpgradeExecutionReport, setup::UpgradeExecutionFailure>,
          recorder: Option<Recorder>,
+         backend: &mut setup::SystemUpgradeBackend,
          undo_refused: bool| {
             if let Some(mut recorder) = recorder {
                 recorder.chrome_refreshed(&refreshed);
@@ -1475,11 +1476,12 @@ async fn apply_command(
                     own
                 };
                 let (id, when) = undo.unzip();
-                let code = recorder.finish(result, &backend, id, when);
+                let code = recorder.finish(result, backend, id, when);
                 // Whoever started the run gets its exit code from its last line.
                 tracing::debug!(code, "the update has ended");
             }
         };
+    let mut backend = backend;
     match &result {
         Ok(report) => {
             let nothing_changed = report.nothing_changed() && !refreshed.changed;
@@ -1565,7 +1567,7 @@ async fn apply_command(
                 }
             }
             name_open_apps(report, subc, run, out).await;
-            finish_run(&result, recorder, undo_refused);
+            finish_run(&result, recorder, &mut backend, undo_refused);
             // Nothing else was there to do, so this run did nothing at all.
             match app_failure {
                 Some(failure) if report.nothing_changed() => Err(CkError::rejected(failure)),
@@ -1594,7 +1596,7 @@ async fn apply_command(
             let error = failure.to_string();
             drop(install_hold);
             name_open_apps(&failure.report, subc, run, out).await;
-            finish_run(&result, recorder, undo_refused);
+            finish_run(&result, recorder, &mut backend, undo_refused);
             let said = run
                 .filter(|_| !json)
                 .and_then(|run| run.failure_for_terminal(&error, verbose));

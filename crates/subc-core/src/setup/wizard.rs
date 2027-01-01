@@ -528,6 +528,9 @@ impl SetupUpgradeService {
         if let Err(failure) = backend.check_programs(&ready.plan, &ready.observed) {
             return stopped(failure.to_string());
         }
+        if recorder.is_some() {
+            backend.note_health_for_the_bus();
+        }
         let mut record = |event: UpgradeEvent| {
             if let Some(recorder) = &mut recorder {
                 recorder.event(&event);
@@ -605,7 +608,7 @@ impl SetupUpgradeService {
             installed,
         };
         if let Some(mut recorder) = recorder {
-            recorder.finish(&result, &backend, None, None);
+            recorder.finish(&result, &mut backend, None, None);
         }
         outcome
     }
@@ -915,12 +918,17 @@ pub(super) type Ask<'a> = &'a mut dyn FnMut(RollbackQuestion) -> Option<Rollback
 #[doc(hidden)]
 pub fn execute_reported(
     plan: &UpgradePlan,
-    backend: SystemUpgradeBackend,
+    mut backend: SystemUpgradeBackend,
     report: &mut dyn FnMut(UpgradeEvent),
 ) -> (
     Result<super::UpgradeExecutionReport, super::UpgradeExecutionFailure>,
     SystemUpgradeBackend,
 ) {
+    if super::messages::update_run().is_some() {
+        // Settings, the bus, or the app may change before the first binary is
+        // replaced. Take the baseline here, before any of those steps.
+        backend.note_health_for_the_bus();
+    }
     execute_with(plan, backend, report, None)
 }
 

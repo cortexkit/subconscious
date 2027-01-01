@@ -87,6 +87,9 @@ pub struct UpdateRun {
     pub finished_at_ms: Option<u64>,
     #[serde(deserialize_with = "required_option")]
     pub error: Option<UpdateRunError>,
+    /// Parts that ran well before this update and don't at its end, if known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worse: Option<Vec<String>>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
@@ -104,6 +107,7 @@ impl UpdateRun {
             started_at_ms: None,
             finished_at_ms: None,
             error: None,
+            worse: None,
             extra: BTreeMap::new(),
         }
     }
@@ -175,5 +179,25 @@ mod tests {
             serde_json::from_value::<UpdateRunResult>(json!("stopped")).unwrap(),
             UpdateRunResult::Stopped,
         );
+    }
+
+    #[test]
+    fn a_run_distinguishes_worse_from_an_unknown_health_baseline() {
+        let run = UpdateRun::running("example");
+        let wire = serde_json::to_value(&run).unwrap();
+        assert!(wire.get("worse").is_none());
+        assert_eq!(
+            serde_json::from_value::<UpdateRun>(wire.clone())
+                .unwrap()
+                .worse,
+            None
+        );
+        for ids in [vec![], vec!["broca".to_owned()]] {
+            let mut wire = wire.clone();
+            wire["worse"] = json!(ids);
+            let read: UpdateRun = serde_json::from_value(wire.clone()).unwrap();
+            assert_eq!(read.worse, Some(ids));
+            assert_eq!(serde_json::to_value(read).unwrap(), wire);
+        }
     }
 }

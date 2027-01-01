@@ -3,6 +3,7 @@
 ## 0.52.43
 
 - `supervisor.list` can report the running and waiting-to-restart versions, the component that ships a module, and the answering daemon's CortexKit release.
+- Update run records can list which parts ran well before an update and don't at its end.
 
 ## 0.52.42
 

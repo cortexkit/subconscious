@@ -1002,6 +1002,51 @@ async fn an_update_that_ended_after_the_last_check_is_followed_by_one_check_at_o
     checks.shutdown().await;
 }
 
+#[tokio::test]
+async fn updates_status_passes_on_worse_only_when_ck_wrote_it() {
+    let fixture = Fixture::new();
+    fixture
+        .updates
+        .read_app_records_in(fixture.root.to_path_buf());
+    let report = serde_json::from_value(future_report(false)).unwrap();
+    fixture
+        .updates
+        .state
+        .lock()
+        .unwrap()
+        .publish(UpdatesStatus::new(Some(report), false));
+    let handler = ControlHandler::default().with_updates(Arc::clone(&fixture.updates));
+    let (ctx, _) = control_connection(1);
+    let path = update_runs::file(&fixture.root, "20261226T183000Z-0001");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut example = None;
+    for worse in [None, Some(json!([])), Some(json!(["broca"]))] {
+        let mut upgrade = json!({"result": "updated"});
+        if let Some(worse) = &worse {
+            upgrade["worse"] = worse.clone();
+        }
+        let start = json!({"type": "start", "at_ms": 900, "plan_digest": "ab"});
+        let end = json!({"type": "end", "at_ms": 1_000, "upgrade": upgrade});
+        fs::write(&path, format!("{start}\n{end}\n")).unwrap();
+        let frame = wire_status(&handler, &ctx, false).await;
+        let wire: Value = serde_json::from_slice(&frame.body).unwrap();
+        assert_eq!(wire["apply"].get("worse"), worse.as_ref());
+        assert_eq!(wire["report"]["apply"], wire["apply"]);
+        example = Some(wire);
+    }
+
+    let sample = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../vectors/updates-v1/daemon-update-worse.json");
+    let body = format!(
+        "{}\n",
+        serde_json::to_string_pretty(&example.unwrap()).unwrap()
+    );
+    if std::env::var_os("UPDATE_GOLDEN").is_some() {
+        fs::write(&sample, &body).unwrap();
+    }
+    assert_eq!(fs::read_to_string(sample).unwrap(), body);
+}
+
 /// Let the service act on everything it was asked, without the paused clock moving.
 /// It reads files on other threads, so that takes real time.
 async fn settle() {

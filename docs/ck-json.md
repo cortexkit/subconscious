@@ -1822,7 +1822,7 @@ doesn't have the member; treat it as false.
 | `waiting` | A module still accepts work and is finishing steps before restart. `part` identifies the part in the plan; `module_id` identifies the supervised module. `waiting` lists anonymous `{kind, phase?, since_ms}` steps oldest first, `more` counts entries not shown, and `ends_in_ms` is the maximum time left. An empty list means no work can be named. Emitted when the work changes and at least every ten seconds while the wait is observed. |
 | `waiting_over` | The accepting wait for `module_id` ended. Later events show what happens to the part. |
 | `notice` | A sentence to keep visible. One comes when the run first completes an update that stopped between two parts, one after the plan when it first finished or undid the part at which an update was cut off, and one when an earlier run has found that the app's new version can't run on this computer. That version isn't in the plan then. After an update that failed or ended `partly`, one names the parts that ran before and are off now, and what helps: a restart of CortexKit, or its check. Its `causes` have a `part_not_running` for each of them, and the `error` that follows has them too, after its own. |
-| `plan`, `end` | Can have `needs_approval` with the rows of [`ck.upgrade/v1`](#ckupgradev1): in `plan` what will be left out, as far as the release list tells, and in `upgrade` of `end` what was. `upgrade` of `end` can also have `not_running`, with the rows described there: modules that didn't run before the update and don't after it. The run is no failure, so `result` stays `updated`. |
+| `plan`, `end` | Can have `needs_approval` with the rows of [`ck.upgrade/v1`](#ckupgradev1): in `plan` what will be left out, as far as the release list tells, and in `upgrade` of `end` what was. `end.upgrade.not_running` names modules that didn't run before the update and don't after it; that doesn't make the run fail. `end.upgrade.worse` lists the ids of parts that ran well before the update but don't at its end. |
 | `part` | `done`, `failed` and `skipped` are final. The `text` of a failed part says which version runs now. The app is `skipped` with `reason: "app_needs_newer_system"` when its new version can't run on this computer. The installed version stays, and the run is no failure. The same is true for `reason: "needs_approval"`: the service wouldn't have started the new version, and `text` says why. If only some programs of a part stay out, the part is `done` and a `notice` names the module. A part whose module doesn't run after the update, as before it, is `done`, too: its new version is installed, `text` says that it isn't running, and a `notice` near the end names it once more. A part that is updated and can't be used yet, because another part that it needs doesn't run, is `done` as well, and a `notice` near the end names both. |
 | `nothing_changed` | New: `reason`, which is `up_to_date`, `not_approved`, `needs_approval` when the service wouldn't have started any of the new files, or `app_needs_newer_system` when the only thing to update was a version of the app that can't run on this computer. A "no" from the person is no error, so there is no `error` line. |
 | `error` | Can have `detail`, as described above. A run from a terminal ends with the code `recovered` when what it put back after a cut-off update was `ck` itself. The `ck` that is there now goes on at once, as a new run. |
@@ -2332,6 +2332,15 @@ reports a failure or doesn't answer counts as well. `sentence` is for the person
 The member is absent when there is no such module, and for `--check` and
 `--dry-run`. A module that ran before the update still has to become healthy and
 [ready](setup-and-upgrade-contract.md), or the update fails.
+
+In the recorded run and the stream's `end.upgrade`, `worse` is a list of part
+ids, for example `["broca"]`. It compares the health before the first change
+and at the end, after giving parts time to start. An update that changed
+something can report `worse` even if it failed. An empty list means no part
+got worse. The list excludes parts that someone switched off or that the
+update removed or left stopped on purpose. The member is absent if health
+couldn't be compared, nothing changed, the run was interrupted, or the command
+was an undo. Older writers can also leave it out.
 
 `updates` appears only for `--check`. It lists targets with a pending change;
 an empty `from` indicates a target that is not installed yet. `module_id` is

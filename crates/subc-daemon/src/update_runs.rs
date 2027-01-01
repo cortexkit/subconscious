@@ -305,6 +305,9 @@ fn parse(id: &str, bytes: &[u8]) -> Seen {
                 run.finished_at_ms = line["at_ms"].as_u64();
                 seen.undo_id = text(&line["upgrade"]["undo"], "update_id");
                 run.result = serde_json::from_value(line["upgrade"]["result"].clone()).ok();
+                run.worse = line["upgrade"]
+                    .get("worse")
+                    .and_then(|worse| serde_json::from_value(worse.clone()).ok());
                 run.state = match run.result {
                     Some(UpdateRunResult::Updated) => UpdateRunState::Succeeded,
                     Some(UpdateRunResult::NothingChanged)

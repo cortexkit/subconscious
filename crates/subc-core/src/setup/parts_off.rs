@@ -32,6 +32,10 @@ impl PartsOff {
         (!modules.is_empty()).then_some(Self(modules))
     }
 
+    pub(super) fn contains(&self, id: &str) -> bool {
+        self.0.contains_key(id)
+    }
+
     /// What the person reads in a terminal.
     pub fn sentence(&self) -> String {
         let advice = if self.restart_helps() {
@@ -168,6 +172,20 @@ impl Way {
             _ => Self::Failed,
         })
     }
+
+    fn patience(self, patience: Patience) -> Duration {
+        match self {
+            Way::Stopping(limit) => limit.saturating_add(patience.after_stop),
+            Way::Starting => patience.start,
+            Way::Stopped | Way::Failed => patience.down,
+        }
+    }
+}
+
+pub(super) fn time_to_finish_starting(row: &Value, patience: Patience) -> Option<Duration> {
+    let way = Way::read(row)?;
+    matches!(way, Way::Starting | Way::Stopping(_))
+        .then(|| way.patience(patience).min(patience.total))
 }
 
 /// Follows the parts that ran before the update until each one runs again or
@@ -225,12 +243,7 @@ impl Watch {
             return (waited >= self.patience.down.min(self.patience.total)).then(BTreeMap::new);
         }
         let on_its_way = |(way, since): &(Way, Instant)| {
-            let patience = match way {
-                Way::Stopping(limit) => limit.saturating_add(self.patience.after_stop),
-                Way::Starting => self.patience.start,
-                Way::Stopped | Way::Failed => self.patience.down,
-            };
-            now.duration_since(*since) < patience
+            now.duration_since(*since) < way.patience(self.patience)
         };
         let over = waited >= self.patience.total || !self.ways.values().any(on_its_way);
         over.then(|| {

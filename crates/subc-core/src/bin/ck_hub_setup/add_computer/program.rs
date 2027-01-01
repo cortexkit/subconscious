@@ -67,6 +67,11 @@ impl Caller {
         let known = answer.recv_timeout(METHODS_WITHIN) == Ok(true);
         known && program.stop() == Some(0)
     }
+
+    pub(super) fn is_running_program(&self) -> bool {
+        let command = self.command(&["account", "--version"]);
+        Program::start(command, |_| true).is_ok_and(|mut program| program.stop() == Some(0))
+    }
 }
 
 pub(super) struct Program {

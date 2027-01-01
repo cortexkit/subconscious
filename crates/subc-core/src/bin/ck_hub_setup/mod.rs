@@ -25,7 +25,7 @@ use super::{
 mod add_computer;
 mod join;
 pub(super) use add_computer::Adding;
-pub(super) use join::{join_other_computers, JOIN_REMINDER};
+pub(super) use join::{continue_join, join_other_computers, JOIN_REMINDER};
 
 const HUB_SKIPPED: &str = "Message-bus hub: not set — run `ck setup --first-computer` on your first computer, or `ck setup join` to join your other computers.";
 const HUB_COMPLETED: &str =
@@ -460,7 +460,11 @@ async fn finish_registry(
     })
 }
 
-async fn make_first_hub(calls: &mut impl ModuleCalls, hub: Hub) -> Result<(), NotDone> {
+async fn make_first_hub(
+    calls: &mut impl ModuleCalls,
+    hub: Hub,
+    may_ask: bool,
+) -> Result<(), NotDone> {
     presentation::working(Component::Core, "setting up the message hub");
     if hub != Hub::ThisComputer {
         retry(
@@ -477,7 +481,12 @@ async fn make_first_hub(calls: &mut impl ModuleCalls, hub: Hub) -> Result<(), No
         Component::Core,
         "turning on the shared Fonsos and projects registry",
     );
-    let reply = retry(calls, REGISTRY_MODULE, REGISTRY_ENABLE, json!({}))
+    let params = if may_ask {
+        json!({})
+    } else {
+        json!({"only_if_empty": true})
+    };
+    let reply = retry(calls, REGISTRY_MODULE, REGISTRY_ENABLE, params)
         .await
         .map_err(registry_failure)?;
     registry_enabled(calls, reply).await
@@ -486,7 +495,7 @@ async fn make_first_hub(calls: &mut impl ModuleCalls, hub: Hub) -> Result<(), No
 async fn first_computer(calls: &mut impl ModuleCalls) -> Result<(), NotDone> {
     let body = read_devices(calls).await?;
     let hub = read_hub(&body)?;
-    make_first_hub(calls, hub).await
+    make_first_hub(calls, hub, true).await
 }
 
 #[derive(Debug, Serialize)]
@@ -504,7 +513,15 @@ async fn automatic_hub(
     json: bool,
     starting: impl FnOnce(),
 ) -> Option<HubStep> {
-    automatic_hub_guarded(calls, devices_installed, json.into(), starting, || true).await
+    automatic_hub_guarded(
+        calls,
+        devices_installed,
+        json.into(),
+        starting,
+        || true,
+        true,
+    )
+    .await
 }
 
 async fn automatic_hub_guarded(
@@ -513,6 +530,7 @@ async fn automatic_hub_guarded(
     says: Says,
     starting: impl FnOnce(),
     before_change: impl FnOnce() -> bool,
+    may_ask: bool,
 ) -> Option<HubStep> {
     let body = match read_devices(calls).await {
         Ok(body) => body,
@@ -546,7 +564,11 @@ async fn automatic_hub_guarded(
     if !before_change() {
         return None;
     }
-    Some(report(make_first_hub(calls, hub).await, says, true))
+    Some(report(
+        make_first_hub(calls, hub, may_ask).await,
+        says,
+        true,
+    ))
 }
 
 /// Whether a computer that the person wants to join to others is still alone: no
@@ -803,6 +825,7 @@ pub(super) async fn run_automatic_guarded(
         json.into(),
         starting,
         before_change,
+        true,
     )
     .await
 }
@@ -814,13 +837,30 @@ async fn run_alone(
     subc: Option<&Path>,
     bus_installed: bool,
     starting: impl FnOnce(),
+    may_ask: bool,
 ) -> Option<HubStep> {
     setup::remember_computer(SetupComputer::First);
     if !bus_installed {
         return Some(skip(BUS_NOT_INSTALLED, Says::Caller));
     }
     let mut calls = connect(subc).await.ok()?;
-    automatic_hub_guarded(&mut calls, true, Says::Caller, starting, || true).await
+    let step =
+        automatic_hub_guarded(&mut calls, true, Says::Caller, starting, || true, may_ask).await;
+    if step.is_some() || may_ask {
+        return step;
+    }
+    // On a repeat invocation, an already enabled registry needs no work.
+    let devices = read_devices(&mut calls).await.ok()?;
+    if read_hub(&devices).ok() != Some(Hub::ThisComputer) {
+        return None;
+    }
+    let status = calls
+        .call(REGISTRY_MODULE, REGISTRY_STATUS, json!({}))
+        .await
+        .ok()?;
+    (status.get("result").unwrap_or(&status)["state"] == "enabled").then_some(HubStep::Completed {
+        message: HUB_COMPLETED,
+    })
 }
 
 #[cfg(test)]

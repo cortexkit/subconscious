@@ -4,11 +4,13 @@
 //! `ck account` does the work and says in lines how far it is. This draws the pages
 //! from them, on setup's screen or as text.
 
+mod accept;
 mod browser;
 mod front;
 mod lines;
 mod pages;
 mod program;
+pub(super) use accept::{accept, Acceptance, Refusal as AcceptRefusal};
 
 use std::{
     path::Path,
@@ -75,6 +77,19 @@ pub(in super::super) struct Adding {
 }
 
 impl Adding {
+    /// Ask only what the account program supports. The window starts the code.
+    pub(in super::super) fn window_way(
+        program: &Path,
+        subc: Option<&Path>,
+    ) -> Option<&'static str> {
+        let caller = Caller::new(program, subc);
+        if caller.knows_the_code() {
+            Some("code")
+        } else {
+            caller.is_running_program().then_some("sign_in")
+        }
+    }
+
     /// `None` if `ck account` on this computer can't add a computer with a code.
     pub(super) fn find(program: &Path, subc: Option<&Path>) -> Option<Self> {
         let caller = Caller::new(program, subc);
@@ -614,6 +629,10 @@ enum LastPage {
 /// What setup says at its end about a computer that is in the account.
 pub(super) fn summary(added: &Added) -> String {
     pages::summary(added)
+}
+
+pub(super) fn waiting_time(added: &Added) -> Option<String> {
+    pages::waits_sentence(added)
 }
 
 pub(super) fn already_in(account_name: Option<&str>) -> String {

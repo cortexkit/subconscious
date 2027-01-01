@@ -151,7 +151,7 @@ fn added_sentence(added: &Added) -> String {
     )
 }
 
-fn waits_sentence(added: &Added) -> Option<String> {
+pub(super) fn waits_sentence(added: &Added) -> Option<String> {
     added.waits_until_ms.map(|at| {
         format!(
             "For your safety it works with your other computers from {}.",

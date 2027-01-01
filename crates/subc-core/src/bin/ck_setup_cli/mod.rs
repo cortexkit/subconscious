@@ -84,6 +84,7 @@ const JOIN_HELP: &str = "usage: ck setup join [--yes|-y]\n\nAdd this computer to
 
 #[derive(Debug)]
 pub(super) enum Extra {
+    Continue { retry: bool },
     OperatorPrompt { uninstall: bool },
     ShareKeys(String),
     Join { yes: bool },
@@ -1012,6 +1013,9 @@ async fn run_setup(
         if !request.dry_run {
             backend.note_vault_key();
         }
+        let window_can_add = stream.is_some_and(|_| {
+            !request.dry_run && federation && backend.add_computer_parts_installed()
+        });
         drop(backend);
         let mut well = true;
         if !request.dry_run {
@@ -1032,6 +1036,16 @@ async fn run_setup(
                 // can even be in their account already, waiting for their "Go on".
                 if let Some(begun) = ck_hub_setup::Adding::begin(program, None) {
                     adding = Some(Some(begun));
+                    computer = Some(setup::SetupComputer::Additional);
+                }
+            }
+            if let Some(stream) = stream.filter(|_| window_can_add) {
+                let additional = computer == Some(setup::SetupComputer::Additional)
+                    || (computer.is_none()
+                        && questions.computers
+                        && setup::joins_other_computers()
+                        && !ck_hub_setup::has_joined_others(connection).await);
+                if additional && offer_add_computer(stream, program, connection).await {
                     computer = Some(setup::SetupComputer::Additional);
                 }
             }
@@ -1298,6 +1312,12 @@ async fn run_setup(
         && !backend.part_install_failed(devices)
         && !backend.part_has_health_problem(devices))
     .then(|| ck_hub_setup::Adding::begin(program, None));
+    let window_can_add = stream.is_some_and(|_| {
+        federation && !request.uninstall && backend.add_computer_parts_installed()
+    });
+    if let Some(stream) = stream.filter(|_| window_can_add && joining) {
+        offer_add_computer(stream, program, connection).await;
+    }
     let app_opening_hint = !request.uninstall
         && backend.app_placed()
         && !(stream.is_some() && backend.installed_app().is_some());
@@ -1321,6 +1341,16 @@ async fn run_setup(
             session.freeze();
             if !has_vault && questions.computers {
                 computer = computer.or_else(|| ask_computer(session, may_ask && !joined));
+            }
+        }
+        if let Some(stream) = stream.filter(|_| window_can_add && !joining) {
+            let additional = computer == Some(setup::SetupComputer::Additional)
+                || (computer.is_none()
+                    && questions.computers
+                    && setup::joins_other_computers()
+                    && !ck_hub_setup::has_joined_others(connection).await);
+            if additional && offer_add_computer(stream, program, connection).await {
+                computer = Some(setup::SetupComputer::Additional);
             }
         }
         if let Some(answer) = computer {
@@ -1887,6 +1917,42 @@ fn recovery_error(offer: &recovery::Offer<'_>, error: String) -> CkError {
     }
 }
 
+/// Read only health and capability; the window owns the account sign-in process.
+async fn offer_add_computer(
+    stream: &setup::presentation::SetupStream,
+    program: &Path,
+    subc: Option<&Path>,
+) -> bool {
+    use subc_control::ClientControlRequest;
+
+    let Ok(connection) = discover_connection_file(subc) else {
+        return false;
+    };
+    let Ok(mut calls) = CkClient::connect(connection).await else {
+        return false;
+    };
+    for module_id in ["claustrum", "callosum"] {
+        let health = calls
+            .rpc_value(ClientControlRequest::SupervisorHealthProbe {
+                module_id: module_id.into(),
+            })
+            .await;
+        if !health.is_ok_and(|health| {
+            matches!(
+                health["status"].as_str(),
+                Some("ok" | "healthy" | "degraded")
+            )
+        }) {
+            return false;
+        }
+    }
+    let Some(way) = ck_hub_setup::Adding::window_way(program, subc) else {
+        return false;
+    };
+    stream.send("add_computer", serde_json::json!({"way": way}));
+    true
+}
+
 /// Returns false when this computer was to be its own hub and that failed, as for a
 /// first computer.
 async fn join_summary(
@@ -1927,6 +1993,15 @@ pub(super) fn parse(tail: &[OsString]) -> Result<Command, CkError> {
         if verb == "join" {
             return match rest {
                 [] => Ok(Command::SetupExtra(Extra::Join { yes: false })),
+                [arg] if arg == "--continue" => {
+                    Ok(Command::SetupExtra(Extra::Continue { retry: false }))
+                }
+                [a, b]
+                    if (a == "--continue" && b == "--retry")
+                        || (a == "--retry" && b == "--continue") =>
+                {
+                    Ok(Command::SetupExtra(Extra::Continue { retry: true }))
+                }
                 [arg] if matches!(arg.to_str(), Some("--yes" | "-y")) => {
                     Ok(Command::SetupExtra(Extra::Join { yes: true }))
                 }
@@ -1989,10 +2064,19 @@ pub(super) async fn run(
     json: bool,
 ) -> Result<(), CkError> {
     // Setting up "Verify it's you" stays possible: the answer itself needs it.
-    if !matches!(action, Extra::OperatorPrompt { .. }) {
+    if !matches!(
+        action,
+        Extra::OperatorPrompt { .. } | Extra::Continue { .. }
+    ) {
         machine_cli::refuse_if_held(subc.as_deref()).await?;
     }
     match action {
+        Extra::Continue { retry } => {
+            if !json {
+                return Err(CkError::Usage("Run `ck setup join` in a terminal, or use `ck setup join --continue --json` from an app.".into()));
+            }
+            ck_hub_setup::continue_join(&running_executable()?, subc.as_deref(), retry).await
+        }
         Extra::Join { yes } => {
             join_command(&running_executable()?, subc.as_deref(), ckni, json, yes).await
         }

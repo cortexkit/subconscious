@@ -1,0 +1,2 @@
+{"event":"accepted","schema":"ck.setup.join/v1"}
+{"account":"example-account","account_name":"person@example.test","event":"done","hub":{"sentence":"This computer already uses Studio's message hub.","state":"shared"},"schema":"ck.setup.join/v1","waits_until_ms":null,"works_with":[{"connected":true,"name":"Studio"}]}

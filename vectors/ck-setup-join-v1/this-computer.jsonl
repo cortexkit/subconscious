@@ -1,0 +1,3 @@
+{"event":"accepted","schema":"ck.setup.join/v1"}
+{"event":"working","schema":"ck.setup.join/v1","sentence":"Setting up the message hub. This can take some minutes…"}
+{"account":"example-account","account_name":"person@example.test","event":"done","hub":{"sentence":"This computer is the message hub. The computers that you add later use it, too.","state":"this_computer"},"schema":"ck.setup.join/v1","waits_until_ms":null,"works_with":[]}

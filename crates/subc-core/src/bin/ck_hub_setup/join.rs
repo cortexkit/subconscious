@@ -8,13 +8,17 @@ use std::{
 };
 
 use ck_ui::{computer::Rendezvous, setup::Question};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-use subc_core::setup::presentation::SetupSession;
+use subc_core::setup::{hub_join_later::Later, presentation::SetupSession};
+use subc_daemon::hub_join_later::Enrollment;
 
 use super::super::{ck_hub, terminal_safe_string};
 use super::add_computer::{self, Added, Adding, Outcome};
 use super::{callosum, connect, json, CkClient, HubStep, ModuleCalls, Value};
+
+mod continuation;
+pub(in super::super) use continuation::run as continue_join;
 
 pub(in super::super) const JOIN_REMINDER: &str =
     "Join your other computers: run `ck setup join` in a terminal.";
@@ -27,6 +31,11 @@ const SETTING_UP_HUB: &str = "Setting up the message hub. This can take some min
 const DONE: &str = "Joined your other computers.";
 const NO_BUS: &str =
     "The message bus is not set up on this computer. Run `ck setup` before joining a message hub.";
+const JOINS_LATER: &str = "This computer starts using your other computers' message hub by itself once one of them can be reached.";
+/// For a window, which shows it alone.
+const IS_THE_HUB: &str =
+    "This computer is the message hub. The computers that you add later use it, too.";
+const JOIN_IN_TERMINAL: &str = "Run `ck setup join` to finish.";
 const CANDIDATES_READ: &str = "callosum.pairing_candidates_read";
 /// How many computers the list shows at a time. With the two other choices, the
 /// panel then fits a terminal of 24 rows.
@@ -75,6 +84,21 @@ trait Join {
     fn notice(&mut self, line: &str);
     /// Does for this computer what setup does for a person's first one.
     async fn become_first(&mut self) -> Option<HubStep>;
+    fn interactive(&self) -> bool {
+        true
+    }
+    async fn follow_unasked(&mut self, to: &str, name: &str) -> Follow {
+        let args = ["hub", "join", to, ck_hub::AFTER_PAIRING];
+        if self.run(&format!("Joining {name}'s message hub…"), &args) == Some(0) {
+            Follow::Joined
+        } else {
+            Follow::Failed(JOIN_IN_TERMINAL.into())
+        }
+    }
+    fn retry_later(&mut self, _enrollment: &Enrollment, _not_before: Option<u64>) -> bool {
+        false
+    }
+    fn clear_retry(&mut self) {}
     /// Why nobody can confirm a pairing on this computer, if that is so.
     fn cannot_confirm(&mut self) -> Option<String>;
 }
@@ -85,6 +109,7 @@ struct Session<'a> {
     subc: Option<&'a Path>,
     calls: Option<CkClient>,
     hub_failed: bool,
+    later: Option<Later>,
 }
 
 impl Join for Session<'_> {
@@ -107,11 +132,7 @@ impl Join for Session<'_> {
     }
 
     fn bus_is_configured(&self) -> bool {
-        let path = subc_daemon::daemon_config::default_config_path();
-        subc_core::setup::bus::has_config_entries(&path).unwrap_or_else(|error| {
-            super::presentation::log(error);
-            false
-        })
+        bus_is_configured()
     }
 
     async fn has_nothing(&mut self) -> bool {
@@ -164,7 +185,7 @@ impl Join for Session<'_> {
     async fn become_first(&mut self) -> Option<HubStep> {
         let ui = self.ui;
         let starting = || ui.important(SETTING_UP_HUB);
-        let step = super::run_alone(self.subc, self.bus_is_configured(), starting).await;
+        let step = super::run_alone(self.subc, self.bus_is_configured(), starting, true).await;
         self.hub_failed = matches!(step, Some(HubStep::Failed { .. }));
         step
     }
@@ -172,6 +193,46 @@ impl Join for Session<'_> {
     fn cannot_confirm(&mut self) -> Option<String> {
         subc_core::setup::operator_prompt::missing().map(|missing| missing.prompt.message)
     }
+
+    fn retry_later(&mut self, enrollment: &Enrollment, not_before: Option<u64>) -> bool {
+        save_retry(self.later.as_ref(), enrollment, not_before)
+    }
+
+    fn clear_retry(&mut self) {
+        clear_retry(self.later.as_ref());
+    }
+}
+
+fn bus_is_configured() -> bool {
+    let path = subc_daemon::daemon_config::default_config_path();
+    subc_core::setup::bus::has_config_entries(&path).unwrap_or_else(|error| {
+        super::presentation::log(error);
+        false
+    })
+}
+
+fn save_retry(later: Option<&Later>, enrollment: &Enrollment, not_before: Option<u64>) -> bool {
+    later.is_some_and(|later| {
+        later
+            .set(enrollment, now_ms(), not_before)
+            .unwrap_or_else(|_| {
+                super::presentation::log("Could not save the message hub retry file.");
+                false
+            })
+    })
+}
+
+fn clear_retry(later: Option<&Later>) {
+    if later.is_some_and(|later| later.clear().is_err()) {
+        super::presentation::log("Could not remove the message hub retry file.");
+    }
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
 }
 
 fn write_continue_prompt(output: &mut impl Write) -> io::Result<()> {
@@ -490,6 +551,9 @@ async fn join_from(flow: &mut impl Join, signed_in: bool) -> String {
         paired_now.then_some(JustPaired::OneByOne),
     )
     .await;
+    if matches!(on_hub.hub, Hub::Shared { .. } | Hub::ThisComputer { .. }) {
+        flow.clear_retry();
+    }
     let nobody_tried = available && left.is_empty() && paired.is_empty();
     summary(
         false,
@@ -497,7 +561,7 @@ async fn join_from(flow: &mut impl Join, signed_in: bool) -> String {
             .filter(|_| !nobody_tried)
             .map(|_| left.as_slice()),
         rows.is_some() && !available && paired.is_empty(),
-        on_hub.as_deref(),
+        on_hub.terminal.as_deref(),
     )
 }
 
@@ -520,9 +584,74 @@ fn connected(devices: &Value) -> impl Iterator<Item = String> + '_ {
         .filter_map(|row| row["fingerprint"].as_str().map(str::to_owned))
 }
 
+#[derive(Serialize)]
+struct Choice {
+    to: String,
+    name: String,
+}
+
+enum Follow {
+    Joined,
+    Question,
+    Failed(String),
+}
+
+#[derive(Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+enum Hub {
+    ThisComputer {
+        sentence: String,
+    },
+    Shared {
+        sentence: String,
+    },
+    Later {
+        sentence: String,
+    },
+    Question {
+        sentence: String,
+        choices: Vec<Choice>,
+    },
+    Failed {
+        sentence: String,
+    },
+}
+
+struct Settlement {
+    hub: Hub,
+    terminal: Option<String>,
+}
+
+impl Settlement {
+    fn shared(sentence: String) -> Self {
+        Self {
+            terminal: Some(sentence.clone()),
+            hub: Hub::Shared { sentence },
+        }
+    }
+
+    fn failed(sentence: impl Into<String>) -> Self {
+        Self {
+            terminal: None,
+            hub: Hub::Failed {
+                sentence: sentence.into(),
+            },
+        }
+    }
+
+    fn question(choices: Vec<Choice>) -> Self {
+        Self {
+            terminal: None,
+            hub: Hub::Question {
+                sentence: "Your other computers share a message hub. Look at what changes here before this computer uses it.".into(),
+                choices,
+            },
+        }
+    }
+}
+
 /// Puts this computer on the hub of the paired ones, which become those that
-/// Connected Devices names, too. Returns what to say about it, or `None` when it
-/// isn't on a hub.
+/// Connected Devices names, too. The terminal and window present the same decision.
 async fn settle_hub(
     flow: &mut impl Join,
     devices: &Option<Value>,
@@ -530,7 +659,7 @@ async fn settle_hub(
     own_account_name: Option<&str>,
     paired: &mut BTreeMap<String, String>,
     just_paired: Option<JustPaired>,
-) -> Option<String> {
+) -> Settlement {
     let bus_is_configured = flow.bus_is_configured();
     let hub = match (devices, bus_is_configured) {
         (Some(devices), true) => flow.hub(devices).await,
@@ -555,7 +684,7 @@ async fn settle_hub(
         .map(|target| (target.fingerprint.as_str(), target.via.as_str()));
     if hub.joined {
         let name = known.and_then(|(id, _)| paired.get(id));
-        Some(ck_hub::already_uses_hub(
+        Settlement::shared(ck_hub::already_uses_hub(
             name.map_or("another computer", String::as_str),
         ))
     } else if bus_is_configured {
@@ -571,28 +700,12 @@ async fn settle_hub(
             _ => None,
         };
         let known = known.or(guess.as_deref().map(|id| (id, id)));
-        let joined = join_hub(flow, paired, known, unasked);
-        let stays = joined.is_some()
-            && unasked
-            && flow
-                .read(callosum::DEVICES_READ)
-                .await
-                .is_some_and(|devices| callosum::hub(&devices) == Ok(callosum::Hub::ThisComputer));
-        joined.map(|name| {
-            if guess.is_some() && !stays {
-                "This computer is on your other computers' message hub.".into()
-            } else if stays {
-                // Two new computers settle between themselves which one is the hub.
-                format!("{name} joins this computer's message hub.")
-            } else {
-                on_hub_of(name)
-            }
-        })
+        join_hub(flow, paired, known, unasked, guess.is_some()).await
     } else {
         if !paired.is_empty() {
             flow.notice(NO_BUS);
         }
-        None
+        Settlement::failed(NO_BUS)
     }
 }
 
@@ -600,33 +713,117 @@ async fn settle_hub(
 /// others to be connected.
 async fn after_adding(flow: &mut impl Join, added: &Added) -> String {
     let line = add_computer::summary(added);
+    let settlement = after_accepting(flow, added).await;
+    append(line, settlement.terminal)
+}
+
+async fn after_accepting(flow: &mut impl Join, added: &Added) -> Settlement {
     if added.works_with.is_empty() && added.waits_until_ms.is_none() {
         // Nobody else can hold the shared records, so this computer does.
-        return match flow.become_first().await {
-            Some(HubStep::Completed { message } | HubStep::Skipped { message }) => {
-                format!("{line} {message}")
-            }
-            Some(HubStep::Failed { message }) => format!("{line} {message}"),
-            None => line,
+        flow.clear_retry();
+        let (hub, terminal) = match flow.become_first().await {
+            Some(HubStep::Completed { message }) => (
+                Hub::ThisComputer {
+                    sentence: IS_THE_HUB.into(),
+                },
+                Some(message.into()),
+            ),
+            Some(HubStep::Skipped { message }) => (
+                Hub::Failed {
+                    sentence: message.into(),
+                },
+                Some(message.into()),
+            ),
+            Some(HubStep::Failed { message }) => (
+                Hub::Failed {
+                    sentence: message.clone(),
+                },
+                Some(message),
+            ),
+            None => (
+                Hub::Failed {
+                    sentence: format!("The message hub could not be checked. {JOIN_IN_TERMINAL}"),
+                },
+                None,
+            ),
         };
+        return Settlement { hub, terminal };
     }
     let devices = flow.read(callosum::DEVICES_READ).await;
-    if added.works_with.is_empty() {
-        return line;
-    }
-    if added.waits_until_ms.is_some() {
-        // Nobody can be reached yet.
-        return if flow.bus_is_configured() && !flow.has_nothing().await {
-            format!("{line} After that, run `ck setup join` to use your other computers' message hub here, too.")
+    finish_acceptance(flow, added, devices).await
+}
+
+fn enrollment(devices: &Value) -> Option<Enrollment> {
+    let own = &body(devices)["self"];
+    Enrollment::new(
+        own["account_joined_ms"].as_u64()?,
+        own["account_name"].as_str()?,
+    )
+}
+
+async fn finish_acceptance(
+    flow: &mut impl Join,
+    added: &Added,
+    devices: Option<Value>,
+) -> Settlement {
+    if added.waits_until_ms.is_some() || !added.works_with.iter().any(|(_, connected)| *connected) {
+        let empty = flow.has_nothing().await;
+        let current = devices
+            .as_ref()
+            .and_then(|devices| callosum::hub(devices).ok());
+        let own_hub = current == Some(callosum::Hub::ThisComputer);
+        if !flow.interactive() && current == Some(callosum::Hub::Other) {
+            if let Some(devices) = devices.as_ref() {
+                let ready = flow.hub(devices).await;
+                if ready.joined {
+                    flow.clear_retry();
+                    let name = ready.target.and_then(|target| {
+                        ready
+                            .paired
+                            .into_iter()
+                            .find(|(id, _)| *id == target.fingerprint)
+                    });
+                    return Settlement::shared(ck_hub::already_uses_hub(
+                        name.as_ref().map_or("another computer", |(_, name)| name),
+                    ));
+                }
+            }
+        }
+        let enrollment = devices.as_ref().and_then(enrollment);
+        let scheduled = if empty && !own_hub {
+            enrollment
+                .as_ref()
+                .is_some_and(|enrollment| flow.retry_later(enrollment, added.waits_until_ms))
         } else {
-            line
+            flow.clear_retry();
+            false
+        };
+        let terminal = if scheduled {
+            Some(JOINS_LATER.into())
+        } else if added.works_with.is_empty() {
+            None
+        } else if added.waits_until_ms.is_some() {
+            (flow.bus_is_configured() && (!empty || enrollment.is_none())).then(|| "After that, run `ck setup join` to use your other computers' message hub here, too.".into())
+        } else {
+            Some("Then run `ck setup join` to finish.".into())
+        };
+        let instruction = if scheduled {
+            JOINS_LATER
+        } else {
+            JOIN_IN_TERMINAL
+        };
+        let sentence = add_computer::waiting_time(added).map_or_else(
+            || instruction.into(),
+            |time| format!("{time} {instruction}"),
+        );
+        return Settlement {
+            hub: Hub::Later { sentence },
+            terminal,
         };
     }
-    if !added.works_with.iter().any(|(_, connected)| *connected) {
-        return format!("{line} Then run `ck setup join` to finish.");
-    }
-    let just_paired = Some(JustPaired::AllAtOnce);
-    with_hub(flow, line, devices, just_paired).await
+    let settlement = with_hub_decision(flow, devices, Some(JustPaired::AllAtOnce)).await;
+    flow.clear_retry();
+    settlement
 }
 
 async fn with_hub(
@@ -635,12 +832,34 @@ async fn with_hub(
     devices: Option<Value>,
     just_paired: Option<JustPaired>,
 ) -> String {
+    let settlement = with_hub_decision(flow, devices, just_paired).await;
+    if matches!(
+        settlement.hub,
+        Hub::Shared { .. } | Hub::ThisComputer { .. }
+    ) {
+        flow.clear_retry();
+    }
+    append(line, settlement.terminal)
+}
+
+fn append(line: String, more: Option<String>) -> String {
+    match more {
+        Some(more) => format!("{line} {more}"),
+        None => line,
+    }
+}
+
+async fn with_hub_decision(
+    flow: &mut impl Join,
+    devices: Option<Value>,
+    just_paired: Option<JustPaired>,
+) -> Settlement {
     let own_name = devices
         .as_ref()
         .and_then(|reply| body(reply)["self"]["account_name"].as_str())
         .map(str::to_owned);
     let mut paired = BTreeMap::new();
-    let hub = settle_hub(
+    let mut settlement = settle_hub(
         flow,
         &devices,
         None,
@@ -649,11 +868,12 @@ async fn with_hub(
         just_paired,
     )
     .await;
-    match hub {
-        Some(hub) => format!("{line} {hub}"),
-        None if paired.is_empty() => line,
-        None => format!("{line} It isn't on your other computers' message hub yet. Run `ck setup join` to finish."),
+    if settlement.terminal.is_none() && !paired.is_empty() {
+        settlement.terminal = Some(format!(
+            "It isn't on your other computers' message hub yet. {JOIN_IN_TERMINAL}"
+        ));
     }
+    settlement
 }
 
 /// Lets the person pair with computers of the account, one after the other, and
@@ -763,31 +983,79 @@ async fn pair(
     (left, paired_now)
 }
 
-/// Joins the hub if the person agrees, and returns the name of its computer. With
-/// `unasked`, the pairing that this run made was the agreement, also for Connected
-/// Devices.
-fn join_hub<'a>(
+/// With `unasked`, the pairing that this run made was the agreement.
+async fn join_hub(
     flow: &mut impl Join,
-    paired: &'a BTreeMap<String, String>,
-    known: Option<(&str, &'a str)>,
+    paired: &BTreeMap<String, String>,
+    known: Option<(&str, &str)>,
     unasked: bool,
-) -> Option<&'a str> {
-    let target = match known {
-        Some((id, via)) => paired.get(id).map(|name| (via, name)),
-        None if paired.len() <= 1 => paired
-            .first_key_value()
-            .map(|(id, name)| (id.as_str(), name)),
-        None => flow
-            .ask(choose_hub_question(paired))
-            .and_then(|index| paired.iter().nth(index))
-            .map(|(id, name)| (id.as_str(), name)),
+    guessed: bool,
+) -> Settlement {
+    let choice = |to: &str, name: &str| Choice {
+        to: to.into(),
+        name: name.into(),
     };
-    let (id, name) = target?;
-    let args = ["hub", "join", id, ck_hub::AFTER_PAIRING];
-    let args = if unasked { &args[..] } else { &args[..3] };
-    let joined = (unasked || flow.ask(hub_question(name)) == Some(0))
-        && flow.run(&format!("Joining {name}'s message hub…"), args) == Some(0);
-    joined.then_some(name)
+    let targets: Vec<_> = match known {
+        Some((id, via)) => paired.get(id).map(|name| (via, name)).into_iter().collect(),
+        None => paired
+            .iter()
+            .map(|(id, name)| (id.as_str(), name))
+            .collect(),
+    };
+    if targets.is_empty() {
+        return Settlement::failed(format!(
+            "No paired computer named a reachable message hub. {JOIN_IN_TERMINAL}"
+        ));
+    }
+    let question = |(to, name): (&str, &String)| choice(to, paired.get(to).unwrap_or(name));
+    if !flow.interactive() && (!unasked || targets.len() != 1) {
+        return Settlement::question(targets.into_iter().map(question).collect());
+    }
+    let index = if targets.len() <= 1 {
+        Some(0)
+    } else {
+        flow.ask(choose_hub_question(paired))
+    };
+    let Some((id, name)) = index.and_then(|index| targets.get(index)).copied() else {
+        return Settlement::failed(JOIN_IN_TERMINAL);
+    };
+    let follow = if unasked {
+        flow.follow_unasked(id, name).await
+    } else if flow.ask(hub_question(name)) == Some(0)
+        && flow.run(
+            &format!("Joining {name}'s message hub…"),
+            &["hub", "join", id],
+        ) == Some(0)
+    {
+        Follow::Joined
+    } else {
+        Follow::Failed(JOIN_IN_TERMINAL.into())
+    };
+    match follow {
+        Follow::Joined => {
+            let stays = unasked
+                && flow
+                    .read(callosum::DEVICES_READ)
+                    .await
+                    .is_some_and(|devices| {
+                        callosum::hub(&devices) == Ok(callosum::Hub::ThisComputer)
+                    });
+            if stays {
+                // Two new computers settle between themselves which one is the hub.
+                let sentence = format!("{name} joins this computer's message hub.");
+                Settlement {
+                    terminal: Some(sentence.clone()),
+                    hub: Hub::ThisComputer { sentence },
+                }
+            } else if guessed {
+                Settlement::shared("This computer is on your other computers' message hub.".into())
+            } else {
+                Settlement::shared(on_hub_of(name))
+            }
+        }
+        Follow::Question => Settlement::question(vec![question((id, name))]),
+        Follow::Failed(sentence) => Settlement::failed(sentence),
+    }
 }
 
 /// Adds this computer to the person's others and returns what setup says about it at
@@ -800,6 +1068,16 @@ pub(in super::super) async fn join_other_computers(
     subc: Option<&Path>,
     adding: Option<Option<Adding>>,
 ) -> (String, bool) {
+    let _hold = match subc_core::setup::hub_join_later::take_lock() {
+        Ok(Some(hold)) => hold,
+        Ok(None) => return (continuation::SETUP_RUNNING.into(), true),
+        Err(_) => {
+            return (
+                "Could not lock this installation. Run `ck setup join` again.".into(),
+                true,
+            )
+        }
+    };
     session.freeze();
     let mut flow = Session {
         ui: session,
@@ -807,6 +1085,7 @@ pub(in super::super) async fn join_other_computers(
         subc,
         calls: None,
         hub_failed: false,
+        later: Later::read(now_ms()).ok(),
     };
     let adding = adding.unwrap_or_else(|| Adding::find(program, subc));
     let outcome = adding.map_or(Outcome::WithoutCode, |adding| {

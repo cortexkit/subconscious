@@ -1247,6 +1247,21 @@ impl SetupBackend {
             .is_some_and(|steps| steps.health_problem.is_some() || steps.start_failed)
     }
 
+    #[doc(hidden)]
+    pub fn add_computer_parts_installed(&self) -> bool {
+        [
+            Component::Claustrum,
+            Component::Callosum,
+            Component::Account,
+        ]
+        .into_iter()
+        .all(|part| {
+            !self.part_install_failed(part)
+                && !self.part_has_health_problem(part)
+                && components::is_installed(part, &self.paths.binary_home, &self.inventory)
+        })
+    }
+
     pub fn unmanaged_uninstall_notes(&self) -> Vec<String> {
         uninstall::unmanaged_uninstall_notes(self.platform, &self.inventory)
     }

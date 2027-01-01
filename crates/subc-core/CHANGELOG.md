@@ -5,6 +5,8 @@
 - Adding a computer to the ones you have is a scan. Setup, and `ck setup join`, show a code: point your phone's camera at it, or type its 12 digits in Alfonso on another computer, say yes there, and press "Go on" on the new computer once you've read whose account it is in. There's no browser, no list of computers and no second code, and "That's wrong: undo it" takes it back. "Sign in instead" is there if you have no device at hand. It needs a version of CortexKit account that can do it; until then everything is as before.
 - If a computer that you add with a code is the first one in your account, Setup also sets up its message hub, as on every first computer. On a Linux server without a desktop, the password for "Verify it's you" is typed in the terminal in which Setup runs; if the server can't ask for it yet, Setup says which command helps.
 - On Linux with a closed keyring, `ck upgrade` no longer ends with an error after everything is updated. It says how to open the keyring and finish.
+- A new computer starts using your other computers' message hub by itself as soon as one of them can be reached. Until now you had to run `ck setup join` again. This is for a computer that has no Fonsos or projects of its own yet.
+- For apps: Setup's stream says when the code page can start (`add_computer`), and `ck setup join --continue --json` does what comes after the person's "Continue".
 
 ## 0.25.74
 

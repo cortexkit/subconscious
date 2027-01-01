@@ -36,6 +36,9 @@ struct Fake<'a> {
     devices: Value,
     own_hub: Option<HubStep>,
     became_first: usize,
+    interactive: bool,
+    enrolled_at: Option<u64>,
+    scheduled: Vec<Option<u64>>,
 }
 
 impl<'a> Fake<'a> {
@@ -64,6 +67,9 @@ impl<'a> Fake<'a> {
             devices: json!([]),
             own_hub: None,
             became_first: 0,
+            interactive: true,
+            enrolled_at: None,
+            scheduled: Vec::new(),
         }
     }
 }
@@ -74,6 +80,7 @@ impl Join for Fake<'_> {
             callosum::DEVICES_READ => Some(
                 json!({"devices":self.devices,"hub":{"source":self.hub_source},"self":{
                     "fingerprint":"fedcba9876543210fedcba9876543210","account_name":"New Mac","rendezvous":self.state,
+                    "account_joined_ms":self.enrolled_at,
                 }}),
             ),
             CANDIDATES_READ => Some(self.candidates.clone()),
@@ -116,6 +123,15 @@ impl Join for Fake<'_> {
 
     fn cannot_confirm(&mut self) -> Option<String> {
         self.cannot_confirm.map(str::to_owned)
+    }
+
+    fn interactive(&self) -> bool {
+        self.interactive
+    }
+
+    fn retry_later(&mut self, _: &Enrollment, not_before: Option<u64>) -> bool {
+        self.scheduled.push(not_before);
+        true
     }
 }
 
@@ -298,7 +314,11 @@ async fn join_after_a_scan_leaves_the_hub_while_nobody_can_be_reached() {
         "{IN_ACCOUNT} Build box connects when it's on. Then run `ck setup join` to finish."
     );
     for (has_nothing, added, end) in [
-        (true, waits.clone(), "It goes on by itself then."),
+        (
+            true,
+            waits.clone(),
+            "After that, run `ck setup join` to use your other computers' message hub here, too.",
+        ),
         (
             false,
             waits,
@@ -312,9 +332,52 @@ async fn join_after_a_scan_leaves_the_hub_while_nobody_can_be_reached() {
         let line = after(&mut flow, Outcome::Added(added)).await;
         assert!(line.ends_with(end), "{line}");
         assert!(flow.questions.is_empty() && flow.commands.is_empty() && flow.notices.is_empty());
+        assert!(
+            flow.scheduled.is_empty(),
+            "the enrollment time was not reported"
+        );
         // The others are only out of reach, so this computer doesn't become the hub.
         assert_eq!(flow.became_first, 0);
     }
+}
+
+#[tokio::test]
+async fn join_after_a_scan_saves_the_wait_on_an_empty_computer() {
+    let mut flow = Fake::new("connected", 1, &[], &[]);
+    flow.has_nothing = true;
+    flow.enrolled_at = Some(123_456);
+    let mut waits = added(&[("Build box", false)]);
+    waits.waits_until_ms = Some(1_798_740_900_000);
+    let line = after_adding(&mut flow, &waits).await;
+    assert!(line.ends_with(JOINS_LATER), "{line}");
+    assert_eq!(flow.scheduled, [waits.waits_until_ms]);
+    assert!(flow.commands.is_empty());
+}
+
+#[tokio::test]
+async fn join_for_the_window_lists_all_candidates_when_no_hub_is_known() {
+    let mut flow = Fake::new("connected", 2, &[], &[]);
+    flow.interactive = false;
+    flow.hub = Some(ck_hub::SetupHub {
+        paired: vec![(PC.into(), "Studio".into()), (BOX.into(), "Studio".into())],
+        ..Default::default()
+    });
+    let result = after_accepting(&mut flow, &added(&[("Studio", true)])).await;
+    let Hub::Question { choices, .. } = result.hub else {
+        panic!("a person's choice is needed")
+    };
+    assert_eq!(
+        choices
+            .iter()
+            .map(|choice| choice.to.as_str())
+            .collect::<Vec<_>>(),
+        [BOX, PC]
+    );
+    assert_ne!(choices[0].name, choices[1].name);
+    assert!(choices
+        .iter()
+        .all(|choice| choice.name.starts_with("Studio")));
+    assert!(flow.questions.is_empty() && flow.commands.is_empty());
 }
 
 /// Somebody who began with the phone has no other computer that could be the hub.

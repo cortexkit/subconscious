@@ -213,6 +213,10 @@ pub(super) trait Front: super::split::Front {
     fn joins_unasked(&self) -> bool {
         false
     }
+    /// Do not fall back to a request that can open a verification prompt.
+    fn must_not_ask(&self) -> bool {
+        false
+    }
     /// Whether this computer may use another hub now.
     fn hub_changed(&mut self, _changed: bool) {}
     /// Asks whether to join, before anything changes. Returns whether a question
@@ -415,6 +419,114 @@ pub(super) async fn run(
 
 pub(in super::super) fn already_uses_hub(name: &str) -> String {
     format!("This computer already uses {name}'s message hub.")
+}
+
+pub(in super::super) enum FollowUnasked {
+    Joined,
+    Question,
+    Failed(String),
+}
+
+/// A pairing already supplied consent. A join that needs more consent is left to
+/// a person, never to the setup window's continuation or the scheduled retry.
+pub(in super::super) async fn follow_unasked(
+    calls: &mut super::CkClient,
+    computer: &str,
+) -> FollowUnasked {
+    let roster = match status::read_roster(calls).await {
+        Ok(roster) => roster,
+        Err(error) => return FollowUnasked::Failed(error.to_string()),
+    };
+    if !super::is_empty(calls).await {
+        return FollowUnasked::Question;
+    }
+    let mut front = Unasked {
+        timeout: None,
+        changed_hub: false,
+    };
+    let result = match super::split::try_named(calls, &roster, computer, &mut front).await {
+        Ok(false) => follow(calls, roster, computer, &mut front, &mut None).await,
+        Ok(true) => Ok(()),
+        Err(stop) => Err(stop),
+    };
+    match result {
+        Ok(()) | Err(Stop::AlreadyJoined(Some(_)) | Stop::Stays) => FollowUnasked::Joined,
+        Err(Stop::NotNow | Stop::AlreadyJoined(None)) => FollowUnasked::Question,
+        Err(stop) => {
+            let mut sentence = front
+                .timeout
+                .unwrap_or_else(|| stop.into_terminal().to_string());
+            if front.changed_hub && !sentence.contains("ck hub join --cancel") {
+                sentence.push_str(" Run `ck hub status` to check the join, or `ck hub join --cancel` to go back if the join is still pending.");
+            }
+            FollowUnasked::Failed(sentence)
+        }
+    }
+}
+
+struct Unasked {
+    timeout: Option<String>,
+    changed_hub: bool,
+}
+
+impl Front for Unasked {
+    fn step(&mut self, _: Step<'_>) -> Result<(), Stop> {
+        Ok(())
+    }
+    fn starts_by_itself(&self) -> bool {
+        true
+    }
+    fn joins_unasked(&self) -> bool {
+        true
+    }
+    fn must_not_ask(&self) -> bool {
+        true
+    }
+    fn hub_changed(&mut self, changed: bool) {
+        self.changed_hub = changed;
+    }
+    fn report(&mut self, _: &Name, _: &Report, _: &Value) -> Result<(), Stop> {
+        Ok(())
+    }
+    fn confirm(&mut self, _: &Name, _: &Value) -> Result<(), Stop> {
+        Err(Stop::NotNow)
+    }
+    fn arrived(&mut self, _: &Name) -> Result<(), Stop> {
+        Ok(())
+    }
+    fn done(&mut self, _: &Name, _: &[IdChange]) -> Result<(), Stop> {
+        Ok(())
+    }
+    fn timed_out(&mut self, lines: &[&str]) -> Result<(), Stop> {
+        self.timeout = Some(lines.join(" "));
+        Ok(())
+    }
+}
+
+impl super::split::Front for Unasked {
+    fn preview_split(&mut self, _: super::split::Preview<'_>) -> Result<(), Stop> {
+        Err(Stop::NotNow)
+    }
+    fn ask_split(
+        &mut self,
+        _: &super::split::report::Report,
+        _: std::collections::BTreeMap<String, String>,
+        _: &[String],
+    ) -> Result<std::collections::BTreeMap<String, String>, Stop> {
+        Err(Stop::NotNow)
+    }
+    fn ask_remove_again(&mut self, _: &str) -> Result<(), Stop> {
+        Err(Stop::NotNow)
+    }
+    fn split_phase(&mut self, _: super::split::Phase, _: Option<(u64, u64)>) -> Result<(), Stop> {
+        Ok(())
+    }
+    fn split_done(&mut self, _: &str, _: Option<&[String]>) -> Result<(), Stop> {
+        Ok(())
+    }
+    fn split_read_only(&self) -> bool {
+        true
+    }
 }
 
 /// The whole join. `snapshot` is filled in once the hub change was accepted or a
@@ -650,15 +762,22 @@ async fn choose_hub<'a>(
     step: impl Fn(bool) -> Step<'a>,
     front: &mut impl Front,
 ) -> Result<Result<(), CallFailure>, Stop> {
+    if front.must_not_ask() && !super::is_empty(calls).await {
+        return Err(Stop::NotNow);
+    }
     if front.joins_unasked() && calls.provides(callosum::MODULE, AFTER_PAIRING).await {
         front.step(step(false))?;
         let mut unasked = choice.clone();
         unasked["after_pairing"] = json!(true);
         match switch_hub(calls, unasked).await {
+            Err(CallFailure::Refused(_)) if front.must_not_ask() => return Err(Stop::NotNow),
             Err(CallFailure::Refused(refusal))
                 if refusal.code == "fed_hub_confirmation_required" => {}
             answer => return Ok(answer),
         }
+    }
+    if front.must_not_ask() {
+        return Err(Stop::NotNow);
     }
     front.step(step(true))?;
     let answer = switch_hub(calls, choice).await;

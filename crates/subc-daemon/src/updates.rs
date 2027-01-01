@@ -22,7 +22,7 @@ use tokio::time::{self, Instant};
 use tracing::warn;
 
 pub(crate) use child::{ck_places, run_ck};
-use child::{run_check, run_clean_up, CheckFailure};
+use child::{run_check, run_clean_up, run_hub_join, CheckFailure};
 
 use crate::{bootstrap::KeyListSource, update_runs, waiting_app};
 
@@ -352,7 +352,23 @@ impl Updates {
             if let Some(cleanup) = self.restore_cleanup.get() {
                 cleanup.run().await;
             }
+            if self.retry_hub_join(&mut stopped).await.is_none() {
+                return;
+            }
         }
+    }
+
+    async fn retry_hub_join(&self, stopped: &mut oneshot::Receiver<()>) -> Option<()> {
+        use crate::hub_join_later::{Retry, FILE};
+
+        if self
+            .install
+            .get()
+            .is_some_and(|root| Retry::due(&root.join(FILE), (self.wall_now_ms)()))
+        {
+            return run_hub_join(self.ck(), stopped).await;
+        }
+        Some(())
     }
 
     /// Bring what the held report says about the app and the newest run of

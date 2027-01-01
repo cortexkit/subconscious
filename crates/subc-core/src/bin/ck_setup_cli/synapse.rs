@@ -454,9 +454,8 @@ impl From<CkError> for DownloadError {
 fn report_download(model: &Model, result: Result<(), DownloadError>) {
     let name = &model.name;
     match result {
-        Ok(()) => presentation::emit(SetupEvent::SummaryNote {
-            line: format!("{name}: installed."),
-        }),
+        // The engine's own row says it. A note would stand under what is left to do.
+        Ok(()) => presentation::log(format!("{name}: installed.")),
         Err(error) => {
             let reason = match error {
                 DownloadError::DiskFull => "download failed: not enough disk space",

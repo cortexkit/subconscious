@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.25.78
+
+- On a new Linux computer, Alfonso's setup window gets the word to show the code for adding the computer only after an administrator allowed "Verify it's you". It came before, and the page said at once that nobody had confirmed.
+- A search model that Setup has just installed no longer stands under "Next" on the last page.
+
 ## 0.25.77
 
 - With a service on another release list, an update from Alfonso takes that list, too (Linux and Windows).

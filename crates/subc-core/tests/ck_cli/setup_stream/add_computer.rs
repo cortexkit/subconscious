@@ -125,6 +125,83 @@ async fn setup_stream_announces_once_after_healthy_parts_and_never_starts_the_co
     }
 }
 
+/// Showing the code asks "Verify it's you". On a new Linux computer that can't be asked
+/// before an administrator allowed it, so the code would end as "not confirmed" at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn setup_stream_announces_the_code_only_when_somebody_can_confirm_it() {
+    for (sample, choice, expected) in [
+        ("add-computer-administrator-yes", Some(0), 1),
+        ("add-computer-administrator-not-now", None, 0),
+    ] {
+        let fixture = super::installed(sample);
+        script(
+            &fixture,
+            r#"[ "$*" != 'login --methods' ] || { echo '{"new_computer":1}'; exit 0; }"#,
+        );
+        let index = serve_signed_index(|base| stream_index(base, &fixture));
+        let mut command = stream_command(
+            &fixture,
+            &index,
+            &[
+                "setup",
+                "--with",
+                "claustrum,callosum,account",
+                "--stream",
+                "--add-computer",
+            ],
+        );
+        let service = Service::start(
+            sample,
+            Arc::new(move |op, request| match op {
+                "supervisor.health_probe" => {
+                    Some(json!({"op":op, "module_id": request["module_id"], "status": "ok"}))
+                }
+                "supervisor.authorize_module_control" => Some(json!({"op":op,"required":false})),
+                _ => None,
+            }),
+        )
+        .await;
+        command
+            .env("SUBC_CONNECTION_FILE", &service.connection)
+            .env("CK_TEST_OPERATOR_PROMPT", "rule")
+            .env("CK_TEST_OPERATOR_PROMPT_INSTALL", "ok");
+        let mut run = SetupRun::new(&mut command);
+        let plan = run.question("confirm_plan");
+        run.answer(&plan, Some(0));
+        let administrator = run.question("operator_prompt");
+        run.answer(&administrator, choice);
+        let events = run.finish(0, None);
+        let at = |found: &dyn Fn(&Value) -> bool| events.iter().position(found);
+        let asked: Vec<_> = events
+            .iter()
+            .filter(|row| row["kind"] == "operator_prompt")
+            .collect();
+        assert_eq!(
+            asked.len(),
+            1,
+            "the administrator is asked once: {events:?}"
+        );
+        let codes = events.iter().filter(|row| row["type"] == "add_computer");
+        assert_eq!(codes.count(), expected, "{events:?}");
+        if expected == 1 {
+            let allowed = at(&|row| {
+                row["type"] == "part"
+                    && row["component"] == "operator_prompt"
+                    && row["state"] == "done"
+            });
+            assert!(allowed.is_some(), "{events:?}");
+            assert!(
+                allowed < at(&|row| row["type"] == "add_computer"),
+                "{events:?}"
+            );
+        }
+        assert!(
+            events.iter().any(|row| row["kind"] == "join_computers"),
+            "{events:?}"
+        );
+    }
+}
+
 const HUB_ID: &str = "1122334411223344112233441122334411223344112233441122334411223344";
 const PIN: &str = "abcdef01abcdef01abcdef01abcdef01abcdef01abcdef01abcdef01abcdef01";
 

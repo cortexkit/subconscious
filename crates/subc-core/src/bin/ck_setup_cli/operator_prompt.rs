@@ -372,6 +372,24 @@ pub(super) async fn finish(session: &SetupSession, planned: Option<Planned>, may
     }
 }
 
+/// Before a question that a person has to confirm here, such as showing the code for
+/// adding this computer: on a new Linux computer nobody can confirm until an
+/// administrator allowed it, and the question would end as "not confirmed" at once. So
+/// this does what the end of setup would do, and takes it from `planned`. Returns
+/// whether somebody can confirm now.
+pub(super) async fn before_a_confirmation(
+    session: &SetupSession,
+    planned: &mut Option<Planned>,
+    may_ask: bool,
+) -> bool {
+    // An older rule asks at the computer's own screen, which is where this is.
+    let can_confirm = || missing().is_none_or(|missing| missing.outdated);
+    if !can_confirm() {
+        finish(session, planned.take(), may_ask).await;
+    }
+    can_confirm()
+}
+
 /// Look what is missing on an installation that is already there.
 fn look(prompt: Option<Missing>) -> Planned {
     let app = app_protection::app_is_installed();

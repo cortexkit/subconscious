@@ -233,6 +233,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.100.1
         with:
           targets: ${{ matrix.target }}
+          # The notices step reads the standard library's own list of crates from it.
+          components: rust-src
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
@@ -525,6 +527,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.100.1
         with:
           targets: ${{ matrix.target }}
+          # The notices step reads the standard library's own list of crates from it.
+          components: rust-src
 
       - name: Download what the parts built
         uses: actions/download-artifact@v4
@@ -733,6 +737,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.100.1
         with:
           targets: ${{ matrix.target }}
+          # The notices step reads the standard library's own list of crates from it.
+          components: rust-src
       - uses: actions/setup-python@v6
         with:
           python-version: '3.13'

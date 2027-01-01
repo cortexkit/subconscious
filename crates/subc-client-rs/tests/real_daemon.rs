@@ -5038,12 +5038,20 @@ async fn scope_not_carrier_and_scope_ended_are_terminal_refusals_with_their_code
         ),
     ];
     for (label, opener, selector, code) in cases {
-        // terminal_absence_options sets a two-second route-retry backoff, and
-        // jitter keeps at least half of it, so if the SDK wrongly retried a
-        // terminal code the call would take a second or more.
+        // Jitter keeps at least half of the backoff, so if the SDK wrongly retried a
+        // terminal code the call would take ten seconds or more. One open alone can
+        // take a second on a busy computer.
+        let backoff = Duration::from_secs(20);
         let options = CallOptions {
             consumer_identity: Some(opener),
-            ..terminal_absence_options()
+            timeout: Duration::from_secs(60),
+            route_retry: RetryBackoff {
+                base: backoff,
+                cap: backoff,
+                max_attempts: 4,
+            },
+            route_retry_deadline: Duration::from_secs(50),
+            ..CallOptions::default()
         };
         let started = Instant::now();
         let err = consumer
@@ -5059,7 +5067,7 @@ async fn scope_not_carrier_and_scope_ended_are_terminal_refusals_with_their_code
         assert!(matches!(err, CallError::NotSent(_)), "{label}: {err}");
         assert_eq!(refusal_code(&err), Some(code), "{label}: {err}");
         assert!(
-            elapsed < Duration::from_millis(900),
+            elapsed < backoff / 2,
             "{label}: {code} is terminal and must not be retried (took {elapsed:?})"
         );
     }

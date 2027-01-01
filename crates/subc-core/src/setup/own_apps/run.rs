@@ -251,6 +251,9 @@ pub(super) async fn connect_in(
                     }
                 }
             }
+            if let Some(sentence) = live.own_chats_sentence() {
+                pages::notice(ui, sentence);
+            }
             if let Some(path) = &live.key_left_in {
                 pages::notice(ui, format!("Your search key is in CortexKit's vault now. It also still stands in {path}, where the old plugin kept it. Delete it there when you don't need the old plugin any more."));
             }

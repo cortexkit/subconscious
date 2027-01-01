@@ -27,7 +27,7 @@ const DOWNLOAD_WINDOW: Duration = Duration::from_secs(60 * 60);
 const UNSUPPORTED: &str = "This computer has no graphics hardware Local AI Engine can use, so search works by exact words.";
 const UNCERTAIN: &str = "Setup couldn't decide whether Local AI Engine can run here. Search works by exact words for now. Setup will check again next time.";
 const CATALOG_UNAVAILABLE: &str = "Setup couldn't find local models it can use. Search works by exact words for now. Setup will check again next time.";
-const PROCESSOR_ONLY: &str = "This computer has no graphics card that the Local AI Engine can use. Search by meaning works anyway, on the processor. Voice messages on this computer and better sorted results need a graphics card.";
+const PROCESSOR_ONLY: &str = "This computer has no graphics card that the Local AI Engine can use. Search by meaning can run on the processor instead. Voice messages on this computer and better sorted results need a graphics card.";
 
 pub(super) async fn offer(
     session: &SetupSession,

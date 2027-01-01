@@ -733,6 +733,16 @@ impl SupervisorHandle {
             .filter_map(Weak::upgrade)
             .find(|spawn| spawn.module_id == module && spawn.is_candidate() == candidate)
     }
+
+    /// Whether the module's current process was started and hasn't registered yet. What is
+    /// known of its registration then still belongs to the process before it.
+    pub(crate) fn has_yet_to_register(&self, module: &str) -> bool {
+        self.registration_launch(module, false)
+            .is_some_and(|spawn| {
+                !spawn.registered() && !spawn.nonce_registered.load(Ordering::Acquire)
+            })
+    }
+
     #[cfg(test)]
     pub(crate) fn capture_registration_channels_for_test(&self) {
         *self.registration_test_channels.lock().unwrap() = Some(Vec::new());

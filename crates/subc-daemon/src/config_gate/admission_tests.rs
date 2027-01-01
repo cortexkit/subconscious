@@ -2082,16 +2082,15 @@ fn config_admission_program_change_is_approved_launch_only_then_rereviewed_by_th
     let prepared = owner.prepare(PlanKind::Change).unwrap();
     assert!(prepared.review_modules.contains("a"));
     assert!(prepared.rereview_modules.contains("a"));
+    let before = {
+        let mut gate = owner.lock().unwrap();
+        crate::config_gate::reviewed_build::recorded(gate.store.body().unwrap()).unwrap()
+    };
     let plan = owner.finish_plan(prepared, daemon_review).unwrap();
-    let entry = plan
-        .plan
-        .changeset
-        .policy_changes
-        .iter()
-        .find(|change| change["path"] == "reviewed_program")
-        .expect("the plan shows the re-review it binds");
-    assert_eq!(entry["module_id"], "a");
-    assert_ne!(entry["old"], entry["new"]);
+    let changes = &plan.plan.changeset;
+    assert_ne!(changes.apply_plan["reviewed_programs"]["a"], before["a"]);
+    // Nothing for a person to decide, and no row that an app would have to know.
+    assert!(changes.policy_changes.is_empty(), "{changes:?}");
     owner
         .desktop_view_delivered(ConnectionId::new(7), &plan)
         .unwrap();

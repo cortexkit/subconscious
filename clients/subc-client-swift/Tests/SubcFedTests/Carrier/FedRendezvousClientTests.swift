@@ -412,6 +412,78 @@ final class FedRendezvousClientTests: XCTestCase {
         await client.disconnect()
     }
 
+    /// What waits for a phone that has seen the computer A removed twice and joined again. The service sends all of it with every session.
+    private func replay(_ second: RdvJSONObject) -> [RdvJSONObject] {
+        func tombstone(_ seq: String, generation: String, supersession: String, enrollment: String) -> RdvJSONObject {
+            RdvJSONObject(["type": .string("tombstone"), "server_seq": .string(seq), "x25519_pubkey_hex": .string(pubkeyA),
+                           "enrollment_id": .string(enrollment), "generation": .string(generation),
+                           "supersession_generation": .string(supersession), "issued_at_ms": .string("1783419580000")])
+        }
+        return [tombstone("2", generation: "1", supersession: "4", enrollment: "01HZFIRST"), second,
+                tombstone("4", generation: "2", supersession: "9", enrollment: "01HZSECOND")]
+    }
+
+    private func rowA(enrollment: String, supersession: String) -> RdvJSONObject {
+        var fields = rowA(candidateCount: 1).storage
+        fields["enrollment_id"] = .string(enrollment)
+        fields["supersession_generation"] = .string(supersession)
+        return RdvJSONObject(fields)
+    }
+
+    func testRemovalsThatWaitAreReadAndLeaveAComputerThatJoinedAgain() async throws {
+        let (identity, edPub) = try makeIdentity()
+        for (row, stays) in [(rowA(enrollment: "01HZTHIRD", supersession: "11"), true), (rowA(enrollment: "01HZSECOND", supersession: "8"), false)] {
+            let (client, registry) = makeClient(identity: identity, pin: try signingPin())
+            let server = try await connectWithBarrier(client: client, registry: registry, identity: identity, deviceEd25519Pub: edPub,
+                                                      snapshotPayload: snapshot("1", [row]))
+            for payload in replay(delta("3", rowC(), "added")) { try await sendSigned(server: server, payload: payload) }
+            try await sendSigned(server: server, payload: delta("5", rowB(), "added"))
+            try await waitFor { await client.deviceRow(forPubkey: self.pubkeyB) != nil }
+            let (kept, unread, resyncs) = (await client.deviceRow(forPubkey: pubkeyA), await client.undecodablePayloadCount, await client.resyncCount)
+            XCTAssertEqual(kept != nil, stays)
+            XCTAssertEqual(unread, 0)
+            XCTAssertEqual(resyncs, 0)
+            await client.disconnect()
+        }
+    }
+
+    /// Something that this build can't read waits in every session, and another message waits behind it.
+    func testSessionsThatEndAtOnceFollowEachOtherMoreAndMoreSlowly() async throws {
+        let (identity, edPub) = try makeIdentity(), pin = try signingPin()
+        let registry = RdvServerPeerRegistry(), clock = PairingRelayClock()
+        let client = FedRendezvousClient(configuration: .init(controlURL: URL(string: "wss://rdv.test.invalid/v1/ws")!, identity: identity,
+                                                              signingKeyPin: pin), clock: clock, streamFactory: { _ in
+            let pair = LoopbackWebSocketPair()
+            await registry.add(pair.server)
+            return pair.client
+        }, readDeletionAfterForbiddenUpgrade: { nil })
+        var unreadable = rowA(candidateCount: 1).storage
+        unreadable["new_lineage_field"] = .string("1")
+        let waiting = [delta("2", RdvJSONObject(unreadable), "updated"), delta("3", rowB(), "added")]
+        var server = try await connectWithBarrier(client: client, registry: registry, identity: identity, deviceEd25519Pub: edPub,
+                                                  snapshotPayload: snapshot("1", []))
+        let second: UInt64 = 1_000_000_000
+        for (session, wait) in [0, 1, 2, 4, 8, 16, 32, 60, 60].enumerated() {
+            for payload in waiting { try await sendSigned(server: server, payload: payload) }
+            if wait > 0 {
+                try await waitFor { clock.deadlines.count == session }
+                XCTAssertEqual(clock.deadlines.last, clock.nowNanoseconds() + UInt64(wait) * second)
+                let opened = await registry.count
+                XCTAssertEqual(opened, session + 1)
+                clock.advance(UInt64(wait) * 1_000)
+            }
+            server = try await awaitPeer(registry: registry, index: session + 1)
+            try await driveHello(server: server, identity: identity, deviceEd25519Pub: edPub)
+            try await sendSigned(server: server, payload: snapshot("1", []))
+            try await waitFor { await client.isReady }
+        }
+        // A session that held for a minute is a good one, so the next gap is repaired at once.
+        clock.advance(60_000)
+        for payload in waiting { try await sendSigned(server: server, payload: payload) }
+        _ = try await awaitPeer(registry: registry, index: 10)
+        await client.disconnect()
+    }
+
     func testKeyIdMismatchIsLockout() async throws {
         let (identity, edPub) = try makeIdentity()
         let (client, registry) = makeClient(identity: identity, pin: try signingPin())
@@ -799,14 +871,10 @@ final class FedRendezvousClientTests: XCTestCase {
         guard case .failed = state else { return XCTFail("the client still says \(state)") }
     }
 
-    // MARK: - epoch_push (membership revocation, no server_seq)
+    // MARK: - epoch_push (membership revocation)
 
-    func testEpochPushDecodesRealShapeAndCarriesNoServerSeq() throws {
-        // A real epoch_push is {"type":"epoch_push","jws":"..."} and NOTHING
-        // else — it carries NO server_seq (fed-core `EpochPush { jws }`,
-        // docs/rdv-wire.md §6.4.1). The OLD decode read server_seq as a required
-        // decimal string, so this exact frame threw missingField("server_seq")
-        // and was dropped before any real one could land. New code decodes it.
+    /// An earlier contract had no server_seq here.
+    func testEpochPushFromAnOlderServiceDecodesWithoutServerSeq() throws {
         let jws = try epochPushJWS(claims: validEpochPushClaims())
         let payload = try RdvSignedPayload.decode(epochPushObject(jws: jws))
         guard case .epochPush(let push) = payload else {
@@ -817,8 +885,7 @@ final class FedRendezvousClientTests: XCTestCase {
         XCTAssertEqual(push.account, "acct-123")
         XCTAssertEqual(push.newEpoch, "8")
         XCTAssertEqual(push.reason, .revoked)
-        // No cursor: an epoch_push contributes no server_seq advance.
-        XCTAssertNil(payload.serverSeq, "epoch_push must carry no server_seq cursor")
+        XCTAssertNil(payload.serverSeq)
     }
 
     func testEpochPushClaimsMatchProducerMintedVectors() throws {
@@ -927,23 +994,6 @@ final class FedRendezvousClientTests: XCTestCase {
         return "\(encode(Data(#"{"alg":"EdDSA"}"#.utf8))).\(encode(payload)).\(encode(Data(repeating: 0xAB, count: 64)))"
     }
 
-    func testEpochPushRejectsExtraServerSeqField() throws {
-        // The envelope is exactly type + jws (deny-unknown-fields). A smuggled
-        // server_seq — the old, wrong shape — is an unknown field and rejects.
-        let jws = try epochPushJWS(claims: validEpochPushClaims())
-        let object = RdvJSONObject([
-            "type": .string("epoch_push"),
-            "jws": .string(jws),
-            "server_seq": .string("5"),
-        ])
-        XCTAssertThrowsError(try RdvEpochPush.decode(object)) { error in
-            guard case RdvJSONError.unknownField(let field) = error else {
-                return XCTFail("expected unknownField, got \(error)")
-            }
-            XCTAssertEqual(field, "server_seq")
-        }
-    }
-
     func testEpochPushJWSValidationRejectsBadClaims() throws {
         func object(overriding overrides: [String: Any]) throws -> RdvJSONObject {
             var claims = validEpochPushClaims()
@@ -1048,7 +1098,7 @@ final class FedRendezvousClientTests: XCTestCase {
         await client.disconnect()
     }
 
-    func testEpochPushBetweenSeqPayloadsDoesNotResyncOrAdvanceCursor() async throws {
+    func testEpochPushKeepsTheSequenceWithAndWithoutItsOwnNumber() async throws {
         let (identity, edPub) = try makeIdentity()
         let (client, registry) = makeClient(identity: identity, pin: try signingPin())
 
@@ -1061,19 +1111,22 @@ final class FedRendezvousClientTests: XCTestCase {
         try await sendSigned(server: server, payload: delta("2", rowA(candidateCount: 2), "updated"))
         try await waitFor { await client.candidates(forPubkey: self.pubkeyA)?.count == 3 }
 
-        // A real-shaped epoch_push lands BETWEEN seq 2 and seq 3. It carries no
-        // server_seq, so it must NOT advance the cursor and must NOT trip gap
-        // detection. Under the old code this frame was dropped at decode (no
-        // server_seq); here it is parsed and recorded as a logged no-op.
+        // One from an older service, without a server_seq, lands between seq 2
+        // and seq 3.
         let jws = try epochPushJWS(claims: validEpochPushClaims())
         try await sendSigned(server: server, payload: epochPushObject(jws: jws))
         try await waitFor { await client.epochPushes.count == 1 }
 
-        // The next in-sequence delta is seq 3 — it applies ONLY if the epoch_push
-        // left the cursor at 3 (advanced nothing). Had the epoch_push advanced
-        // the cursor, seq 3 would be a regression and be dropped.
+        // Had it advanced the cursor, seq 3 would be a regression and be dropped.
         try await sendSigned(server: server, payload: delta("3", rowB(), "added"))
         try await waitFor { await client.deviceRow(forPubkey: self.pubkeyB) != nil }
+
+        // Today's service gives it a number of its own. Without counting it, seq 5 would be a gap.
+        var numbered = epochPushObject(jws: jws).storage
+        numbered["server_seq"] = .string("4")
+        try await sendSigned(server: server, payload: RdvJSONObject(numbered))
+        try await sendSigned(server: server, payload: delta("5", rowC(), "added"))
+        try await waitFor { await client.deviceRow(forPubkey: self.pubkeyC) != nil }
 
         let gapCount = await client.gapCount
         let resyncCount = await client.resyncCount
@@ -1082,9 +1135,9 @@ final class FedRendezvousClientTests: XCTestCase {
         let pushes = await client.epochPushes
         XCTAssertEqual(gapCount, 0, "epoch_push must not trip gap detection")
         XCTAssertEqual(resyncCount, 0, "epoch_push must not trigger a resync")
-        XCTAssertEqual(dropped, 0, "neither the epoch_push nor the seq-3 delta is dropped")
+        XCTAssertEqual(dropped, 0, "neither an epoch_push nor a delta is dropped")
         XCTAssertEqual(peerCount, 1, "no reconnect: the epoch_push did not quarantine the stream")
-        XCTAssertEqual(pushes.count, 1)
+        XCTAssertEqual(pushes.map(\.serverSeq), [nil, "4"])
         XCTAssertEqual(pushes.first?.org, "org-acme")
         XCTAssertEqual(pushes.first?.reason, .revoked)
         await client.disconnect()
@@ -1122,10 +1175,8 @@ final class FedRendezvousClientTests: XCTestCase {
         await client.disconnect()
     }
 
-    /// rdv-wire refuses unknown fields by design, which is right for rows that
-    /// carry identity. On a REVOCATION that same strictness inverts into a
-    /// liveness hazard: a payload this client cannot parse is a payload it never
-    /// applies, and for an epoch_push that means a revocation that never lands.
+    /// rdv-wire refuses unknown fields in registry rows by design, because those
+    /// decide who may connect.
     ///
     /// The drop itself is correct — acting on a payload the client cannot fully
     /// read would be worse. What must not happen is dropping it SILENTLY, so a
@@ -1143,11 +1194,16 @@ final class FedRendezvousClientTests: XCTestCase {
         let before = await client.undecodablePayloadCount
         XCTAssertEqual(before, 0)
 
-        // Correctly signed, so it passes verification, but carrying a field this
-        // client was never taught — the shape a newer server would emit.
-        var fields = delta("2", rowA(candidateCount: 2), "updated").storage
-        fields["some_future_field"] = .string("value")
-        try await sendSigned(server: server, payload: RdvJSONObject(fields))
+        // A field beside the row is a newer service's, and older clients ignore it.
+        var beside = delta("2", rowB(), "added").storage
+        beside["some_future_field"] = .string("value")
+        try await sendSigned(server: server, payload: RdvJSONObject(beside))
+        try await waitFor { await client.deviceRow(forPubkey: self.pubkeyB) != nil }
+
+        // The same inside the row can't be read. It is correctly signed, so it passes verification.
+        var row = rowA(candidateCount: 2).storage
+        row["some_future_field"] = .string("value")
+        try await sendSigned(server: server, payload: delta("3", RdvJSONObject(row), "updated"))
 
         try await waitFor { await client.undecodablePayloadCount == 1 }
 

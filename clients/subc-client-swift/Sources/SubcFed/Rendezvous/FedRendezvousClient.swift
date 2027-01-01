@@ -129,6 +129,7 @@ public actor FedRendezvousClient {
     private let streamFactory: @Sendable (URL) async throws -> any FedWebSocketStream
     private let readDeletionAfterForbiddenUpgrade: @Sendable () async -> (status: Int, body: Data)?
     private let verifier: RdvSignedEnvelopeVerifier
+    private let clock: any FedMonotonicClock
 
     private var stream: (any FedWebSocketStream)?
     private var readTask: Task<Void, Never>?
@@ -151,6 +152,9 @@ public actor FedRendezvousClient {
     private var expectedNextSeq: UInt64?
     private var sessionSeq: UInt64 = 0
     private var quarantined = false
+    /// When the current session had its snapshot, and how many sessions in a row ended in a resync soon after that.
+    private var sessionBegan: UInt64?
+    private var shortSessions = 0
     private var lockoutError: RdvSignatureError?
 
     // Observable signal counts and surfaced state (read by tests and by the
@@ -228,10 +232,11 @@ public actor FedRendezvousClient {
         self.streamFactory = streamFactory
         self.readDeletionAfterForbiddenUpgrade = Self.deletionReader(for: configuration)
         self.verifier = RdvSignedEnvelopeVerifier(pin: configuration.signingKeyPin)
+        clock = SystemFedMonotonicClock()
     }
 
     init(
-        configuration: Configuration,
+        configuration: Configuration, clock: any FedMonotonicClock = SystemFedMonotonicClock(),
         streamFactory: @escaping @Sendable (URL) async throws -> any FedWebSocketStream,
         readDeletionAfterForbiddenUpgrade: @escaping @Sendable () async -> (status: Int, body: Data)?
     ) {
@@ -239,6 +244,7 @@ public actor FedRendezvousClient {
         self.streamFactory = streamFactory
         self.readDeletionAfterForbiddenUpgrade = readDeletionAfterForbiddenUpgrade
         self.verifier = RdvSignedEnvelopeVerifier(pin: configuration.signingKeyPin)
+        self.clock = clock
     }
 
     /// Production initializer: upgrades with the native URLSessionWebSocketTask
@@ -251,6 +257,7 @@ public actor FedRendezvousClient {
         }
         self.readDeletionAfterForbiddenUpgrade = Self.deletionReader(for: configuration)
         self.verifier = RdvSignedEnvelopeVerifier(pin: configuration.signingKeyPin)
+        clock = SystemFedMonotonicClock()
     }
 
     /// Call before sending an app-owned push-service request for this enrollment.
@@ -411,6 +418,7 @@ public actor FedRendezvousClient {
         try await awaitBarrier(on: stream)
         try requireActiveAccount()
         try Task.checkCancellation()
+        sessionBegan = clock.nowNanoseconds()
         state = .ready
     }
 
@@ -565,6 +573,7 @@ public actor FedRendezvousClient {
                 resyncCount += 1
                 state = .resyncing
                 do {
+                    try await waitBeforeResync()
                     try await establishSession()
                 } catch {
                     return
@@ -581,6 +590,20 @@ public actor FedRendezvousClient {
                 return
             }
         }
+    }
+
+    /// A fresh session repairs a gap, so the first one comes at once. But if what
+    /// this build can't read waits in every session, each of them ends the same
+    /// way within a moment. Then every further one waits longer, up to a minute.
+    private func waitBeforeResync() async throws {
+        let now = clock.nowNanoseconds(), second: UInt64 = 1_000_000_000
+        if let sessionBegan, now &- sessionBegan < 60 * second {
+            shortSessions += 1
+        } else {
+            shortSessions = 0
+        }
+        guard shortSessions > 1 else { return }
+        try await clock.sleep(untilNanoseconds: now + min(60, 1 << min(shortSessions - 2, 6)) * second)
     }
 
     private func runReadLoop() async -> ReadLoopOutcome {
@@ -779,6 +802,11 @@ public actor FedRendezvousClient {
             return await processNotice(notice.serverSeq, accept: { try accept(notice) }, receipt: notice.encodeReceipt)
         }
 
+        // A notice from before notices had an id can't be acknowledged, so the service sends it with every session.
+        if case .string("device_joined")? = envelope.payload["type"], envelope.payload["join_event_id"] == nil {
+            return skipUnreadableNotice(envelope.payload)
+        }
+
         // The envelope's signature has already verified, so these bytes genuinely
         // came from the account key: an undecodable payload here is the server
         // speaking a shape this client was never taught, not a forgery.
@@ -807,12 +835,8 @@ public actor FedRendezvousClient {
         // Quarantined after a gap: act on nothing but a verified snapshot.
         if quarantined { return nil }
 
-        // A payload that carries NO server_seq (epoch_push) is not part of the
-        // per-recipient contiguous sequence: it contributes no cursor advance
-        // and must not be gap-checked against the cursor. Apply it (a logged
-        // no-op for this non-member client) and keep reading. Gap detection
-        // below runs only over the seq-carrying kinds, so an epoch_push landing
-        // between two seq-carrying payloads can never trip a resync.
+        // An epoch_push from an older service has no server_seq. It took no number
+        // then, so it's applied without touching the cursor.
         guard let seqString = payload.serverSeq else {
             return applyPayload(payload)
         }
@@ -949,15 +973,15 @@ public actor FedRendezvousClient {
             return nil
         case .tombstone(let tombstone):
             tombstones.append(tombstone)
-            mirror[Self.mirrorKey(tombstone.x25519PubkeyHex)] = nil
+            let key = Self.mirrorKey(tombstone.x25519PubkeyHex)
+            if let row = mirror[key], !tombstone.isSuperseded(by: row) { mirror[key] = nil }
             return nil
         case .resyncRequired:
             quarantined = true
             return .needsResync
         case .epochPush(let push):
             // An epoch_push is a MEMBERSHIP REVOCATION for the receiving
-            // device's own org — NOT a peer-registry change. It carried no
-            // server_seq, so it contributed no cursor advance upstream. This
+            // device's own org — NOT a peer-registry change. This
             // client (the phone) is a statically-paired Local(Verified) peer
             // with NO org membership, so every epoch push names an org it is
             // not a member of: a logged no-op. Receipt is NEVER grounds to

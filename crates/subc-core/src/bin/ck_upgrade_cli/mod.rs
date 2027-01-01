@@ -1657,6 +1657,8 @@ async fn name_open_apps(
     if !report.replaced(setup::Component::Thalamus) {
         return;
     }
+    // The update has said that it's done. This question has five seconds at most.
+    let _pause = elapsed::pause();
     let log = |reason: &str| match run {
         Some(run) => run.log(reason),
         None => tracing::debug!(%reason, "own apps"),

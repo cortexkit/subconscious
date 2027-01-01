@@ -597,7 +597,10 @@ module is enabled but has not reported yet, it refuses with `plan_not_confirmed`
 `restore.begin {plan}` checks the plan against the installed programs, the
 signed release index and the facts that `restore.source` returns. The service
 uses the reported date, name and account entry for the question, not the values
-from the plan. On a yes it checks again before committing the plan, then replies
+from the plan. If the machine ID is confirmed but neither the facts nor the plan
+name an account entry, `plan.lost.name` may carry the backup list's display name.
+It is not used in the restore question and never identifies a computer to remove.
+On a yes the service checks again before committing the plan, then replies
 `{run, plan_sha256}`. If the facts cannot be confirmed, the reply is
 `plan_not_confirmed` and no run is recorded. The
 digest names the exact canonical plan bytes. The `what` in both `comes_back`
@@ -642,7 +645,7 @@ terminal, `ck` neither asks nor resumes: the run stays as it is.
 | `restore.drive {run, secret, journal_rows}` | worker | takes the run for this connection |
 | `restore.next {run}` | driver | says what to do now |
 | `restore.progress {run, opening, done?, total?, what?}` | driver | says that work goes on; replies `{stop}` |
-| `restore.done {run, opening, result, journal_rows}` | driver | closes an opening and acknowledges the journal length |
+| `restore.done {run, opening, result, journal_rows, sentence?}` | driver | closes an opening and acknowledges the journal length |
 | `restore.todo_add {run, rows}` | driver | adds rows to the to-do list |
 
 An operator is a direct local client that isn't a module, such as `ck` or an app.
@@ -674,12 +677,19 @@ closed:
 
 Each opening has a number that counts up in the run. `result` is
 `{"status":"done"}` or `{"status":"refused","code":"…","values":{…},"causes":[…]}`.
+On a refusal the request may also carry `sentence`, the part's own words. The
+service keeps at most 600 characters as one trimmed paragraph without control
+characters, and omits it if nothing is left.
 `values` are optional facts of at most 4 KiB. `causes` say why; without them the
 code is the module's own. Repeating the last `done` with the same result changes
 nothing. Another result, or an older opening, is `step_finished`.
 
 The order is `here` for each module, `remove_lost` if the plan requires it,
-`prepare` for each module, `settings` if the plan requires it, then `check`,
+then `prepare` and `check` of each part whose signed `restore` declaration has
+`"check_first": true` and that has something to place, in plan order. If either
+of those steps is refused, the whole run stops and the held parts start as they
+were; no parts or settings are placed. After these early checks, the remaining
+modules are prepared, `settings` is applied if the plan requires it, then `check`,
 `place` and `start` for one module after the other. `remove_lost` and `settings`
 use those words as `module` and `place` as `phase`, with no folders. Before the
 first `here` the service stops every module whose data is exchanged while it is
@@ -799,7 +809,7 @@ an update or Setup may go on: it can be what repairs the service.
 - `run` is the running restore, or the newest one that still needs a decision.
   It carries `run`, `state`, `lost: {name, this_computer}`, `started_at_ms`,
   `confirmed_at_ms`, `ended_at_ms?`, `expires_at_ms`, `step?: {phase, module?}`,
-  `changed`, `lost_removed`, `alive`, `can`, `modules`, `causes`, `summary?` and
+  `changed`, `lost_removed`, `alive`, `can`, `modules`, `causes`, `sentence?`, `summary?` and
   `backup_made_at_ms?` (since 0.82.2). The last one is the time of the backup that the
   person confirmed. Use it to name the backup when `lost` has no name; without it,
   say no day. It isn't `started_at_ms`, which is when the restore began.
@@ -812,12 +822,14 @@ an update or Setup may go on: it can be what repairs the service.
   `dismiss` calls `restore.dismiss`. The last one releases any remaining held
   modules, leaves a short row in `recent`, and puts away the to-do list.
   A finished run with a to-do list can also be dismissed.
-- `modules` has rows `{module, state, done_bytes?, total_bytes?, causes?}` in
+- `modules` has rows `{module, state, done_bytes?, total_bytes?, causes?, sentence?}` in
   plan order. States are `waiting`, `held`, `preparing`, `prepared`, `placing`,
   `back`, `left_out` and `as_before`. Bytes are the numbers of the
   last `restore.progress` of this driver. `causes` of a module are those of its
   refusal; `causes` of the run concern the run as a whole. A cause has `code`,
-  `group`, and optionally `module`, `values` and `started`. `summary` is a
+  `group`, and optionally `module`, `values` and `started`. The optional `sentence`
+  is the part's own explanation; it also appears on the run if the refusal stopped
+  the whole run. `summary` is a
   plain sentence for readers that don't use causes.
 - `recent` is the newest ten ended runs, newest first. Each row has `run`,
   `state`, `lost: {name}`, `started_at_ms`, `ended_at_ms`, `changed` and

@@ -23,7 +23,31 @@ pub(crate) struct Live {
     pub(super) waiting_for_command: Option<String>,
 }
 
+#[derive(Default, PartialEq)]
+pub(crate) struct Sentences {
+    pub(crate) run: Option<String>,
+    pub(crate) modules: BTreeMap<String, String>,
+}
+
 impl Records {
+    pub(crate) fn sentences(&self, run: Option<&RestoreRunStatus>) -> Sentences {
+        let Some(run) = run.and_then(|run| self.runs.get(&run.run)) else {
+            return Sentences::default();
+        };
+        Sentences {
+            run: run.sentence.clone(),
+            modules: run
+                .parts
+                .iter()
+                .filter_map(|(id, part)| {
+                    part.sentence
+                        .as_ref()
+                        .map(|sentence| (id.clone(), sentence.clone()))
+                })
+                .collect(),
+        }
+    }
+
     pub(crate) fn prior_undo_confirmed_at_ms(&self) -> Option<u64> {
         self.runs
             .values()
@@ -147,23 +171,28 @@ impl Run {
                 module: (!special).then(|| step.module.clone()),
             }
         });
+        let name = lost_name(&plan);
         let summary = match self.state {
             RestoreStatusState::Running => live.waiting_for_command.as_ref().filter(|module| {
                 step.as_ref().and_then(|step| step.module.as_ref()) == Some(*module)
             }).map(|module| format!("The restore command for {module} is still running. Nothing goes on until it ends.")),
             RestoreStatusState::Expired => Some("The restore expired.".into()),
             RestoreStatusState::Partial => Some("Some modules weren't brought back.".into()),
-            RestoreStatusState::Stopped if self.lost_removed => {
-                Some("The restore stopped after removing the old computer.".into())
+            RestoreStatusState::Stopped if self.changed_here() => {
+                Some("The restore stopped after making changes.".into())
             }
-            RestoreStatusState::Stopped => Some("The restore stopped before it finished.".into()),
+            RestoreStatusState::Stopped if self.lost_removed => {
+                let lost = if name.is_empty() { "The lost computer".into() } else { format!("‹{name}›") };
+                Some(format!("The restore stopped. Nothing on this computer changed. {lost} has left your account."))
+            }
+            RestoreStatusState::Stopped => Some("The restore stopped. Nothing changed.".into()),
             _ => None,
         };
         Ok(RestoreRunStatus {
             run: self.id.clone(),
             state: self.state.clone(),
             lost: RestoreLostComputer {
-                name: lost_name(&plan),
+                name,
                 this_computer: plan.this_computer,
             },
             started_at_ms: self.started_at_ms,

@@ -3,6 +3,8 @@
 ## 0.84.13
 
 - Keep a paired device’s signed update approval and start the approved plan in its own process.
+- Parts can check whether a restore fits before other downloads begin. If an early check refuses, no parts or settings are placed, and the person sees the part's reason. The restore question counts each item only once and names all parts that hold it.
+- Status and the question about taking a restore back can show the backup's name after its computer leaves the account. That name doesn't change which computer the service can remove.
 
 ## 0.84.12
 

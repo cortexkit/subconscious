@@ -9,6 +9,7 @@ use std::{
 };
 
 use cortexkit_restore::plan::Plan;
+use serde_json::Value;
 use subc_control::restore::{
     Cause, RestoreAction, RestoreBeginRequest, RestoreModuleState, RestoreRunStatus, RestoreStatus,
     RestoreStatusState, RestoreStopRequest, RestoreUndoRequest,
@@ -18,7 +19,7 @@ use super::{
     control::{explain, undo_refusal},
     drive,
     host::Local,
-    journal, one_line, recovery_key, Refusal, CAUSE_CATALOG, CAUSE_OWNER,
+    journal, one_line, recovery_key, Refusal, CAUSE_CATALOG, CAUSE_OWNER, SHARED_REFUSALS,
 };
 
 pub(super) enum Action {
@@ -149,10 +150,10 @@ async fn status_command(host: &Local, id: Option<&str>, json: bool) -> Result<i3
             if run.state == RestoreStatusState::Running {
                 running_status(run)
             } else {
-                ending(&host.root, &run.run, &status, &run.state)
+                ending(&host.root, &run.run, &status, &reply, &run.state)
             }
         } else if let Some((_, run)) = past {
-            ending(&host.root, &run.run, &status, &run.state)
+            ending(&host.root, &run.run, &status, &reply, &run.state)
         } else {
             "No restore on this computer.\n".to_owned()
         };
@@ -247,7 +248,17 @@ fn causes(run: &RestoreRunStatus) -> impl Iterator<Item = (Option<&str>, &Cause)
         let causes = row.causes.iter().flat_map(|causes| causes.as_slice());
         causes.map(move |cause| (Some(row.module.as_str()), cause))
     });
-    let whole = run.causes.iter().map(|cause| (None, cause));
+    let whole = run
+        .causes
+        .iter()
+        .filter(|cause| {
+            !run.modules.iter().any(|row| {
+                row.causes
+                    .as_ref()
+                    .is_some_and(|causes| causes.as_slice().contains(cause))
+            })
+        })
+        .map(|cause| (None, cause));
     whole.chain(modules)
 }
 
@@ -257,7 +268,7 @@ async fn ended(
     host: &Local,
     run: &str,
     mut show: impl FnMut(&RestoreRunStatus),
-) -> Result<(RestoreStatus, RestoreStatusState), Refusal> {
+) -> Result<(RestoreStatus, Value, RestoreStatusState), Refusal> {
     let lost = || {
         Refusal::new(
             "restore_interrupted",
@@ -267,8 +278,8 @@ async fn ended(
     let mut reached = Instant::now();
     loop {
         if let Ok(mut watch) = host.client.restore_watch().await {
-            while let Ok(Some(status)) = watch.next().await {
-                let Ok(status) = serde_json::from_value::<RestoreStatus>(status) else {
+            while let Ok(Some(wire)) = watch.next().await {
+                let Ok(status) = serde_json::from_value::<RestoreStatus>(wire.clone()) else {
                     break;
                 };
                 reached = Instant::now();
@@ -276,11 +287,11 @@ async fn ended(
                     show(current);
                     if current.state != RestoreStatusState::Running {
                         let state = current.state.clone();
-                        return Ok((status, state));
+                        return Ok((status, wire, state));
                     }
                 } else if let Some(past) = status.recent.iter().find(|past| past.run == run) {
                     let state = past.state.clone();
-                    return Ok((status, state));
+                    return Ok((status, wire, state));
                 } else {
                     return Err(unknown_run());
                 }
@@ -332,8 +343,8 @@ async fn follow(
         }
     };
     loop {
-        let (status, state) = ended(host, run, &mut show).await?;
-        let ending = ending(&host.root, run, &status, &state);
+        let (status, wire, state) = ended(host, run, &mut show).await?;
+        let ending = ending(&host.root, run, &status, &wire, &state);
         if let Some(questions) = &mut recovery {
             let current = status.run.as_ref().filter(|current| {
                 current.run == run
@@ -361,15 +372,28 @@ async fn follow(
     }
 }
 
-fn ending(root: &Path, run: &str, status: &RestoreStatus, state: &RestoreStatusState) -> String {
+fn ending(
+    root: &Path,
+    run: &str,
+    status: &RestoreStatus,
+    wire: &Value,
+    state: &RestoreStatusState,
+) -> String {
+    let past = status.recent.iter().find(|past| past.run == run);
     let run = status.run.as_ref().filter(|current| current.run == run);
-    let unchanged = run.is_some_and(|run| !run.changed);
+    let unchanged = run
+        .map(|run| run.changed)
+        .or_else(|| past.map(|past| past.changed))
+        == Some(false);
     let mut text = String::new();
     let _ = writeln!(text, "{}", match state {
         RestoreStatusState::Done => "Your backup is back.",
         RestoreStatusState::Partial => "Some parts didn't come back. The others are ready.",
         RestoreStatusState::Undone => "CortexKit put back what was on this computer. The saved keys that were added to the vault stay there.",
         _ if unchanged => "The restore stopped. Nothing changed.",
+        RestoreStatusState::Stopped if run.is_some_and(|run| run.lost_removed) => {
+            run.and_then(|run| run.summary.as_deref()).unwrap_or("The restore stopped after making changes.")
+        }
         _ => "The restore stopped after making changes.",
     });
     if let Some(run) = run {
@@ -385,8 +409,20 @@ fn ending(root: &Path, run: &str, status: &RestoreStatus, state: &RestoreStatusS
                 }
             }
         }
+        let wire = &wire["run"];
+        let mut said = BTreeSet::new();
         for (part, cause) in causes(run) {
-            let _ = writeln!(text, "  {}", reason(part, cause));
+            let row = match part {
+                None => Some(wire),
+                Some(part) => wire["modules"]
+                    .as_array()
+                    .and_then(|rows| rows.iter().find(|row| row["module"].as_str() == Some(part))),
+            };
+            let sentence = row.and_then(|row| row["sentence"].as_str());
+            let line = reason(part, cause, sentence);
+            if said.insert(line.clone()) {
+                let _ = writeln!(text, "  {line}");
+            }
         }
         let id = one_line(&run.run);
         for action in &run.can {
@@ -414,7 +450,7 @@ fn name(module: &str) -> String {
 
 /// A cause in words, as far as `ck` has some for it. `row` is the part that didn't
 /// come back; a cause of `ck` itself doesn't always name it.
-fn reason(row: Option<&str>, cause: &Cause) -> String {
+fn reason(row: Option<&str>, cause: &Cause, sentence: Option<&str>) -> String {
     if let Some(sentence) = recovery_key::earlier_needed(cause) {
         return sentence;
     }
@@ -458,10 +494,19 @@ fn reason(row: Option<&str>, cause: &Cause) -> String {
             );
         }
     }
+    if let Some(sentence) = sentence.and_then(subc_control::restore::refusal_sentence) {
+        return one_line(&sentence);
+    }
     let known = CAUSE_CATALOG
         .causes
         .iter()
-        .find(|row| owner == CAUSE_OWNER && row.code == cause.code);
+        .find(|row| owner == CAUSE_OWNER && row.code == cause.code)
+        .or_else(|| {
+            SHARED_REFUSALS
+                .causes
+                .iter()
+                .find(|row| row.code == cause.code)
+        });
     match known {
         Some(row) => row.about.clone(),
         None => format!("{} gave a reason: {}.", name(owner), one_line(&cause.code)),
@@ -485,7 +530,7 @@ fn restore_reports_both_locations_if_undo_fails_during_the_exchange() {
         "code":"restore_name_taken", "group":"disk", "module":"ck",
         "values":{"module":{"id":"example"}, "path":"~/data/new", "undo":"~/undo", "stage":"~/stage"}
     })).unwrap();
-    let sentence = reason(None, &cause);
+    let sentence = reason(None, &cause, None);
     assert!(sentence.contains("Something else already uses ~/data/new."));
     assert!(sentence.contains("data from before lies in ~/undo, what was restored in ~/stage."));
     assert!(sentence.contains("close the program"));
@@ -498,8 +543,8 @@ fn restore_names_the_part_that_a_cause_of_ck_stands_at() {
         "code":"folder_unreadable", "group":"disk", "module":"ck"
     }))
     .unwrap();
-    assert!(reason(Some("cingulate"), &cause).starts_with("Approvals: "));
-    assert!(reason(None, &cause).starts_with("this part: "));
+    assert!(reason(Some("cingulate"), &cause, None).starts_with("Approvals: "));
+    assert!(reason(None, &cause, None).starts_with("this part: "));
 }
 
 #[cfg(test)]
@@ -511,9 +556,47 @@ fn restore_reports_which_start_marker_could_not_be_read() {
     }))
     .unwrap();
     assert_eq!(
-        reason(Some("cingulate"), &cause),
+        reason(Some("cingulate"), &cause, Some("A less helpful line.")),
         "Approvals: CortexKit waited to read restored.json: Access is denied."
     );
+}
+
+#[cfg(test)]
+#[test]
+fn restore_reason_uses_a_published_description_before_an_unknown_code() {
+    let cause = Cause::new("undelivered", "other").with_module("example");
+    let shared = SHARED_REFUSALS
+        .causes
+        .iter()
+        .find(|row| row.code == "undelivered")
+        .unwrap();
+    assert_eq!(reason(Some("example"), &cause, None), shared.about);
+    assert_eq!(
+        reason(
+            Some("example"),
+            &cause,
+            Some("Wait for your other computer.")
+        ),
+        "Wait for your other computer."
+    );
+    let unknown = Cause::new("from_the_part", "other").with_module("example");
+    assert_eq!(
+        reason(Some("example"), &unknown, None),
+        "Another part of CortexKit gave a reason: from_the_part."
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn restore_ending_distinguishes_account_removal_from_local_changes() {
+    let wire = serde_json::from_str(include_str!(
+        "../../../../vectors/restore-run-v1/status-stopped.json"
+    ))
+    .unwrap();
+    let status: RestoreStatus = serde_json::from_value(wire).unwrap();
+    let run = status.run.as_ref().unwrap();
+    let ending = ending(Path::new("."), &run.run, &status, &Value::Null, &run.state);
+    assert!(ending.starts_with("The restore stopped. Nothing on this computer changed. ‹Fern Study› has left your account.\n"));
 }
 
 #[cfg(test)]

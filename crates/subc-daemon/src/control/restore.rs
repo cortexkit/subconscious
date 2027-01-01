@@ -512,7 +512,7 @@ impl ControlHandler {
             Err(error) => return Ok(vec![control_error_body_frame(frame, error)?]),
         };
         // The plan must still describe the installed executables when the answer is used.
-        if let Err(error) = inspect_plan(
+        let check_first = match inspect_plan(
             owner.clone(),
             self.supervisor.clone(),
             root.clone(),
@@ -520,8 +520,9 @@ impl ControlHandler {
         )
         .await
         {
-            return refuse(frame, error);
-        }
+            Ok(check_first) => check_first,
+            Err(error) => return refuse(frame, error),
+        };
         let source = owner.clone();
         let machine_id = self.machine_id.clone();
         let supervisor = self.supervisor.clone();
@@ -535,8 +536,9 @@ impl ControlHandler {
             restore::begin_folder(&root)?;
             let mut random = [0; 16];
             getrandom::getrandom(&mut random).map_err(|_| UNAVAILABLE)?;
-            records.confirm(
+            records.confirm_with_checks(
                 &request.plan,
+                &check_first,
                 format!("rr_{:032x}", u128::from_be_bytes(random)),
                 started_at_ms,
                 crate::clock::wall_now_ms(),
@@ -1126,7 +1128,7 @@ async fn inspect_plan(
     supervisor: SupervisorHandle,
     root: PathBuf,
     plan: plan::Plan,
-) -> restore::Result<()> {
+) -> restore::Result<BTreeSet<String>> {
     tokio::task::spawn_blocking(move || {
         owner.read_restore(|records| records.require_alone(None))?;
         let floor = owner.restore_release_floor()?;
@@ -1159,11 +1161,12 @@ async fn blocking_read<T: Send + 'static>(
         .map_err(|_| UNAVAILABLE)?
 }
 
-/// A status, and when the backup of each of its runs was made.
+/// A status with optional wire members added without changing the published structs.
 #[derive(PartialEq)]
 struct StatusSnapshot {
     now: RestoreStatusNow,
     backup_days: BTreeMap<String, u64>,
+    sentences: restore::Sentences,
 }
 
 impl StatusSnapshot {
@@ -1181,6 +1184,19 @@ impl StatusSnapshot {
         };
         if let Some(run) = status.get_mut("run") {
             add(run);
+            if let Some(sentence) = &self.sentences.run {
+                run["sentence"] = sentence.as_str().into();
+            }
+            if let Some(rows) = run.get_mut("modules").and_then(Value::as_array_mut) {
+                for row in rows {
+                    let sentence = row["module"]
+                        .as_str()
+                        .and_then(|id| self.sentences.modules.get(id));
+                    if let Some(sentence) = sentence {
+                        row["sentence"] = sentence.as_str().into();
+                    }
+                }
+            }
         }
         if let Some(rows) = status.get_mut("recent").and_then(Value::as_array_mut) {
             rows.iter_mut().for_each(add);
@@ -1199,15 +1215,23 @@ async fn status_snapshot(owner: &Arc<RuntimeOwner>) -> restore::Result<StatusSna
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let live = owner.restore.live();
         let blocks = owner.restore.fence_blocks_update();
-        let (mut now, backup_days) = owner
-            .read_restore(|records| Ok((records.status(&live)?, records.backup_days()?)))
+        let (mut now, backup_days, sentences) = owner
+            .read_restore(|records| {
+                let now = records.status(&live)?;
+                let sentences = records.sentences(now.status.run.as_ref());
+                Ok((now, records.backup_days()?, sentences))
+            })
             // The settings record can be unreadable on just the computer that an update or
             // Setup repairs. The mark of a half-done module lies outside of that record.
             .map_err(|refusal| {
                 refusal.with_detail(serde_json::json!({ "blocks_update": blocks }))
             })?;
         now.facts.blocks_update |= blocks;
-        Ok(StatusSnapshot { now, backup_days })
+        Ok(StatusSnapshot {
+            now,
+            backup_days,
+            sentences,
+        })
     })
     .await
     .map_err(|_| UNAVAILABLE)?

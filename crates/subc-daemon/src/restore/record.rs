@@ -64,6 +64,8 @@ pub(super) struct Run {
     pub(super) open: Option<Opening>,
     /// The last closed opening, for a driver that repeats its result.
     pub(super) closed: Option<(u64, RestoreDoneResult)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) closed_sentence: Option<String>,
     /// Complete journal rows acknowledged with a closed step.
     pub(super) journal_rows: u64,
     pub(super) record_lost: bool,
@@ -91,6 +93,8 @@ pub(super) struct Run {
     pub(super) broken: bool,
     pub(super) failed: BTreeMap<String, Vec<Cause>>,
     pub(super) causes: Vec<Cause>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) sentence: Option<String>,
     pub(super) launches_without_progress: u8,
 }
 
@@ -120,6 +124,11 @@ pub(super) struct Part {
     /// The digest of the prepared document, from Backup and Restore itself.
     pub(super) document: Option<String>,
     pub(super) prepared: bool,
+    #[serde(default)]
+    pub(super) check_first: bool,
+    /// The early check does not stand in for the check just before placement.
+    #[serde(default)]
+    pub(super) first_checked: bool,
     pub(super) checked: bool,
     /// A stopped module's placement is complete.
     pub(super) placed: bool,
@@ -132,6 +141,8 @@ pub(super) struct Part {
     pub(super) undo_identity: Option<String>,
     /// The process was let go before Stop interrupted the wait for its answer.
     pub(super) stopped_waiting_for_start: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) sentence: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -289,9 +300,21 @@ impl Records {
             .any(|run| run.running() || !run.holds.is_empty())
     }
 
+    #[cfg(test)]
     pub(crate) fn confirm(
         &mut self,
         plan: &Plan,
+        id: String,
+        started_at_ms: u64,
+        confirmed_at_ms: u64,
+    ) -> Result<RestoreBeginReply> {
+        self.confirm_with_checks(plan, &BTreeSet::new(), id, started_at_ms, confirmed_at_ms)
+    }
+
+    pub(crate) fn confirm_with_checks(
+        &mut self,
+        plan: &Plan,
+        check_first: &BTreeSet<String>,
         id: String,
         started_at_ms: u64,
         confirmed_at_ms: u64,
@@ -316,13 +339,20 @@ impl Records {
             openings: 0,
             open: None,
             closed: None,
+            closed_sentence: None,
             journal_rows: 0,
             record_lost: false,
             finished: Vec::new(),
             parts: plan
                 .modules
                 .iter()
-                .map(|row| (row.module.clone(), Part::default()))
+                .map(|row| {
+                    let part = Part {
+                        check_first: check_first.contains(&row.module),
+                        ..Part::default()
+                    };
+                    (row.module.clone(), part)
+                })
                 .collect(),
             placed: Vec::new(),
             rollback: None,
@@ -340,6 +370,7 @@ impl Records {
             broken: false,
             failed: BTreeMap::new(),
             causes: Vec::new(),
+            sentence: None,
             launches_without_progress: 0,
         };
         let reply = RestoreBeginReply {
@@ -453,7 +484,11 @@ impl Run {
 
     /// Whether something on this computer or in the account is no longer as it was.
     pub(super) fn changed(&self) -> bool {
-        self.lost_removed || self.undoable() || self.parts.values().any(|part| part.added)
+        self.lost_removed || self.changed_here()
+    }
+
+    pub(super) fn changed_here(&self) -> bool {
+        self.undoable() || self.parts.values().any(|part| part.added)
     }
 
     pub(super) fn undoable(&self) -> bool {

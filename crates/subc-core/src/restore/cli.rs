@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeSet,
+    collections::BTreeMap,
     ffi::OsString,
     fmt::Write as _,
     io::{self, IsTerminal, Write},
@@ -113,8 +113,13 @@ pub async fn dispatch(words: &[OsString], before_asking: fn()) -> Option<i32> {
         Ok(code) => Some(code),
         Err(error) => {
             if planning_stream {
-                emit(&json!({"schema":"ck.restore.event/v1", "seq":1, "type":"ended", "outcome":"stopped", "changed":false,
-                    "causes":error.into_causes()})).ok()?;
+                let mut event = json!({"schema":"ck.restore.event/v1", "seq":1, "type":"ended", "outcome":"stopped", "changed":false,
+                    "causes":error.cause_rows()});
+                if let Some(sentence) = error.part_sentence {
+                    event["code"] = error.code.into();
+                    event["sentence"] = sentence.0.into();
+                }
+                emit(&event).ok()?;
             } else {
                 eprintln!("{error}");
             }
@@ -305,7 +310,7 @@ async fn run(
                 prefix.pop();
                 crate::cli_output::stdout_result(writeln!(out, "{prefix},\"plan\":{raw}}}\n{{\"schema\":\"ck.restore.event/v1\",\"seq\":2,\"type\":\"ended\",\"outcome\":\"planned\",\"changed\":false}}")).map_err(|_| output_error())
             } else {
-                write_stdout(plan_text(&plan, prior_undo(&host).await).as_bytes())
+                write_stdout(plan_text(&plan, prior_undo(&host).await, &source.name).as_bytes())
             }
         }
         Action::Start { backup } => {
@@ -317,15 +322,9 @@ async fn run(
             let (inventory, facts) =
                 backup::confirmed_inventory(&host, source, backup_recovery).await?;
             if !CAN_REMOVE_LOST_COMPUTER {
-                if let Some(lost) = facts
-                    .lost
-                    .as_ref()
-                    .filter(|lost| lost.account_device.is_some())
-                {
-                    let name =
-                        computer_name(&lost.name).unwrap_or_else(|| "The old computer".into());
+                if let Some(lost) = facts.lost.as_ref().filter(|lost| lost.account_device.is_some()) {
                     return Err(Refusal {
-                        message: format!("{name} is still in your account. Remove it under Computers in Alfonso first, then start this again.").into(),
+                         message: remove_lost_first(&lost.name).into(),
                         ..Refusal::new("remove_lost_unavailable", "")
                     });
                 }
@@ -333,7 +332,7 @@ async fn run(
             let (machine_id, installed) = host.installed().await?;
             let preview = plan::build(&host, &machine_id, facts, &inventory, &installed).await?;
             minimum::check(&host, &preview.plan, &installed).await?;
-            write_stdout(plan_text(&preview, prior_undo(&host).await).as_bytes())?;
+            write_stdout(plan_text(&preview, prior_undo(&host).await, &source.name).as_bytes())?;
             if preview.plan.modules.is_empty() {
                 write_stdout(b"There is nothing in this backup to bring back here.\n")?;
                 return Ok(0);
@@ -498,12 +497,52 @@ fn computer_name(name: &str) -> Option<String> {
     (!name.is_empty()).then(|| format!("“{}”", one_line(name)))
 }
 
-pub(super) fn plan_text(preview: &plan::Preview, prior_undo: Option<u64>) -> String {
+fn remove_lost_first(name: &str) -> String {
+    let name = backup::display_name(name);
+    if name.is_empty() || name.starts_with('-') {
+        let shown = if name.is_empty() {
+            "The old computer"
+        } else {
+            &name
+        };
+        return format!("{shown} is still in your account. Remove it before you start: in Alfonso under Computers, or with `ck account devices remove` using its key ID from `ck account devices list`.");
+    }
+    // PowerShell doubles apostrophes inside a literal. POSIX shells escape one between literals.
+    let argument = if cfg!(windows) {
+        name.replace('\'', "''")
+    } else {
+        name.replace('\'', "'\\''")
+    };
+    format!("{name} is still in your account. Remove it before you start: in Alfonso under Computers, or with `ck account devices remove '{argument}'`.")
+}
+
+#[cfg(test)]
+#[test]
+fn restore_removal_instruction_quotes_the_name_as_one_shell_argument() {
+    let text = remove_lost_first("Sloe's $(clock)");
+    let command = if cfg!(windows) {
+        "`ck account devices remove 'Sloe''s $(clock)'`"
+    } else {
+        r"`ck account devices remove 'Sloe'\''s $(clock)'`"
+    };
+    assert!(text.contains(command), "{text}");
+    assert!(remove_lost_first("--help").contains("using its key ID"));
+}
+
+pub(super) fn plan_text(
+    preview: &plan::Preview,
+    prior_undo: Option<u64>,
+    backup_name: &str,
+) -> String {
     let plan = &preview.plan;
-    let name = plan
-        .lost
-        .as_ref()
-        .and_then(|lost| computer_name(&lost.name));
+    let lost_name = plan.lost.as_ref().map_or("", |lost| lost.name.as_str());
+    let backup_name = backup::display_name(backup_name);
+    let shown_name = if !plan.removes_lost_computer() && lost_name.is_empty() {
+        &backup_name
+    } else {
+        lost_name
+    };
+    let name = computer_name(shown_name);
     let heading = if plan.this_computer {
         "Bring back this computer".into()
     } else if let Some(name) = &name {
@@ -527,10 +566,20 @@ pub(super) fn plan_text(preview: &plan::Preview, prior_undo: Option<u64>) -> Str
         let _ = writeln!(text, "{}", subc_control::restore::prior_undo_notice(&day));
     }
     if plan.removes_lost_computer() {
+        if CAN_REMOVE_LOST_COMPUTER {
+            let _ = writeln!(
+                text,
+                "{} leaves your account and can't read new backups.",
+                name.as_deref().unwrap_or("The old computer"),
+            );
+        } else {
+            let _ = writeln!(text, "{}", remove_lost_first(lost_name));
+        }
+    } else if !plan.this_computer && !shown_name.is_empty() {
         let _ = writeln!(
             text,
-            "{} leaves your account and can't read new backups.",
-            name.as_deref().unwrap_or("The old computer"),
+            "{} isn't in your account any more.",
+            one_line(shown_name)
         );
     } else if !plan.this_computer {
         text.push_str("Nobody knows which computer of your account this backup is from. Nothing leaves your account; you can remove the old computer under Computers.\n");
@@ -575,47 +624,63 @@ pub(super) fn plan_text(preview: &plan::Preview, prior_undo: Option<u64>) -> Str
     }
     if plan.modules.iter().any(|row| !row.lost_here.is_empty()) {
         text.push_str("\nWhat changes on this computer\n");
-        // Two parts keep data of the same Fonso, and each of them reports it.
-        let mut told = BTreeSet::new();
+        // Several parts can report the same item, with different sets of names.
+        let mut kinds = BTreeMap::<&str, (BTreeMap<&str, &str>, u64)>::new();
+        let mut order = Vec::new();
         for (row, lost) in plan
             .modules
             .iter()
             .flat_map(|row| row.lost_here.iter().map(move |lost| (row, lost)))
         {
-            if !lost.ids.is_empty()
-                && !told.insert((lost.what.as_str(), &lost.ids, &lost.ids_sha256))
-            {
-                continue;
-            }
             if lost.what.as_str() == "unreadable" {
                 let _ = writeln!(text, "  What's in {} here can't be read. It's kept for 30 days, and the backup takes its place.", part(&row.module));
-            } else if let Some(names) = &lost.names {
-                let count = lost.count.unwrap_or(names.len() as u64);
+                continue;
+            }
+            let (ids, unnamed) = kinds.entry(lost.what.as_str()).or_insert_with(|| {
+                order.push(lost.what.as_str());
+                Default::default()
+            });
+            for (index, id) in lost.ids.iter().enumerate() {
+                let name = lost
+                    .names
+                    .as_ref()
+                    .map_or("", |names| names[index].as_str());
+                let stored = ids.entry(id.as_str()).or_default();
+                if stored.is_empty() {
+                    *stored = name;
+                }
+            }
+            *unnamed += lost
+                .count
+                .unwrap_or_default()
+                .saturating_sub(lost.ids.len() as u64);
+        }
+        for kind in order {
+            let (ids, unnamed) = &kinds[kind];
+            let count = ids.len() as u64 + unnamed;
+            let names: Vec<_> = ids.values().filter(|name| !name.is_empty()).collect();
+            if names.is_empty() {
+                let _ = writeln!(
+                    text,
+                    "  {count} {} {}.",
+                    noun(kind, count),
+                    fate(count, plan.this_computer)
+                );
+            } else {
                 let demonstrative = if count == 1 { "This" } else { "These" };
                 let _ = writeln!(
                     text,
                     "  {demonstrative} {} {}:",
-                    noun(lost.what.as_str(), count),
+                    noun(kind, count),
                     fate(count, plan.this_computer)
                 );
+                let more = count - names.len() as u64;
                 for name in names {
                     let _ = writeln!(text, "    {}", one_line(name));
                 }
-                if let Some(count) = lost.count.filter(|count| *count > names.len() as u64) {
-                    let _ = writeln!(
-                        text,
-                        "    and {} more",
-                        count.saturating_sub(names.len() as u64)
-                    );
+                if more > 0 {
+                    let _ = writeln!(text, "    and {more} more");
                 }
-            } else {
-                let count = lost.count.unwrap_or(lost.ids.len() as u64);
-                let _ = writeln!(
-                    text,
-                    "  {count} {} {}.",
-                    noun(lost.what.as_str(), count),
-                    fate(count, plan.this_computer)
-                );
             }
         }
     }

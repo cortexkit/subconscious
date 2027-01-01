@@ -26,6 +26,47 @@ fn body(facts: Facts) -> serde_json::Value {
 }
 
 #[test]
+fn restore_accepts_only_a_clean_label_for_the_same_confirmed_machine_without_an_account_device() {
+    let mut seen = Seen::default();
+    seen.backup(backup(Some("old"), Some('b'))).unwrap();
+    seen.computers(
+        Some("account".into()),
+        vec![computer('1', 'a', Some("Here"), true)],
+    )
+    .unwrap();
+    let key = seen.backups[0].0.clone();
+    let mut plan = Plan::default();
+    plan.backup = key;
+    let facts = seen.facts(&plan.backup, Some("now"), true).unwrap();
+    let mut lost = facts.source.lost.unwrap();
+    lost.name = "Remembered Study".into();
+    plan.lost = Some(lost.clone());
+    let confirmed = seen.confirm(&plan, Some("now"), true).unwrap();
+    assert_eq!(confirmed.source.lost.unwrap().name, "");
+    assert!(!plan.removes_lost_computer());
+    for (id, name, device) in [
+        ("other", "Remembered Study", None),
+        ("old", "Unclean\nStudy", None),
+        ("old", "Remembered Study", Some("2".repeat(64))),
+    ] {
+        let mut wrong = lost.clone();
+        wrong.machine_id = id.into();
+        wrong.name = name.into();
+        wrong.account_device = device;
+        plan.lost = Some(wrong);
+        assert!(seen.confirm(&plan, Some("now"), true).is_err());
+    }
+    seen.computers(
+        Some("account".into()),
+        vec![computer('2', 'b', Some("Signed Study"), false)],
+    )
+    .unwrap();
+    lost.account_device = Some("2".repeat(64));
+    plan.lost = Some(lost);
+    assert!(seen.confirm(&plan, Some("now"), true).is_err());
+}
+
+#[test]
 fn restore_source_facts_use_only_the_seen_backup_and_current_account_list() {
     let here = computer('1', 'a', Some("Here"), true);
     let study = computer('2', 'b', Some("Study"), false);

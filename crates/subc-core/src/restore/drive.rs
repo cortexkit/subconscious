@@ -176,7 +176,7 @@ impl Worker<'_> {
                         self.step(&step).await
                     };
                     if let Err(refusal) = &done {
-                        // The service gets a code. Which of several checks it was stands only here.
+                        // Keep the worker's own diagnosis even when only the code goes to the service.
                         let _ = self.journal.event(
                             "refused",
                             json!({"module":step.step.module, "phase":step.step.phase,
@@ -828,8 +828,8 @@ async fn command(
             answer.extra.get("values").cloned(),
             answer.extra.get("causes"),
         );
-        if !answer.sentence.trim().is_empty() {
-            error.message = answer.sentence.into();
+        if let Some(sentence) = subc_control::restore::refusal_sentence(&answer.sentence) {
+            error.message = sentence.into();
             error.in_its_words = true;
         }
         return Err(error);

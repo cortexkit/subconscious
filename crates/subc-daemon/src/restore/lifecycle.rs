@@ -86,6 +86,7 @@ impl Records {
         } else {
             run.broken = true;
             run.causes = vec![causes::new(causes::MODULE_NOT_STOPPED)];
+            run.sentence = None;
         }
         Ok(())
     }
@@ -212,8 +213,7 @@ impl Records {
             closed.counts &= closed.code.is_none();
         }
         run.broken = false;
-        run.failed.clear();
-        run.causes.clear();
+        run.clear_refusals();
         run.hold = Hold::Wanted;
         run.start_over();
         Ok(())
@@ -268,8 +268,7 @@ impl Records {
         run.hold = Hold::Stopping;
         run.rollback = None;
         run.broken = false;
-        run.failed.clear();
-        run.causes.clear();
+        run.clear_refusals();
         run.undoing = true;
         run.start_over();
         Ok(())
@@ -349,6 +348,7 @@ impl Records {
         if (run.stop_requested && run.stop_recovery.is_none()) || give_up {
             if give_up {
                 run.causes = vec![causes::new(causes::CONTINUE_NO_PROGRESS)];
+                run.sentence = None;
             }
             return Ok(Launch::Stopped(self.stop_now(&id, now_ms)?));
         }
@@ -553,10 +553,18 @@ impl Run {
         self.launches_without_progress = 0;
     }
 
-    fn continue_undo(&mut self) {
-        self.broken = false;
+    fn clear_refusals(&mut self) {
         self.failed.clear();
         self.causes.clear();
+        self.sentence = None;
+        for part in self.parts.values_mut() {
+            part.sentence = None;
+        }
+    }
+
+    fn continue_undo(&mut self) {
+        self.broken = false;
+        self.clear_refusals();
         self.hold = Hold::Stopping;
         self.start_over();
     }

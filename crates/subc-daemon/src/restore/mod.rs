@@ -22,7 +22,7 @@ pub(crate) use plan::{confirmation_record, question, review_sections, validate_p
 pub(crate) use record::Records;
 pub(crate) use retention::UndoCleanup;
 pub(crate) use schedule::Next;
-pub(crate) use status::Live;
+pub(crate) use status::{Live, Sentences};
 pub(crate) use unfinished::{Marker, LOST as RECORD_LOST};
 
 use crate::ConnectionId;

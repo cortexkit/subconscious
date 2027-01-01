@@ -165,7 +165,8 @@ fn control_samples(plan: &plan::Plan) -> BTreeMap<&'static str, Value> {
             "response": RestoreProgressReply { stop: true }},
         "refused": {"request": RestoreDoneRequest::new(RUN.into(), 3, RestoreDoneResult::Refused {
                 code: "no_room".into(), values: BTreeMap::from([("free_bytes".into(), json!(1024))]),
-                causes: Causes::new(vec![Cause::new("no_room", "disk").with_module("ck")]).ok() }).with_journal_rows(15),
+                causes: Causes::new(vec![Cause::new("no_room", "disk").with_module(MODULE)]).ok() })
+               .with_journal_rows(15).with_sentence("Free some room for this part's backup, then continue."),
             "response": mutation(RESTORE_DONE)},
         "closed": {"request": RestoreDoneRequest::new(RUN.into(), 1, RestoreDoneResult::Done).with_journal_rows(5),
             "error": ErrorBody::new("step_finished", "This opening has already closed.").with_detail(json!({"opening": 1}))},
@@ -283,7 +284,8 @@ fn status_samples() -> BTreeMap<&'static str, Value> {
         alive: false,
         ended_at_ms: Some(START + 1000),
         can: vec![RestoreAction::TryAgain, RestoreAction::Dismiss],
-        summary: Some("The restore stopped before it finished.".into()),
+        summary: Some("The restore stopped. Nothing changed.".into()),
+        causes: vec![cause.clone()],
         modules: vec![
             RestoreModuleStatus {
                 state: RestoreModuleState::AsBefore,
@@ -305,7 +307,7 @@ fn status_samples() -> BTreeMap<&'static str, Value> {
         ended_at_ms: Some(START + 120000),
         can: vec![RestoreAction::TryAgain, RestoreAction::Dismiss],
         causes: vec![Cause::new("backup_not_ready", "connection").with_module("subc")],
-        summary: Some("The restore stopped after removing the old computer.".into()),
+        summary: Some("The restore stopped. Nothing on this computer changed. ‹Fern Study› has left your account.".into()),
         step: None,
         ..active.clone()
     };
@@ -451,8 +453,17 @@ fn status_samples() -> BTreeMap<&'static str, Value> {
                 ..Default::default()
             },
         };
-        events.push(watched(&status));
-        samples.insert(name, reply(status));
+        let mut event = watched(&status);
+        let mut reply = reply(status);
+        if name == "status-refused.json" {
+            let sentence = json!("This computer already has spending history.");
+            for status in [&mut event["status"], &mut reply] {
+                status["run"]["sentence"] = sentence.clone();
+                status["run"]["modules"][1]["sentence"] = sentence.clone();
+            }
+        }
+        events.push(event);
+        samples.insert(name, reply);
     }
     events.push(watched(&done));
     samples.insert("status-done-unnamed.json", reply(unnamed(&done)));

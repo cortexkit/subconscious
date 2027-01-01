@@ -3,6 +3,7 @@
 ## 0.52.44
 
 - Computer snapshots show when a remote update approval was signed.
+- Restore reports and status can carry a part's own sentence explaining a refusal.
 
 ## 0.52.43
 

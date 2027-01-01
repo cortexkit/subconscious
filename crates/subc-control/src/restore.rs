@@ -127,6 +127,9 @@ pub struct RestoreDoneRequest {
     pub opening: u64,
     pub result: RestoreDoneResult,
     pub journal_rows: u64,
+    /// The part's own words, when `result` is a refusal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sentence: Option<String>,
 }
 
 impl RestoreDoneRequest {
@@ -139,6 +142,7 @@ impl RestoreDoneRequest {
             opening,
             result,
             journal_rows: 0,
+            sentence: None,
         }
     }
 
@@ -148,6 +152,35 @@ impl RestoreDoneRequest {
         self.journal_rows = journal_rows;
         self
     }
+
+    pub fn with_sentence(mut self, sentence: &str) -> Self {
+        self.sentence = refusal_sentence(sentence);
+        self
+    }
+}
+
+/// A part's refusal is displayed as a single paragraph, including when it ends a run.
+pub fn refusal_sentence(text: &str) -> Option<String> {
+    let mut paragraph = String::new();
+    let mut space = false;
+    let mut room = 600;
+    for ch in text.chars() {
+        if ch.is_whitespace() {
+            space = !paragraph.is_empty();
+        } else if subc_protocol::manifest::is_display_safe_char(ch) {
+            if room <= usize::from(space) {
+                break;
+            }
+            if space {
+                paragraph.push(' ');
+                room -= 1;
+                space = false;
+            }
+            paragraph.push(ch);
+            room -= 1;
+        }
+    }
+    (!paragraph.is_empty()).then_some(paragraph)
 }
 
 pub const RESTORE_DRIVE: &str = "restore.drive";

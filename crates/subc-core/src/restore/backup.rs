@@ -37,6 +37,15 @@ pub(super) struct Source {
     pub newest: BackupHeader,
 }
 
+pub(super) fn display_name(name: &str) -> String {
+    let safe: String = name
+        .chars()
+        .filter(|ch| subc_protocol::manifest::is_display_safe_char(*ch))
+        .take(64)
+        .collect();
+    safe.trim().to_owned()
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 pub(super) struct BackupHeader {
     pub account_id: String,
@@ -258,11 +267,19 @@ pub(super) async fn confirmed_inventory(
 ) -> Result<(Inventory, RestoreSourceReply), Refusal> {
     let read = || async {
         let inventory = inventory(host, source, recovery).await?;
-        let facts = host
+        let mut facts = host
             .client
             .restore_source(&RestoreSourceRequest::new(inventory.backup.clone()))
             .await
             .map_err(control::explain)?;
+        if let Some(lost) = facts
+            .lost
+            .as_mut()
+            .filter(|lost| lost.account_device.is_none())
+        {
+            // This labels the confirmed backup; the account list alone tells us what may leave.
+            lost.name = display_name(&source.name);
+        }
         Ok::<_, Refusal>((inventory, facts))
     };
     let first = match read().await {

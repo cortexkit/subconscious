@@ -130,6 +130,10 @@ impl Rig {
     }
 
     fn install_with_vault(vault: bool) -> Self {
+        Self::install_with_rules(vault, false)
+    }
+
+    fn install_with_rules(vault: bool, check_first: bool) -> Self {
         // A socket path must be short, and macOS's `/tmp` is a link.
         let base = if cfg!(target_os = "macos") {
             PathBuf::from("/private/tmp")
@@ -161,7 +165,7 @@ impl Rig {
             patience: None,
             recovery_words: None,
         };
-        rig.write_programs(vault);
+        rig.write_programs(vault, check_first);
         rig.write_old_data();
         rig.write_backup();
         if vault {
@@ -208,7 +212,7 @@ impl Rig {
         self.install_folder().join("bin").join(exe(name))
     }
 
-    fn write_programs(&self, vault: bool) {
+    fn write_programs(&self, vault: bool, check_first: bool) {
         // A link needs no room and is as good as a copy, except on macOS, which
         // remembers a program's signature by its file.
         let place = |from: &Path, name: &str| {
@@ -247,7 +251,10 @@ impl Rig {
                 entry["reserved"] = true.into();
             }
             modules.insert((*name).into(), entry);
-            if let Some(rules) = rules(name) {
+            if let Some(mut rules) = rules(name) {
+                if check_first && *name == "mover" {
+                    rules["check_first"] = true.into();
+                }
                 components.insert(
                     (*name).into(),
                     json!({"release": "v1.0.0", "version": "1.0.0", "restore": rules,
@@ -1207,6 +1214,149 @@ async fn a_part_that_cannot_say_what_is_here_ends_the_plan() {
     assert!(shown.contains("talker"), "{shown}");
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn restore_here_shows_the_refusal_sentence_from_a_reply_a_route_error_or_a_program() {
+    let rig = Rig::start().await;
+    rig.ready_for_restore().await;
+    let sentence = "Hub residence has not caught up.";
+    for (flag, module) in [
+        ("sentence-here-reply-mover", "mover"),
+        ("sentence-here-route-mover", "mover"),
+        ("sentence-plan-talker", "talker"),
+    ] {
+        rig.flag(flag, " \nHub residence\u{7} has\r\nnot caught up.  ");
+        let output = rig.ck(&["--plan", "--backup", BACKUP]);
+        assert_eq!(output.status.code(), Some(1));
+        let text = String::from_utf8_lossy(&output.stderr);
+        assert!(text.contains(&format!("CortexKit could not check what would be lost on this computer. Nothing has changed. {module} says: {sentence}")), "{flag}: {text}");
+        let output = rig.ck(&["--plan", "--backup", BACKUP, "--json"]);
+        assert_eq!(output.status.code(), Some(1));
+        let event: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(event["code"], "connect_first", "{flag}: {event}");
+        assert_eq!(event["sentence"], sentence, "{flag}: {event}");
+        assert_eq!(
+            event["causes"][0]["code"], "connect_first",
+            "{flag}: {event}"
+        );
+        assert_eq!(event["causes"][0]["module"], module, "{flag}: {event}");
+        rig.unflag(flag);
+    }
+    assert!(rig.try_status().await.unwrap().run.is_none());
+    assert!(rig.questions().is_empty());
+}
+
+async fn start_with_check_first() -> Rig {
+    let mut rig = Rig::install_with_rules(false, true);
+    rig.start_service().await;
+    rig.ready_for_restore().await;
+    rig
+}
+
+fn fixture_steps(rig: &Rig, module: &str, phase: &str, at: &str) -> usize {
+    fs::read_to_string(rig.root.join("fixture/log"))
+        .unwrap()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|row| row["module"] == module && row["what"] == phase && row["at"] == at)
+        .count()
+}
+
+async fn check_first_sentence(sent: &str, expected: &str) {
+    let mut rig = start_with_check_first().await;
+    let before = rig.files();
+    rig.flag("sentence-check-mover", sent);
+    let output = rig.ck(&["--backup", BACKUP]);
+    assert_eq!(output.status.code(), Some(1));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("The restore stopped. Nothing changed."),
+        "{stdout}"
+    );
+    assert_eq!(stdout.matches(expected).count(), 1, "{stdout}");
+    assert!(!stdout.contains("gave a reason: connect_first"), "{stdout}");
+    assert!(!stdout.contains('\u{1b}'), "{stdout}");
+    assert_eq!(rig.files(), before);
+    assert_eq!(fixture_steps(&rig, "engram", "prepare", "copier"), 0);
+    rig.modules_run(|_| true).await;
+
+    // The part's own words are stored, not just sent to the watching terminal.
+    rig.kill_service();
+    rig.start_service().await;
+    let status = rig.service().await.restore_status().await.unwrap();
+    let run = &status["run"];
+    assert_eq!(run["state"], "stopped");
+    assert_eq!(run["sentence"], expected);
+    assert_eq!(run["causes"][0]["code"], "connect_first");
+    let row = run["modules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["module"] == "mover")
+        .unwrap();
+    assert_eq!(row["sentence"], expected);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn check_first_refusal_sentence_reaches_ck_and_restore_status() {
+    let sentence = "First connect this computer with ‹Fern Study›. Then start the restore again.";
+    check_first_sentence(&format!("  {sentence}\n"), sentence).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn check_first_hostile_sentence_is_one_bounded_paragraph() {
+    let text = format!(" \nFirst\0\u{1b}\r\n connect.\t{}\u{7}", "é".repeat(10_000));
+    let expected = format!("First connect. {}", "é".repeat(585));
+    assert_eq!(expected.chars().count(), 600);
+    check_first_sentence(&text, &expected).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn check_first_is_not_repeated_after_the_service_restarts() {
+    let mut rig = start_with_check_first().await;
+    rig.flag("stuck-prepare-copier", "");
+    let shown = rig.show(&["--backup", BACKUP]);
+    let run = rig.wait_for_step("copier", Phase::Prepare).await.unwrap();
+    assert_eq!(fixture_steps(&rig, "mover", "check", "end"), 1);
+    rig.kill_service();
+    drop(shown);
+    rig.start_service().await;
+    rig.unflag("stuck-prepare-copier");
+    let output = rig.ck(&["--continue", &run]);
+    assert!(output.status.success());
+    assert_eq!(rig.files(), restored());
+    assert_eq!(fixture_steps(&rig, "mover", "check", "end"), 2);
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn check_first_is_retried_by_continue_after_the_driver_ends_mid_check() {
+    let rig = start_with_check_first().await;
+    rig.flag("park-check-mover", "");
+    let (shown, run) = rig.begin_until("mover", Phase::Check).await;
+    let timeout = tokio::time::timeout(LIMIT, async {
+        while !rig.root.join("fixture/parked-check-mover").is_file() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    });
+    timeout.await.expect("the part reached its first check");
+    assert_eq!(fixture_steps(&rig, "engram", "prepare", "copier"), 0);
+    rig.kill_worker(&run);
+    drop(shown);
+    let _continuing = rig.show(&["--continue", &run]);
+    rig.wait_for_fixture_output("ck.log", "The restore goes on.")
+        .await;
+    rig.unflag("park-check-mover");
+    tokio::time::timeout(LIMIT, async {
+        while rig.status().await.state != RestoreStatusState::Done {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the continued restore finished");
+    assert_eq!(fixture_steps(&rig, "mover", "check", "begin"), 3);
+    assert_eq!(rig.files(), restored());
+}
+
 /// A part that ends as soon as it starts keeps the data that it had.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_part_that_does_not_start_keeps_its_data() {
@@ -1428,12 +1578,12 @@ async fn the_plan_names_the_lost_computer_and_the_restore_works_after_it_is_remo
     rig.start_service().await;
     let plan = rig.ck(&["--plan", "--backup", BACKUP]);
     assert!(plan.status.success());
-    assert!(String::from_utf8_lossy(&plan.stdout).contains("“Study” leaves your account"));
+    let instruction = "Study is still in your account. Remove it before you start: in Alfonso under Computers, or with `ck account devices remove 'Study'`.";
+    assert!(String::from_utf8_lossy(&plan.stdout).contains(instruction));
+    assert!(!String::from_utf8_lossy(&plan.stdout).contains("leaves your account"));
     let refused = rig.ck(&["--backup", BACKUP]);
     assert!(!refused.status.success());
-    assert!(String::from_utf8_lossy(&refused.stderr).contains(
-        "“Study” is still in your account. Remove it under Computers in Alfonso first, then start this again."
-    ));
+    assert!(String::from_utf8_lossy(&refused.stderr).contains(instruction));
     assert!(rig.try_status().await.unwrap().run.is_none());
     assert!(rig.questions().is_empty());
 
@@ -1443,14 +1593,29 @@ async fn the_plan_names_the_lost_computer_and_the_restore_works_after_it_is_remo
     let started = rig.ck(&["--backup", BACKUP]);
     assert!(started.status.success());
     let text = String::from_utf8_lossy(&started.stdout);
-    assert!(text.contains("Nobody knows which computer of your account this backup is from."));
-    assert!(!text.contains("Study"));
+    assert!(text.contains("Study isn't in your account any more."));
+    assert!(!text.contains("Nobody knows which computer"));
     let questions = rig.questions();
     assert_eq!(questions.len(), 1);
     assert!(questions[0].starts_with("Bring back the backup of "));
     assert!(!questions[0].contains("Study"));
     rig.see_through(false).await;
     assert_eq!(rig.files(), restored());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn restore_undo_names_the_backup_without_using_its_unconfirmed_name_in_the_start_question() {
+    let mut rig = Rig::install();
+    rig.backup_computer("22222222222222222222222222222222", '2');
+    rig.start_service().await;
+    rig.ready_for_restore().await;
+    assert!(rig.ck(&["--backup", BACKUP]).status.success());
+    let status = rig.status().await;
+    assert_eq!(status.lost.name, "Study");
+    assert!(!status.lost_removed);
+    assert!(!rig.questions()[0].contains("Study"));
+    assert!(rig.ck(&["--undo", &status.run]).status.success());
+    assert!(rig.questions()[1].starts_with("Take back the restore of “Study” from "));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1783,7 +1948,8 @@ async fn restore_status_shows_empty_running_stopped_and_finished_without_changin
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     let stopped = check(&["--status"]);
-    assert!(stopped.contains("fixture_refused"));
+    assert!(stopped.contains("The test asked for this refusal."));
+    assert!(!stopped.contains("fixture_refused"));
     assert!(stopped.contains(&format!("ck restore --continue {run}")));
     assert!(stopped.contains(&format!("ck restore --undo {run}")));
     assert_eq!(rig.questions().len(), 1);

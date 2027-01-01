@@ -83,12 +83,13 @@ pub(super) async fn done(
     refusal: Option<&Refusal>,
 ) -> Result<(), CallError> {
     let result = refusal.map_or(RestoreDoneResult::Done, result);
+    let mut request =
+        RestoreDoneRequest::new(run.into(), opening, result).with_journal_rows(journal_rows);
+    if let Some(refusal) = refusal.filter(|refusal| refusal.in_its_words) {
+        request = request.with_sentence(&refusal.message);
+    }
     cut();
-    let done = service
-        .restore_done(
-            &RestoreDoneRequest::new(run.into(), opening, result).with_journal_rows(journal_rows),
-        )
-        .await;
+    let done = service.restore_done(&request).await;
     cut();
     done.map(drop)
 }

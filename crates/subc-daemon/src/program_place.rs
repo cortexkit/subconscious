@@ -83,6 +83,26 @@ pub(crate) enum Files {
 }
 
 impl Installed<'_> {
+    /// Open the one app link Setup places, without following a second link.
+    #[cfg(any(target_os = "macos", all(test, unix)))]
+    pub(crate) fn app_file(&self) -> Option<(PathBuf, std::fs::File)> {
+        let program = self.started_by.file_name()?;
+        if self.started_by != self.data.join("bin").join(program) {
+            return None;
+        }
+        let data = self.data.canonicalize().ok()?;
+        let bin = data.join("bin");
+        subc_os::open_directory_nofollow_all(&bin).ok()?;
+        let plain = bin.join(program);
+        let link = std::fs::read_link(&plain).ok()?;
+        let target = data.join(link.strip_prefix("..").ok()?);
+        if !self.is_in_own_app(&plain, &target) || !links_straight_to(&plain, &target) {
+            return None;
+        }
+        let file = subc_os::open_regular_nofollow_all(&target).ok()?;
+        Some((target, file))
+    }
+
     /// `<data>/bin/<program>` with links resolved in `<data>`, if that is the
     /// path the module is started by. `None` when `bin` itself is a link.
     fn plain(&self) -> Option<PathBuf> {
@@ -197,11 +217,7 @@ pub(crate) fn regular_file(data: &Path, module: &str, program: &str) -> PathBuf 
         module,
         started_by: &started_by,
     };
-    let in_app = installed.plain().and_then(|plain| {
-        let file = plain.canonicalize().ok()?;
-        (installed.is_in_own_app(&plain, &file) && links_straight_to(&plain, &file)).then_some(file)
-    });
-    in_app.unwrap_or(started_by)
+    installed.app_file().map_or(started_by, |(path, _)| path)
 }
 
 /// The path that a person knows a running program by. The system names a

@@ -377,7 +377,7 @@ impl ControlHandler {
         let versions = self
             .module_versions
             .as_ref()
-            .map(|view| Arc::clone(&view.borrow()));
+            .map(crate::module_versions::View::snapshot);
         let mut modules = Vec::new();
         for module in supervised {
             let status = statuses

@@ -11,7 +11,10 @@ use std::{
 
 use serde::Deserialize;
 use subc_control::SupervisorEntry;
-use tokio::sync::watch;
+use tokio::{
+    sync::{watch, Notify},
+    time::Instant,
+};
 
 use crate::{
     config_gate::{settings_fingerprint::FileVersion, standard},
@@ -22,9 +25,38 @@ use crate::{
 const MAX_RECEIPT_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_PROGRAM_BYTES: u64 = 512 * 1024 * 1024;
 const DIGEST_LIMIT: usize = 256;
-const POLL_INTERVAL: Duration = Duration::from_secs(2);
+const POLL_INTERVAL: Duration = Duration::from_secs(30);
+const LIST_REFRESH_AGE: Duration = Duration::from_secs(2);
 
-pub(crate) type View = watch::Receiver<Arc<Versions>>;
+#[derive(Clone)]
+pub(crate) struct View {
+    published: watch::Receiver<Arc<Versions>>,
+    requested: Arc<Notify>,
+}
+
+impl View {
+    fn channel(initial: Versions) -> (watch::Sender<Arc<Versions>>, Self) {
+        let (publish, published) = watch::channel(Arc::new(initial));
+        (
+            publish,
+            Self {
+                published,
+                requested: Arc::default(),
+            },
+        )
+    }
+
+    pub(crate) fn snapshot(&self) -> Arc<Versions> {
+        let current = Arc::clone(&self.published.borrow());
+        if current
+            .sampled_at
+            .is_some_and(|at| at.elapsed() >= LIST_REFRESH_AGE)
+        {
+            self.requested.notify_one();
+        }
+        current
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 struct Release {
@@ -106,7 +138,10 @@ impl Process {
 }
 
 #[derive(Default)]
-pub(crate) struct Versions(BTreeMap<String, Row>);
+pub(crate) struct Versions {
+    rows: BTreeMap<String, Row>,
+    sampled_at: Option<Instant>,
+}
 
 struct Row {
     program: PathBuf,
@@ -125,7 +160,7 @@ impl Versions {
             return;
         }
         let Some(row) = self
-            .0
+            .rows
             .get(&entry.module_id)
             .filter(|row| row.program == spec.program)
         else {
@@ -161,13 +196,14 @@ fn supplier<'a>(module: &str, component: &'a str) -> Option<&'a str> {
 }
 
 pub(crate) fn watch(receipt: PathBuf, supervisor: SupervisorHandle) -> View {
-    let (publish, view) = watch::channel(Arc::new(Versions::default()));
+    let (publish, view) = View::channel(Versions::default());
     let changed = supervisor.version_wake();
+    let requested = Arc::clone(&view.requested);
     tokio::spawn(async move {
         let mut observer = Observer::new(receipt);
         loop {
             let supervisor = supervisor.clone();
-            let Ok((next, versions)) = tokio::task::spawn_blocking(move || {
+            let Ok((next, mut versions)) = tokio::task::spawn_blocking(move || {
                 let versions = observer.sample(&supervisor);
                 (observer, versions)
             })
@@ -176,17 +212,38 @@ pub(crate) fn watch(receipt: PathBuf, supervisor: SupervisorHandle) -> View {
                 return;
             };
             observer = next;
+            let sampled_at = Instant::now();
+            versions.sampled_at = Some(sampled_at);
             if publish.send(Arc::new(versions)).is_err() {
                 return;
             }
-            tokio::select! {
-                _ = publish.closed() => return,
-                _ = changed.notified() => {},
-                _ = tokio::time::sleep(POLL_INTERVAL) => {},
+            if !wait_for_refresh(&publish, &changed, &requested, sampled_at).await {
+                return;
             }
         }
     });
     view
+}
+
+async fn wait_for_refresh(
+    publish: &watch::Sender<Arc<Versions>>,
+    changed: &Notify,
+    requested: &Notify,
+    sampled_at: Instant,
+) -> bool {
+    loop {
+        tokio::select! {
+            _ = publish.closed() => return false,
+            _ = changed.notified() => return true,
+            _ = tokio::time::sleep_until(sampled_at + POLL_INTERVAL) => return true,
+            _ = requested.notified() => {
+                // A request sent during the previous sample need not start a second one.
+                if sampled_at.elapsed() >= LIST_REFRESH_AGE {
+                    return true;
+                }
+            }
+        }
+    }
 }
 
 struct Observer {
@@ -197,6 +254,12 @@ struct Observer {
     digests: VecDeque<(FileVersion, String)>,
     #[cfg(test)]
     reads: ReadCounts,
+}
+
+struct DiskProgram {
+    file: File,
+    path: PathBuf,
+    release: Release,
 }
 
 impl Observer {
@@ -256,17 +319,62 @@ impl Observer {
         }
     }
 
-    fn disk_release(&mut self, path: &Path) -> Option<(File, Release)> {
+    fn disk_release(&mut self, module: &str, path: &Path) -> Option<DiskProgram> {
         let release = self.installed.get(path)?.as_ref()?.clone();
         #[cfg(test)]
         {
             self.reads.program_opens += 1;
         }
-        let file = subc_os::open_regular_nofollow(path).ok()?;
+        let (resolved, file) = self.open_program(module, path)?;
         let version = FileVersion::from_handle(&file).ok()?;
-        (self.digest(&file, &version)? == release.sha256
-            && FileVersion::at_path(path).ok().flatten().as_ref() == Some(&version))
-        .then_some((file, release))
+        if self.digest(&file, &version)? != release.sha256 {
+            return None;
+        }
+        let unchanged = if resolved == path {
+            FileVersion::at_path(path).ok().flatten().as_ref() == Some(&version)
+        } else {
+            // Check both the link destination and the version behind it; either can change during the read.
+            self.open_program(module, path)
+                .is_some_and(|(current, file)| {
+                    current == resolved
+                        && FileVersion::from_handle(&file).ok().as_ref() == Some(&version)
+                })
+        };
+        unchanged.then_some(DiskProgram {
+            file,
+            path: resolved,
+            release,
+        })
+    }
+
+    fn open_program(&self, module: &str, path: &Path) -> Option<(PathBuf, File)> {
+        #[cfg(any(target_os = "macos", all(test, unix)))]
+        if let Some(data) = self.receipt.parent() {
+            if path
+                .parent()
+                .is_some_and(|parent| parent == data.join("bin"))
+            {
+                let resolved = data
+                    .canonicalize()
+                    .ok()?
+                    .join("bin")
+                    .join(path.file_name()?);
+                if let Ok(file) = subc_os::open_regular_nofollow_all(&resolved) {
+                    return Some((resolved, file));
+                }
+                return crate::program_place::Installed {
+                    data,
+                    module,
+                    started_by: path,
+                }
+                .app_file();
+            }
+        }
+        #[cfg(not(any(target_os = "macos", all(test, unix))))]
+        let _ = module;
+        subc_os::open_regular_nofollow(path)
+            .ok()
+            .map(|file| (path.to_owned(), file))
     }
 
     fn digest(&mut self, file: &File, version: &FileVersion) -> Option<String> {
@@ -333,10 +441,10 @@ impl Observer {
             let Ok((spec, _)) = module.configuration() else {
                 continue;
             };
-            let Some((file, installed)) = spec
+            let Some(disk) = spec
                 .script
                 .is_none()
-                .then(|| self.disk_release(&spec.program))
+                .then(|| self.disk_release(&spec.module_id, &spec.program))
                 .flatten()
             else {
                 // A missing receipt or manual replacement hides the row, but does
@@ -348,12 +456,12 @@ impl Observer {
             };
             let running = previous.or_else(|| {
                 let process = process?;
-                let release = if self.confirms(&process, &file, &installed) {
-                    installed.clone()
-                } else if process.path != spec.program {
-                    let (file, release) = self.disk_release(&process.path)?;
-                    self.confirms(&process, &file, &release)
-                        .then_some(release)?
+                let release = if self.confirms(&process, &disk.file, &disk.release) {
+                    disk.release.clone()
+                } else if process.path != spec.program && process.path != disk.path {
+                    let old = self.disk_release(&spec.module_id, &process.path)?;
+                    self.confirms(&process, &old.file, &old.release)
+                        .then_some(old.release)?
                 } else {
                     return None;
                 };
@@ -366,12 +474,15 @@ impl Observer {
                 spec.module_id,
                 Row {
                     program: spec.program,
-                    installed,
+                    installed: disk.release,
                     running,
                 },
             );
         }
-        Versions(rows)
+        Versions {
+            rows,
+            sampled_at: None,
+        }
     }
 }
 
@@ -384,5 +495,5 @@ struct ReadCounts {
     digest_attempts: usize,
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 mod tests;

@@ -1,19 +1,25 @@
-use std::{fs, io::Write as _};
+use std::fs;
+use std::future::Future as _;
+#[cfg(target_os = "linux")]
+use std::io::Write as _;
 
 use cortexkit_test_support::ScratchDir;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+#[cfg(unix)]
 use subc_control::ModuleProtocol;
 use subc_protocol::{Frame, FrameType};
 
 use super::*;
+#[cfg(unix)]
+use crate::supervise::{RestartPolicy, SupervisedModule, Supervisor};
 use crate::{
     control::{control_flags, ControlHandler},
     registry::{ConnectionId, Registry},
     router::{FrameSink, RouteCtx},
-    supervise::{RestartPolicy, SupervisedModule, Supervisor},
 };
 
+#[cfg(target_os = "linux")]
 fn place_program(path: &Path, contents: &str) -> String {
     let staging = path.with_extension("next");
     fs::copy("/bin/sleep", &staging).unwrap();
@@ -37,12 +43,13 @@ fn write_receipt(path: &Path, entries: &[Value]) {
     fs::rename(staged, path).unwrap();
 }
 
-fn module(supervisor: &Supervisor, root: &Path, id: &str, enabled: bool) -> SupervisedModule {
+#[cfg(unix)]
+fn module(supervisor: &Supervisor, program: PathBuf, id: &str, enabled: bool) -> SupervisedModule {
     supervisor
         .supervise_configured(
             ModuleSpec {
                 module_id: id.into(),
-                program: root.join(id),
+                program,
                 args: vec!["60".into()],
                 env: vec![],
                 script: None,
@@ -57,6 +64,7 @@ fn module(supervisor: &Supervisor, root: &Path, id: &str, enabled: bool) -> Supe
         .unwrap()
 }
 
+#[cfg(unix)]
 async fn running(module: &SupervisedModule) {
     tokio::time::timeout(Duration::from_secs(5), async {
         while module.version_process().is_none() {
@@ -130,6 +138,182 @@ fn component_owners_are_not_their_own_suppliers() {
     }
 }
 
+#[test]
+fn release_for_a_plain_file_requires_the_receipt_digest() {
+    let root = ScratchDir::new("plain-program-versions");
+    let receipt = root.join("installer-manifest.json");
+    let program = root.join("program");
+    fs::write(&program, b"receipt bytes").unwrap();
+    let sha = format!("{:x}", Sha256::digest(b"receipt bytes"));
+    write_receipt(
+        &receipt,
+        &[mutation(
+            "binary-placement",
+            &program,
+            "part",
+            "1.0.0",
+            &sha,
+        )],
+    );
+    let mut observer = Observer::new(receipt);
+    observer.refresh_receipt();
+    assert_eq!(
+        observer
+            .disk_release("part", &program)
+            .unwrap()
+            .release
+            .version,
+        "1.0.0"
+    );
+    fs::write(&program, b"different bytes").unwrap();
+    assert!(observer.disk_release("part", &program).is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn refreshing_from_list_is_lazy_and_idle_polling_waits_thirty_seconds() {
+    let sampled_at = Instant::now();
+    let (publish, view) = View::channel(Versions {
+        sampled_at: Some(sampled_at),
+        ..Versions::default()
+    });
+    let requested = Arc::clone(&view.requested);
+    let mut handler = ControlHandler::new(Arc::new(Registry::default()));
+    handler.module_versions = Some(view);
+    let changed = Notify::new();
+    let wait = wait_for_refresh(&publish, &changed, &requested, sampled_at);
+    tokio::pin!(wait);
+
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert_eq!(list(&handler).await["op"], "supervisor.list");
+    assert!(
+        std::future::poll_fn(|cx| std::task::Poll::Ready(wait.as_mut().poll(cx).is_pending()))
+            .await
+    );
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert_eq!(list(&handler).await["op"], "supervisor.list");
+    assert!(
+        std::future::poll_fn(|cx| std::task::Poll::Ready(wait.as_mut().poll(cx).is_ready())).await
+    );
+
+    let new_sample = Instant::now();
+    let wait = wait_for_refresh(&publish, &changed, &requested, new_sample);
+    tokio::pin!(wait);
+    tokio::time::advance(Duration::from_secs(29)).await;
+    assert!(
+        std::future::poll_fn(|cx| std::task::Poll::Ready(wait.as_mut().poll(cx).is_pending()))
+            .await
+    );
+    assert!(wait.await);
+    assert_eq!(new_sample.elapsed(), Duration::from_secs(30));
+
+    changed.notify_one();
+    let new_sample = Instant::now();
+    assert!(wait_for_refresh(&publish, &changed, &requested, new_sample).await);
+    assert_eq!(new_sample.elapsed(), Duration::ZERO);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn app_program_versions_follow_only_the_installers_direct_link() {
+    use std::os::unix::fs::symlink;
+
+    let scratch = ScratchDir::new("supervisor-app-versions");
+    let root = scratch.canonicalize().unwrap();
+    let receipt = root.join("installer-manifest.json");
+    let program = root.join("bin/ck-aft");
+    fs::create_dir(program.parent().unwrap()).unwrap();
+    let old_target = Path::new("apps/aft/Example.app/Contents/MacOS/ck-aft");
+    let new_target = Path::new("apps/aft/New Name.app/Contents/MacOS/ck-aft");
+    let link_to = |target: &Path| {
+        let next = program.with_extension("next");
+        symlink(Path::new("..").join(target), &next).unwrap();
+        fs::rename(next, &program).unwrap();
+    };
+    for path in [old_target, new_target] {
+        let file = root.join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        crate::program_place::tests::copy(Path::new("/bin/sleep"), &file);
+    }
+    // Use an intact executable on macOS, where an appended marker would break its signature.
+    let sha = format!(
+        "{:x}",
+        Sha256::digest(fs::read(root.join(old_target)).unwrap())
+    );
+    let place_receipt = |version| {
+        write_receipt(
+            &receipt,
+            &[mutation("managed-binary", &program, "aft", version, &sha)],
+        );
+    };
+    link_to(old_target);
+    place_receipt("1.0.0");
+    let registry = Arc::new(Registry::default());
+    let handle = SupervisorHandle::new();
+    let supervisor = Supervisor::new_for_test(registry.clone(), RestartPolicy::default())
+        .with_handle(handle.clone());
+    let app = module(&supervisor, program.clone(), "aft", true);
+    running(&app).await;
+
+    let mut observer = Observer::new(receipt.clone());
+    let (publish, view) = View::channel(observer.sample(&handle));
+    let mut handler = ControlHandler::new(registry).with_supervisor(handle.clone());
+    handler.module_versions = Some(view);
+    let first = list(&handler).await;
+    assert_eq!(row(&first, "aft")["version"], "1.0.0");
+    assert_eq!(
+        observer.disk_release("aft", &program).unwrap().path,
+        root.join(old_target)
+    );
+
+    // A replacement in the same app path must refresh the file identity even
+    // when the link and receipt have not changed.
+    let staged = root.join(old_target).with_extension("next");
+    crate::program_place::tests::copy(Path::new("/bin/sleep"), &staged);
+    fs::rename(staged, root.join(old_target)).unwrap();
+    let reads_before = observer.reads.digest_attempts;
+    observer.sample(&handle);
+    assert_eq!(observer.reads.digest_attempts, reads_before + 1);
+
+    link_to(new_target);
+    place_receipt("2.0.0");
+    publish
+        .send(Arc::new(observer.sample(&handle)))
+        .unwrap_or_else(|_| panic!("lost cache reader"));
+    let waiting = list(&handler).await;
+    assert_eq!(row(&waiting, "aft")["version"], "1.0.0");
+    assert_eq!(row(&waiting, "aft")["installed_version"], "2.0.0");
+    assert_eq!(
+        observer.disk_release("aft", &program).unwrap().path,
+        root.join(new_target)
+    );
+
+    app.set_enabled(false).await.unwrap();
+    app.set_enabled(true).await.unwrap();
+    running(&app).await;
+    publish
+        .send(Arc::new(observer.sample(&handle)))
+        .unwrap_or_else(|_| panic!("lost cache reader"));
+    let restarted = list(&handler).await;
+    assert_eq!(row(&restarted, "aft")["version"], "2.0.0");
+    assert!(row(&restarted, "aft").get("installed_version").is_none());
+
+    let outside = Path::new("outside/ck-aft");
+    fs::create_dir(root.join("outside")).unwrap();
+    crate::program_place::tests::copy(Path::new("/bin/sleep"), &root.join(outside));
+    link_to(outside);
+    publish
+        .send(Arc::new(observer.sample(&handle)))
+        .unwrap_or_else(|_| panic!("lost cache reader"));
+    no_version(row(&list(&handler).await, "aft"));
+    // A valid first link does not give a second link permission to leave the app.
+    fs::remove_file(root.join(new_target)).unwrap();
+    symlink(root.join(outside), root.join(new_target)).unwrap();
+    link_to(new_target);
+    assert!(observer.disk_release("aft", &program).is_none());
+    app.stop().await.unwrap();
+}
+
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn supervisor_list_versions_use_only_verified_cached_observations() {
     let root = ScratchDir::new("supervisor-versions");
@@ -154,11 +338,16 @@ async fn supervisor_list_versions_use_only_verified_cached_observations() {
     let handle = SupervisorHandle::new();
     let supervisor = Supervisor::new_for_test(registry.clone(), RestartPolicy::default())
         .with_handle(handle.clone());
-    let running_aft = module(&supervisor, root, "aft", true);
-    let running_gateway = module(&supervisor, root, "subc-mcp", true);
-    let _stopped_bus = module(&supervisor, root, "ckbus", false);
-    let _manual = module(&supervisor, root, "manual-build", false);
-    let _without_row = module(&supervisor, root, "no-receipt-row", false);
+    let running_aft = module(&supervisor, aft.clone(), "aft", true);
+    let running_gateway = module(&supervisor, gateway.clone(), "subc-mcp", true);
+    let _stopped_bus = module(&supervisor, bus.clone(), "ckbus", false);
+    let _manual = module(&supervisor, custom, "manual-build", false);
+    let _without_row = module(
+        &supervisor,
+        root.join("no-receipt-row"),
+        "no-receipt-row",
+        false,
+    );
     running(&running_aft).await;
     running(&running_gateway).await;
     let manifest =
@@ -173,7 +362,7 @@ async fn supervisor_list_versions_use_only_verified_cached_observations() {
         .unwrap();
 
     let mut observer = Observer::new(receipt.clone());
-    let (publish, view) = watch::channel(Arc::new(observer.sample(&handle)));
+    let (publish, view) = View::channel(observer.sample(&handle));
     let mut handler = ControlHandler::new(registry)
         .with_supervisor(handle.clone())
         .with_daemon_provenance(std::process::id(), 1_793_600_000_000, None, None, None);

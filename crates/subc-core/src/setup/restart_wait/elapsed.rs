@@ -31,7 +31,13 @@ impl Timing {
         self.count = 0;
     }
 
-    fn line(&mut self, now: Instant) -> Option<String> {
+    /// The next line, if one is due. While the terminal asks for the password, a line
+    /// would land in the middle of the question, so the time starts again after it.
+    fn line(&mut self, now: Instant, asking: bool) -> Option<String> {
+        if asking {
+            self.heard(now);
+            return None;
+        }
         if now < self.next {
             return None;
         }
@@ -71,13 +77,14 @@ pub struct TerminalWait {
 }
 
 impl TerminalWait {
-    pub fn start() -> Option<Self> {
+    /// `asking` says whether the terminal asks for the account's password right now.
+    pub fn start(asking: fn() -> bool) -> Option<Self> {
         let shared = Shared::default();
         let seen = shared.clone();
         let writer = thread::Builder::new()
             .name("upgrade-wait".into())
             .spawn(move || {
-                watch(&seen, |line, inline| {
+                watch(&seen, asking, |line, inline| {
                     let start = if inline { "\r\x1b[2K" } else { "" };
                     crate::cli_output::print(format_args!("{start}{line}\n"));
                 });
@@ -103,13 +110,13 @@ impl Drop for TerminalWait {
     }
 }
 
-fn watch(shared: &Shared, mut say: impl FnMut(&str, bool)) {
+fn watch(shared: &Shared, asking: fn() -> bool, mut say: impl FnMut(&str, bool)) {
     let (state, wake) = &**shared;
     let mut state = state.lock().unwrap();
     while !state.ended {
         state = if let Some(step) = &mut state.step {
             let now = Instant::now();
-            let line = step.line(now);
+            let line = step.line(now, asking());
             let delay = step.next.saturating_duration_since(now);
             if let Some(line) = line {
                 say(&line, std::mem::take(&mut state.inline));
@@ -193,14 +200,18 @@ mod tests {
         let mut time = Timing::new("the Credential Vault to start".into(), began);
         let at = |s| began + Duration::from_secs(s);
         for (quiet, tick) in [(4, 5), (14, 15), (29, 30), (59, 60), (119, 120)] {
-            assert_eq!(time.line(at(quiet)), None);
+            assert_eq!(time.line(at(quiet), false), None);
             assert_eq!(
-                time.line(at(tick)).unwrap(),
+                time.line(at(tick), false).unwrap(),
                 format!("Waiting for the Credential Vault to start ({tick} s).")
             );
         }
         time.heard(at(179));
-        assert_eq!(time.line(at(183)), None);
-        assert!(time.line(at(184)).is_some());
+        assert_eq!(time.line(at(183), false), None);
+        assert!(time.line(at(184), false).is_some());
+        // A password question that lasts longer than the next line's time.
+        assert_eq!(time.line(at(195), true), None);
+        assert_eq!(time.line(at(199), false), None);
+        assert!(time.line(at(200), false).is_some());
     }
 }

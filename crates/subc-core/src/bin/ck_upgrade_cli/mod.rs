@@ -303,7 +303,9 @@ pub(super) async fn upgrade_command(
     options: Options,
     undo: Option<Undo>,
 ) -> Result<(), CkError> {
-    let _progress = (!options.json).then(elapsed::TerminalWait::start).flatten();
+    let _progress = (!options.json)
+        .then(|| elapsed::TerminalWait::start(super::ck_terminal_confirm::is_asking))
+        .flatten();
     let _waiting = elapsed::step("the update to get ready");
     if let Some(undo) = undo {
         let _waiting = elapsed::step("the earlier versions and files to be put back");

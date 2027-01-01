@@ -113,7 +113,7 @@ cause-words = { git = "https://github.com/cortexkit/alfonso-rules", tag = "v0.57
 cortexkit-causes = "0.1.3"
 sentences = { git = "https://github.com/cortexkit/alfonso-rules", tag = "v0.57.0" }
 cortexkit-cli-output = "0.1.0"
-cortexkit-doctor = { version = "0.7.11", default-features = false }
+cortexkit-doctor = { version = "0.7.12", default-features = false }
 cortexkit-log = { version = "0.3.3" }
 cortexkit-paths = "0.1.1"
 cortexkit-release-index = { path = "../cortexkit-release-index", version = "0.4.1" }
@@ -174,7 +174,7 @@ cortexkit-windows-program-info = "0.1"
 
 [dev-dependencies]
 async-trait = "0.1"
-cortexkit-doctor-conformance = "=0.7.11"
+cortexkit-doctor-conformance = "=0.7.12"
 cortexkit-test-support = "0.1.3"
 portable-pty = "0.9"
 ratatui = { version = "0.30.2", default-features = false }

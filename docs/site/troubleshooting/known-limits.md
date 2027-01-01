@@ -124,6 +124,8 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **A question about your main computer that you didn't ask for.** If a connected computer has a main computer of its own and yours has no Fonsos yet, Alfonso up to 0.6.0 can ask by itself on the page Computers: "Make … the hub for all your computers?" Press Cancel if you don't want that. Nothing changes then.
 
+**Joining a main computer in another network.** `ck hub join`, or Alfonso's page Computers, can say "Could not read the join report" again and again when the new computer reaches the main one only over the internet and your Fonsos have some history already. Nothing is lost. Put the new computer into the same network as the main one until it has joined. CortexKit 0.25.80 repairs it.
+
 **Joining two computers that were each used on their own.** From then on, the main computer's list of installed plugins, skills and personas counts for both, even when Alfonso says that nothing is deleted. Your Fonsos keep the persona that they have. A plugin that only the other computer had is gone, with its connection and your permissions for it. When you install it again on that computer, your sign-in is still there, and you choose again which Fonsos may use it. To hire new Fonsos with a persona that only the other computer had, install it again, too. With Agent Coordination 0.1.10 or older, such a Fonso became a Software Head: choose its persona again on its page.
 
 **Unpairing a phone.** The phone then says that it can't reach your computer. It doesn't say yet that you unpaired it. It has no access any more; to use it again, pair it anew.

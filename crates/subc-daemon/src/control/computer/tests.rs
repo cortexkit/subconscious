@@ -244,6 +244,19 @@ fn computer_read_vectors() {
         updating["updates"]["apply"]["progress"]["done_bytes"],
         41_943_040
     );
+    let mut ended = current.clone();
+    let mut run = UpdateRun::running("20270101T170000Z-0000");
+    run.state = subc_control::UpdateRunState::Succeeded;
+    run.can_stop = false;
+    run.result = Some(subc_control::UpdateRunResult::Updated);
+    run.plan_digest = Some("12".repeat(32));
+    run.started_at_ms = Some(1798816200000);
+    run.finished_at_ms = Some(1798816480000);
+    run.worse = Some(vec!["example".into()]);
+    ended.apply = Some(serde_json::to_value(run).unwrap());
+    let failing = fixture_part("example", "running", SupervisorHealthStatus::Failing, None);
+    let ended = snapshot(&ended, false, vec![failing]);
+    assert_eq!(ended["updates"]["apply"]["worse"], json!(["example"]));
     let locked = snapshot(&ready, true, vec![healthy()]);
     let unfinished = snapshot(&interrupted, false, vec![healthy()]);
     let not_checked = snapshot(&UpdatesStatus::new(None, true), false, vec![healthy()]);
@@ -270,7 +283,7 @@ fn computer_read_vectors() {
     );
     let read_frame = read_body(opening.clone());
     let frames = json!([event(&opening), event(&changed), event(&updating)]);
-    let scenarios = json!({"healthy":opening, "degraded_stopped_and_update_waiting":changed, "update_running":updating,
+    let scenarios = json!({"healthy":opening, "degraded_stopped_and_update_waiting":changed, "update_running":updating, "update_ended_with_a_worse_part":ended,
         "asks_there":locked, "unfinished":unfinished, "not_checked_yet":not_checked,
         "wire_read_reply":read_frame, "wire_watch_events":frames});
 
@@ -393,7 +406,7 @@ async fn computer_read_and_watch_require_the_launched_connected_devices_registra
                 assert_eq!(reply[0].header.ty, FrameType::Error);
                 let error: subc_protocol::ErrorBody =
                     serde_json::from_slice(&reply[0].body).unwrap();
-                assert_eq!(error.code, "restore_sender_not_allowed");
+                assert_eq!(error.code, "computer_sender_not_allowed");
             } else if op == ops::COMPUTER_NOTES {
                 let error: subc_protocol::ErrorBody =
                     serde_json::from_slice(&reply[0].body).unwrap();

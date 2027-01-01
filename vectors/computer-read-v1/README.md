@@ -4,7 +4,8 @@
 reply and stream bodies. A read reply puts `op` beside the object members.
 Each watch frame carries `kind: "status"` and the complete object in `status`.
 The SDKs hand out only the portable object. The three watch frames show the
-initial reading, changed part status, and a running update.
+initial reading, changed part status, and a running update. One state shows the
+end of an update after which a part is worse than before.
 
 `notes.json` shows a cached `computer.notes` reply with its own entries, another
 that only references that row, a bounded reply that keeps the latest note and

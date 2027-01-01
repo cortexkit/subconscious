@@ -11,6 +11,10 @@ mod watch;
 pub(super) use watch::Watches;
 
 const TOO_LARGE: &str = "computer_snapshot_too_large";
+const NOT_ALLOWED: (&str, &str) = (
+    "computer_sender_not_allowed",
+    "This connection can't read the computer's state.",
+);
 
 impl ControlHandler {
     pub(super) async fn handle_computer(
@@ -32,9 +36,10 @@ impl ControlHandler {
         let connected_devices = module.as_deref() == Some(CONNECTED_DEVICES)
             && self.reserved_module_launched(CONNECTED_DEVICES, connection);
         if !direct && !connected_devices {
-            return Ok(vec![control_error_body_frame(
+            return Ok(vec![control_error_frame(
                 &frame,
-                restore::NOT_ALLOWED.body(),
+                NOT_ALLOWED.0,
+                NOT_ALLOWED.1,
             )?]);
         }
         if op == ops::COMPUTER_WATCH {

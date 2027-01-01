@@ -77,6 +77,7 @@ pub(super) fn resources(resources: Option<ChildResourceUsage>) -> Option<ChildRe
     resources.filter(|reading| !matches!(reading, ChildResourceUsage::Unknown { .. }))
 }
 
+/// The sentences can stand on another computer's screen, so none says "this computer".
 pub(super) fn update_from_here(status: &UpdatesStatus, asks_there: bool) -> UpdateFromHere {
     let run: Option<UpdateRun> = status
         .apply
@@ -87,10 +88,7 @@ pub(super) fn update_from_here(status: &UpdatesStatus, asks_there: bool) -> Upda
         .as_ref()
         .is_some_and(|run| run.state == UpdateRunState::Running)
     {
-        Some((
-            "update_running",
-            "An update is already running on this computer.",
-        ))
+        Some(("update_running", "An update is running already."))
     } else if run
         .as_ref()
         .is_some_and(|run| run.state == UpdateRunState::Interrupted)
@@ -100,17 +98,17 @@ pub(super) fn update_from_here(status: &UpdatesStatus, asks_there: bool) -> Upda
     {
         Some((
             "unfinished",
-            "Finish the interrupted update or Setup on this computer first.",
+            "An interrupted update or Setup has to be finished on the computer itself first.",
         ))
     } else if let Some(report) =
         report.filter(|report| report.index.state == UpgradeCheckIndexState::Ok)
     {
         if report.updates.is_empty() {
-            Some(("nothing_to_update", "This computer is up to date."))
+            Some(("nothing_to_update", "Everything is up to date."))
         } else if asks_there {
             Some((
                 "asks_there",
-                "This computer asks you to verify it is you before updating.",
+                "The computer itself asks \"Verify it's you\" before an update. Start the update there.",
             ))
         } else {
             None
@@ -118,7 +116,7 @@ pub(super) fn update_from_here(status: &UpdatesStatus, asks_there: bool) -> Upda
     } else {
         Some((
             "not_checked_yet",
-            "This computer has not finished checking for updates.",
+            "The check for updates isn't finished yet.",
         ))
     };
     UpdateFromHere {
@@ -183,6 +181,10 @@ pub(super) fn updates(status: &UpdatesStatus) -> Value {
             ],
         );
         public["error"] = nullable_fields(&run["error"], &["code", "sentence"]);
+        if let Some(worse) = run.get("worse").and_then(Value::as_array) {
+            let ids = worse.iter().filter_map(Value::as_str);
+            public["worse"] = ids.filter(|id| !has_path(id)).collect();
+        }
         if let Some(progress) = run.get("progress").filter(|value| value.is_object()) {
             public["progress"] = fields(
                 progress,

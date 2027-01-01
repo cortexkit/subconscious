@@ -600,6 +600,8 @@ pub(in crate::setup) fn save_for_undo(
     let file = fs::File::create_new(&receipt)?;
     serde_json::to_writer(&file, &saved).map_err(io::Error::from)?;
     file.sync_all()?;
+    // Windows doesn't rename a folder while a file in it is open.
+    drop(file);
     install_journal::sync_parent_io(&receipt)?;
     rename_io(&staged.0, folder)?;
     install_journal::sync_parent_io(folder)

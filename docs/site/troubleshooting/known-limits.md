@@ -50,7 +50,7 @@ To go on with a Fonso of the lost computer, run `ck agents take <the Fonso's nam
 
 If the Fonso lived on that computer before and was moved away, it can't start there in this version, although `ck agents take` succeeds. Take another computer.
 
-**A memory or note that you delete for good** can stay readable in unused parts of Magic Context's database file on your computers until that space is used again. Agents and apps no longer find it. The next version overwrites it at once.
+**A memory or note that you delete for good** can stay readable in unused parts of Magic Context's database file on your computers until that space is used again. Agents and apps no longer find it. From 1.0.0-beta.2 on this is rare; 1.0.0-beta.3 clears what's left.
 
 ## Money
 
@@ -77,6 +77,14 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 **Commands that run during an update on Linux.** The commands of a Fonso go on during an update, and the Fonso gets their result afterwards. Two cases differ: commands that run outside the sandbox end, and without a systemd user session, as in many containers, every update ends all of them. The Fonso hears that the command was cut off. If it doesn't run it again by itself, ask it in the chat.
 
 **An update on Windows takes a quarter of an hour, and the computer is busy.** With Settings protection on, the CortexKit service up to 0.25.61 reads its approved settings far too often, for some minutes also after each start of the computer. The update still goes through, so let it finish. Later versions don't do this any more.
+
+**Updating a Windows Server over Remote Desktop, up to CortexKit 0.25.80.** The update says that it isn't finished or failed, and the reason names "the credentials daemon is running". Every new try ends the same way. Such a session has a temporary folder of its own, and one of our programs doesn't find CortexKit from there. Nothing is lost. Start the update once in a PowerShell window like this:
+
+```powershell
+$env:TEMP = "$env:LOCALAPPDATA\Temp"
+$env:TMP = $env:TEMP
+ck upgrade
+```
 
 **Updating from Alfonso on Windows, up to CortexKit 0.25.57.** When CortexKit opened Alfonso, the update ends at once with "The list of updates couldn't be downloaded. Check the network connection, then try again." The network is fine: the update doesn't find a program of Windows that it needs. Open a terminal and run `ck upgrade` once. From CortexKit 0.25.59 on, the button in Alfonso works.
 

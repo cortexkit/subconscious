@@ -1,6 +1,6 @@
 use std::{
     io::{Read, Write},
-    net::{TcpListener, TcpStream},
+    net::TcpStream,
     sync::{Arc, MutexGuard},
     time::Duration,
 };
@@ -87,19 +87,20 @@ fn try_alternate(respond: impl Fn(&mut TcpStream, &str, &[u8]) + Sync + Send + '
     assert_eq!(other.asked(), [PROGRAMS[0]]);
 }
 
+/// Nothing listens on this port. A port that a test just gave up could go to
+/// another test's server at once.
+const REFUSED: &str = "127.0.0.1:1";
+
 #[test]
 fn archive_fallback_after_direct_connection_refusal() {
     let _alone = alone();
     let (targets, archives) = program_archives();
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let dead = listener.local_addr().unwrap();
     let other = Server::new(&archives, |_| ());
     let mut files = assets(&targets[..1], &other);
     files[0].source_url = Some(std::mem::replace(
         &mut files[0].url,
-        format!("http://{dead}/archive"),
+        format!("http://{REFUSED}/archive"),
     ));
-    drop(listener);
     let (_held, failed) = download_on(&files, false, false, &|| false, |_| 1, &mut |_, _| ());
     assert!(failed.is_none(), "{failed:?}");
     assert_eq!(other.asked(), [PROGRAMS[0]]);
@@ -109,13 +110,10 @@ fn archive_fallback_after_direct_connection_refusal() {
 fn archive_fallback_after_connection_refused_skips_that_origin_for_the_next_file() {
     let _alone = alone();
     let (targets, archives) = program_archives();
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let dead = listener.local_addr().unwrap();
-    let primary = Server::concurrent(&archives, move |stream, _, _| {
-        write!(stream, "HTTP/1.1 302 Found\r\nLocation: http://{dead}/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+    let primary = Server::concurrent(&archives, |stream, _, _| {
+        write!(stream, "HTTP/1.1 302 Found\r\nLocation: http://{REFUSED}/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
     });
     let mirror = Server::new(&archives, |_| ());
-    drop(listener);
     let files = alternate_files(&targets[..2], &primary, &mirror);
     let (_held, failed) = download_on(&files, false, false, &|| false, |_| 1, &mut |_, _| ());
     assert!(failed.is_none(), "{failed:?}");

@@ -92,8 +92,9 @@ fn why_and_what_next(reason: &StoppedReason, alfonso: bool) -> String {
             "Approve it in Alfonso on the module's Settings page, then update again."
         }
         (codes::NEEDS_APPROVAL, false) => "Run ck upgrade again later.",
-        (codes::OLDER_VERSION, false) => "Run ck upgrade to install a newer version.",
-        (codes::WITHDRAWN_VERSION, _) => "Update again when there is a newer one.",
+        (codes::OLDER_VERSION, false) | (codes::WITHDRAWN_VERSION, _) => {
+            "Update again when there is a newer one."
+        }
         _ => "Update again later.",
     };
     let file = if reason.code == codes::NEEDS_APPROVAL {

@@ -65,7 +65,7 @@ fn upgrade_without_alfonso_tells_which_release_to_try_next() {
     let plan = plan_upgrade(&observed);
     for (code, expected) in [
         (codes::NEEDS_APPROVAL, "Settings protection is on, and the new file isn't a CortexKit release this computer can check. Run ck upgrade again later."),
-        (codes::OLDER_VERSION, "Settings protection is on, and the new version is older than a version this computer already had. Run ck upgrade to install a newer version."),
+        (codes::OLDER_VERSION, "Settings protection is on, and the new version is older than a version this computer already had. Update again when there is a newer one."),
     ] {
         let parts = review_refusals(&plan, &observed, vec![("magic-context".into(), refused(code))], false);
         assert_eq!(parts[0].sentence, format!("Context and Memory Manager won't be updated. {expected}"));

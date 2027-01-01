@@ -5,8 +5,9 @@ use subc_protocol::manifest::ProviderRole;
 use super::{connection, Refusal, Search, Transport};
 use crate::setup::Component;
 
-// App moves use an internal route, but the parts advertise these operations
-// on their management surfaces so Setup can check compatibility up front.
+// What each part has to declare before anything is changed. Context and Memory
+// Manager declares its moves as an internal service, the others on their
+// management surfaces.
 const REQUIRED: &[(Component, &[&str])] = &[
     (
         Component::Entorhinal,
@@ -53,6 +54,18 @@ async fn catalog(wire: &mut impl Transport) -> Result<CatalogListReply, Refusal>
     serde_json::from_value(reply).map_err(|_| Refusal::with_code("unreadable_reply"))
 }
 
+fn declares(role: &ProviderRole, method: &str) -> bool {
+    match role {
+        ProviderRole::ManagementSurface { operations, .. } => {
+            operations.iter().any(|operation| operation.name == method)
+        }
+        ProviderRole::InternalService { operations, .. } => {
+            operations.iter().any(|operation| operation == method)
+        }
+        _ => false,
+    }
+}
+
 fn supports_service_environment(catalog: &CatalogListReply) -> bool {
     catalog
         .modules
@@ -94,12 +107,7 @@ pub(super) async fn check(
         let missing: Vec<_> = operations
             .iter()
             .filter(|method| {
-                !row.is_some_and(|row| {
-                    row.roles.iter().any(|role| {
-                        matches!(role, ProviderRole::ManagementSurface { operations, .. }
-                    if operations.iter().any(|operation| operation.name == **method))
-                    })
-                })
+                !row.is_some_and(|row| row.roles.iter().any(|role| declares(role, method)))
             })
             .copied()
             .collect();
@@ -126,13 +134,19 @@ pub(super) async fn check(
 
 #[cfg(test)]
 pub(super) fn fixture_reply() -> serde_json::Value {
-    let rows: Vec<_> = REQUIRED.iter().map(|(part, methods)| json!({
-        "module_id": part.module_id(),
-        "roles": [{"role":"management_surface", "config_schema":{}, "observability":[], "identity_scope":[],
-            "operations": methods.iter().map(|name| json!({"name":name,"kind":"query"})).collect::<Vec<_>>()
-        }],
-        "control_ops": []
-    })).collect();
+    let rows: Vec<_> = REQUIRED
+        .iter()
+        .map(|(part, methods)| {
+            let role = if *part == Component::Mc {
+                json!({"role":"internal_service", "service_id":"mc-app-move/v1", "transport":"bulk",
+                    "agent_facing":false, "operations":methods})
+            } else {
+                json!({"role":"management_surface", "config_schema":{}, "observability":[], "identity_scope":[],
+                    "operations": methods.iter().map(|name| json!({"name":name,"kind":"query"})).collect::<Vec<_>>()})
+            };
+            json!({"module_id":part.module_id(), "roles":[role], "control_ops":[]})
+        })
+        .collect();
     json!({"op":"catalog.list","generation":1,"modules":rows,"subc_ops":[]})
 }
 

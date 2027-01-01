@@ -95,8 +95,7 @@ impl From<CkError> for RouteFailure {
     }
 }
 
-/// Move requests use the installer-only route. The management surface lists
-/// their names for compatibility checks, but Setup doesn't send them there.
+/// Move requests use the installer-only route of Context and Memory Manager.
 fn target(module: &str, method: &str) -> RouteTarget {
     let module_id = module.to_owned();
     if method.starts_with("app_move.") {

@@ -722,10 +722,15 @@ fn make_control_reply(
         ].into_iter().map(|(id, methods)| json!({
             "module_id": id,
             "module_version": if id == "thalamus-harness" && !root.join("old-harness-part").exists() { "0.1.9" } else { "0.1.8" },
-            "roles": [{"role":"management_surface", "config_schema":{}, "observability":[], "identity_scope":[],
-                "operations": methods.iter().filter(|method| {
-                    **method != "project.ensure_unmanaged" || !root.join("old-projects-part").exists()
-                }).map(|name| json!({"name":name,"kind":"query"})).collect::<Vec<_>>()
+            "roles": [if id == "magic-context" {
+                // Only the installer may bind it, so it stands on no management surface.
+                json!({"role":"internal_service", "service_id":"mc-app-move/v1", "transport":"bulk",
+                    "agent_facing":false, "operations":methods})
+            } else {
+                json!({"role":"management_surface", "config_schema":{}, "observability":[], "identity_scope":[],
+                    "operations": methods.iter().filter(|method| {
+                        **method != "project.ensure_unmanaged" || !root.join("old-projects-part").exists()
+                    }).map(|name| json!({"name":name,"kind":"query"})).collect::<Vec<_>>()})
             }],
             "control_ops": []
         })).collect();

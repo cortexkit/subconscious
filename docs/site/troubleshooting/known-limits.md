@@ -35,6 +35,8 @@ Two words are used throughout: a **Fonso** is an agent that you hire in Alfonso,
 
 **A Fonso changes your settings, and you have no paired phone or second computer.** The change waits for your yes. With core 0.25.57 or later, Alfonso shows it. On a server without Alfonso nothing tells you: look with `ck config status`. `ck config plan` shows the change, and `ck config apply <digest>` approves it.
 
+**After an update, Alfonso has no button to approve a changed settings file.** When Settings protection is on and a file changed outside Alfonso, its page says that it can't show all of the change. Approve it once in a terminal: `ck config plan` shows the change and the command for your yes. From then on, Alfonso can do it again, until the next update. CortexKit 0.25.76 repairs it.
+
 **Approving larger changes of settings on a server.** Without Alfonso and without a paired phone, the terminal can approve up to ten changed settings of one module at a time. `ck safety set` changes a whole safety level with one question. The terminal can't approve changed lists, or a change of which programs run. For those, run `ck config protect off`, make the change, and turn protection on again. With a module of your own, only Alfonso can turn it on again, so on a server without Alfonso it stays off.
 
 **Removing a computer that you lost or sold.** A lost computer keeps every key and login that it had. So change the keys and passwords that were saved there, and use `ck auth login` to sign in again to the services whose sign-in was on it.

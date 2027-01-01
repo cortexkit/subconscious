@@ -71,7 +71,7 @@ impl ControlHandler {
         let versions = self
             .module_versions
             .as_ref()
-            .map(|view| Arc::clone(&view.borrow()));
+            .map(crate::module_versions::View::snapshot);
         let mut parts = Vec::with_capacity(modules.len());
         for module in &modules {
             let backend = |error: crate::supervise::SuperviseError| {

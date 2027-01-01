@@ -574,7 +574,7 @@ impl ControlHandler {
         Ok(vec![control_error_frame(
             &frame,
             UPGRADE_IN_PLACE_UNSUPPORTED,
-            "this daemon cannot hand over its local endpoint, child roster and locks",
+            "this daemon can't hand over to a new one: it has no local socket, for example because the socket's path is too long, or it doesn't hold its run folder's lock. Its log says which",
         )?])
     }
 }

@@ -1069,13 +1069,12 @@ pub(in super::super) async fn join_other_computers(
     adding: Option<Option<Adding>>,
 ) -> (String, bool) {
     let _hold = match subc_core::setup::hub_join_later::take_lock() {
-        Ok(Some(hold)) => hold,
-        Ok(None) => return (continuation::SETUP_RUNNING.into(), true),
-        Err(_) => {
-            return (
-                "Could not lock this installation. Run `ck setup join` again.".into(),
-                true,
-            )
+        Ok(hold) if hold.is_some() => hold,
+        Ok(_) => return (continuation::SETUP_RUNNING.into(), true),
+        // Setup didn't install this CortexKit, so nothing of Setup can run into it.
+        Err(error) => {
+            super::presentation::log(error);
+            None
         }
     };
     session.freeze();

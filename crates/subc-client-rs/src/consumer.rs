@@ -157,11 +157,7 @@ mod connection_ops_tests;
 mod reader_skew_tests;
 pub use cancellation::{CancelHandle, CancelOutcome};
 use cancellation::{CancelRegistration, UnaryCancel};
-pub use supervisor_ops::{
-    HealthProbeResponse, ServerDescription, StderrTailResponse, SupervisorAck,
-    SupervisorHealthResponse, SupervisorLogsResponse, SupervisorLogsSubscription,
-    SupervisorProcessesResponse, SupervisorProvenanceResponse,
-};
+pub use supervisor_ops::*;
 
 // Configuration apply and module-control authorization can wait for a person.
 // Add that time to the ordinary control-call timeout so the caller still has

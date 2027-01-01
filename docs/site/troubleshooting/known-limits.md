@@ -23,6 +23,8 @@ Two words are used throughout: a **Fonso** is an agent that you hire in Alfonso,
 
 **A key in a program's environment, on a Mac.** A Fonso's command can read the environment variables and the command line of your other running programs, also from inside the sandbox. macOS offers no way to forbid that. CortexKit's own programs keep no secret there. So don't start a program with a key in a variable, such as `API_KEY=… npm start`, while a Fonso works that shouldn't have the key, and give a key for a local MCP server as a [saved key](../how-it-works/vault.md) where the server allows it.
 
+**Windows without PowerShell 7 and without Git Bash.** Your Fonsos' commands run without limits there, with all of your rights, and Setup says that there is nothing to set up. Install PowerShell 7 with `winget install --id Microsoft.PowerShell --source winget`, then run `ck module restart aft`. `ck doctor` says whether it worked. From the Agent Foundational Toolkit 0.87.0 on, Setup offers it itself.
+
 **Linux without bubblewrap.** A Fonso's command can't use PostgreSQL, Docker or an SSH agent through their usual socket files then. A database on `localhost` works. Setup offers to install bubblewrap; see [Limits for commands](../getting-started/install-linux.md#limits-for-commands).
 
 **A coding worker's setup commands run outside the sandbox.** Before a coding worker starts, CortexKit runs the project's own install and build commands in the worker's copy of the project, with your rights, as if you ran them yourself. That also happens when a Fonso starts a worker from another worker's changes that nobody has read yet. To run nothing there, set *Setup commands* under *Worker checkouts* in the project's settings to an empty list.
@@ -33,16 +35,18 @@ Two words are used throughout: a **Fonso** is an agent that you hire in Alfonso,
 
 **A Fonso changes your settings, and you have no paired phone or second computer.** The change waits for your yes. With core 0.25.57 or later, Alfonso shows it. On a server without Alfonso nothing tells you: look with `ck config status`. `ck config plan` shows the change, and `ck config apply <digest>` approves it.
 
+**After an update, Alfonso has no button to approve a changed settings file.** When Settings protection is on and a file changed outside Alfonso, its page says that it can't show all of the change. Approve it once in a terminal: `ck config plan` shows the change and the command for your yes. From then on, Alfonso can do it again, until the next update. CortexKit 0.25.76 repairs it.
+
 **Approving larger changes of settings on a server.** Without Alfonso and without a paired phone, the terminal can approve up to ten changed settings of one module at a time. `ck safety set` changes a whole safety level with one question. The terminal can't approve changed lists, or a change of which programs run. For those, run `ck config protect off`, make the change, and turn protection on again. With a module of your own, only Alfonso can turn it on again, so on a server without Alfonso it stays off.
 
 **Removing a computer that you lost or sold.** A lost computer keeps every key and login that it had. So change the keys and passwords that were saved there, and use `ck auth login` to sign in again to the services whose sign-in was on it.
 
-Then remove the lost computer from your account. Alfonso can't do this yet. Do all of these steps in a terminal on one of your other computers:
+Then remove the lost computer from your account. Alfonso can't do this yet. Do this in a terminal on one of your other computers:
 
 1. Only if the lost one was your main computer: `ck hub move <name of the computer that you're using now>`.
-2. `ck account devices list` shows your computers. Take the lost one out with `ck account devices remove <its key ID>`, and sign in when it asks.
-3. `ck account human-token --output sign-in.txt` asks you to sign in to your CortexKit account once more, and writes a proof of it into that file. If you don't use GitHub, add `--method` with `passkey`, `google`, `apple` or `email`. Use the file for the next step within 15 minutes. For another lost computer, make a new one.
-4. `ck callosum devices list`, then `ck callosum devices remove <its fingerprint> --account-file sign-in.txt`. It shows a code. Type it in where the command asks for it, and confirm that it's you. Then delete `sign-in.txt`.
+2. `ck account devices list` shows your computers. Run `ck account devices remove <its name or key ID>`, and sign in when it asks. The computer leaves your account and Connected Devices together.
+
+Afterwards the terminal lists the API keys and passwords that were on the lost computer, as far as this computer knows. The list can be incomplete.
 
 To go on with a Fonso of the lost computer, run `ck agents take <the Fonso's name>` on the computer where it should live now.
 
@@ -50,29 +54,23 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 ## Money
 
-**A little too much room under a spending limit while a Fonso works.** When a Fonso's program asks a paid model for a decision, the Spending Tracker can take the price from the money that it set aside for the Fonso's other work. Until the turn ends, and up to two minutes after it, other requests can go over the limit by the cost of those decisions. The total that you spent is always right, and a limit of zero isn't affected.
+**"Ask me first" at a spending limit, in Model Runner.** The card there allows exactly one more step, which is one reply of the model, and the next step asks again. If the Fonso should finish a longer piece of work, raise the limit on the Budgets page instead. In Claude Code, OpenCode and Pi, the card can also allow the whole message, up to the amount that it shows.
 
-**A reply that costs more than expected.** If one reply costs more than the Spending Tracker expected, it can let the next steps start although they go over your limit. That can be more than one step in a row. The Tracker still records what each step really cost.
+**"Don't allow" on a spending card doesn't end the message yet.** The chat pauses, and the message is sent by itself as soon as there is room under the limit again, for example after midnight or when you raise it. If you don't want that, stop the message in the chat.
 
-**"Ask me first" at a spending limit.** "Allow once" lets the Fonso take exactly one more step, which is one reply of the model. For the next step it asks again. If it should finish a longer piece of work, raise the limit on the Budgets page instead.
-
-**A limit for one Fonso or one project doesn't stop everything.** Some work that a Fonso causes doesn't name the Fonso when CortexKit checks your limits: the summaries of its chats, lookups that its coding workers start, comment reviews and Athena's reviews. Nightly tasks and summaries can miss a project's limit, too. Paid work can then go ahead after the limit is reached. In our test, the summary still counted toward the Fonso's spending. The overall limit stopped a new summary while the Spending Tracker was running, but not when it was stopped. So if you set limits, set an overall one, too, and keep the Spending Tracker running.
+**A limit for one Fonso or one project doesn't stop everything.** Some work that a Fonso causes doesn't name the Fonso when CortexKit checks your limits: the summaries of its chats, and parts of Athena's reviews. That paid work can go ahead after the limit is reached. In our test, the summary still counted toward the Fonso's spending. The overall limit stopped a new summary while the Spending Tracker was running, but not when it was stopped. So if you set limits, set an overall one, too, and keep the Spending Tracker running.
 
 **When your own spending limit stops the history summary, in Model Runner.** If the model for summaries costs money and your limit is reached, a chat in Model Runner says "Summarizing history" for up to 20 minutes and then pauses, again and again. It doesn't try another model, and doesn't name the limit as the reason. Raising the limit helps. No message is lost.
 
-**Leave "Read local app usage" on if you use spending limits.** That switch in the Spending Tracker's settings doesn't only cover apps such as Claude Code or Codex, but also what CortexKit itself spends. Switched off, your limits count nothing and never stop anything. To leave out one app, add it under "Skip usage sources" instead.
-
 **The part of a plan that you keep for your own chats.** It counts for each account's week, not for its five-hour limit. It holds back new workers only when CortexKit chooses the model. Work that is running already goes on, and work that names its model can use the part that you keep.
 
-**Model rules in a project's settings file.** They can choose runners, speed and token limits. They can't keep work off people's own accounts: CortexKit leaves such lines out and uses the rest.
+**Model rules in a project's settings file.** They can choose runners, speed and token limits, and with `delegated_providers` which providers the project's delegated work may use. They don't limit the models that you choose for your own chats: CortexKit leaves other lines out and uses the rest.
 
 **Automatic sorting needs a key.** Some plugins and automations let a small model sort texts into categories. A plan's sign-in alone doesn't offer such a model. To allow a paid key for this work only, set `automatic_for` to `["broca.classifier"]` for its provider in the settings of AI Model Routing.
 
-**Credit on a ChatGPT or Claude account.** If you bought credit there, or allowed extra usage, CortexKit can go on with it once your plan's quota is used up. The Spending Tracker doesn't count that as money spent yet, and a spending limit doesn't stop it. If you don't want CortexKit to use that credit, open its file `~/.config/cortexkit/striatum.jsonc` in a text editor (on Windows `%APPDATA%\cortexkit\striatum.jsonc`) and add `"accounts": { "paid_credits": false }`. Then no new run starts on it, but a run that's already under way can still use it. To rule that out as well, switch the credit or extra usage off at the provider.
+**Credit on a ChatGPT or Claude account.** If you bought credit there, or allowed extra usage, CortexKit can go on with it once your plan's quota is used up. CortexKit checks your spending limits before it starts new work on that credit. But the Spending Tracker doesn't reliably count what was used of it yet, so a limit can come too late, or not at all when the provider switches to it by itself in the middle of an answer. If you don't want CortexKit to use that credit, open its file `~/.config/cortexkit/striatum.jsonc` in a text editor (on Windows `%APPDATA%\cortexkit\striatum.jsonc`) and add `"accounts": { "paid_credits": false }`. Then no new run starts on it, but a run that's already under way can still use it. To rule that out as well, switch the credit or extra usage off at the provider.
 
 **Pictures, speech and short voice messages.** If CortexKit restarts or updates at the very moment when a provider sends its answer, the job can fail, and the provider can charge for it all the same. Look at the provider's page before you order it again. Videos and long transcripts go on after a restart.
-
-**Voice messages in another language.** With a speech model installed, a voice message in a language that the model doesn't know can fail, and **Try again** can pick the same model. Choose **Online first** in the settings of Voice and Media, under **Voice messages**.
 
 ## Updates
 
@@ -106,7 +104,7 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **Setup says that this computer is missing a key for the shared registry.** This happened on new first computers with Credential Vault 0.11.0, which was offered on 30 and 31 December 2026 between 22:44 and 00:46 UTC. Everything else is installed and works. The shared list of your Fonsos and projects stays off, and another computer can't join. Credential Vault 0.11.1 repairs it: run `ck upgrade`, then `ck setup`. Nothing is lost.
 
-**Creating your account with an emailed code.** If you'll use CortexKit on more than one computer, choose GitHub, Google, Apple or a passkey when you create your account. With an emailed code you can add your first computer, but a further one only once your account has another way to sign in. Add one on the first computer: `ck account link --primary email --secondary github`, or `google` or `apple`. If your account already has a device, it takes effect after up to 48 hours.
+**An account from before 31 December 2026 that you sign in to with an emailed code.** The code adds your first computer, but a further one only once your account has another way to sign in. Add one on the first computer: `ck account link --primary email --secondary github`, or `google` or `apple`. If your account already has a device, it takes effect after up to 48 hours. With a newer account, an emailed code is enough: a device that is already in the account allows the new computer. If nobody answers, it gets in after 48 hours, or after 7 days if the warning by email didn't arrive.
 
 **Two computers with different recovery keys lose their vault.** This happens only with Credential Vault 0.10.0. When two computers in one account have two different recovery keys, the vault stops on both and can't start again. Without the vault, chats have no sign-ins and no keys. Nothing in it is lost. Credential Vault 0.11.1 repairs it: run `ck upgrade` on both computers. `ck` 0.25.68 may still say afterwards that the vault isn't working properly. Wait 15 minutes, then look with `ck module list`. Until both computers have 0.11.0 or later, don't replace your recovery key, and don't make a separate one on the second computer.
 
@@ -140,8 +138,6 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **Computers in different time zones.** A spending limit for all computers adds them up only while their days start at the same moment. If yours are in different time zones, each one counts only what it spends itself, so together they can spend more than the limit. Give all of them the same time zone: add `"time_zone": "Europe/Madrid"` under `spend_limits` in `cortexkit/astrocyte.jsonc` in the config folder of each computer. Computers in Madrid and Paris, for example, need nothing.
 
-**When a computer that already has Fonsos joins another computer's message hub.** Fonsos with a role of their own, such as the Assistant, can get the Software Head's instructions and tools on the joining computer. Chats, memory and permissions stay as they are. Look at each Fonso's page in Alfonso after the join: under **About**, press **Change…**, choose the role again, and press **Change now**. If you had changed ticks on the Tools page or added skills, do that again, too. Agent Coordination repairs this after 0.1.9; what was changed before has to be chosen again. New computers without Fonsos aren't affected.
-
 **Boards aren't shared between your computers.** Rooms are. A computer without a message hub can't make rooms yet.
 
 **A login that another computer keeps.** While that computer sleeps or is off, Fonsos on your other computers can't use the login. Wake that computer, or sign in on the other one with an account or key of its own. Before you switch that computer off for longer, you can also hand the login over: `ck auth move --id <its id> --to "<the other computer>"`, while both are on and share their logins.
@@ -156,11 +152,7 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **A company's AI gateway works for Claude models only.** You can save a gateway's key for other vendors, but no model uses it yet. For those vendors, use a key of the vendor itself.
 
-**Switching a Fonso to another harness.** A Fonso can change from OpenCode to Claude Code and back, from either of them to Antigravity, and from OpenCode to Model Runner. There's no way back from Antigravity or Model Runner yet. All other changes, such as to or from Pi, aren't possible yet: CortexKit refuses them, and nothing is lost. Choose the harness when you hire the Fonso.
-
-**A long chat that can't be moved to Model Runner.** The move can stop with "the chat's package can't be taken in", mostly for a long chat from Antigravity. Nothing is changed: the Fonso goes on working where it was, with its whole chat. Model Runner 0.4.304 repairs it.
-
-**A change to another harness that stops.** The notice says only that it stopped before it finished, not why. The reason stands on the Fonso's page in Alfonso.
+**Switching a Fonso to another harness.** A Fonso can change between Model Runner, Claude Code, OpenCode and Pi in every direction. The first change of a very long chat can take several minutes, because its older messages are packed once; later changes are quick. Changes to and from Antigravity are newer and less tried, and a chat in which one of its tools gave an empty answer can't leave Antigravity yet. If a program can't take a chat, the change stops, says why, and the Fonso goes on where it was.
 
 **Chats from OpenCode.** You can bring in chats that you had with the Magic Context plugin in OpenCode, with their summaries, memories and notes. The old chat stays as it was. Chats from Pi and Oh My Pi can't be brought in yet.
 
@@ -169,10 +161,6 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 **Shutting the computer down while an answer is being written.** It goes on by itself only if CortexKit starts again within an hour. After that, send a message such as "go on".
 
 **An approval that a Claude Code chat waits for.** It ends after about 28 hours, and the chat goes on without it. In the other programs it waits.
-
-## Archiving and retiring a Fonso
-
-**A Fonso without a project folder.** If it runs on Claude Code, OpenCode or Pi, you can archive it, but you can't bring it back or move it to another computer until the next version of Third-Party Harnesses. Nothing is lost. So leave such a Fonso where it is for now.
 
 ## Automations, plugins and GitHub
 
@@ -223,5 +211,7 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 **Installing a harness from Alfonso on Linux.** If installing OpenCode, Claude Code or Pi says "operator confirmation refused", run `ck setup operator-prompt` in a terminal once, and press **Try again**.
 
 **A recovery file made on Windows before Credential Vault 0.7.0.** If you typed its password in a terminal, some characters may be missing from it, and then the file doesn't open. An update doesn't repair the file. Make a new one while your vault still opens: `ck auth recovery-key create --to <file>`.
+
+**The first voice message after a pause.** On Windows and Linux with a graphics card, it can take half a minute when the Local AI Engine wasn't used for ten minutes. The next ones are quick. The next version of the Local AI Engine repairs it.
 
 **Transcribing on a slow graphics chip.** On a slow graphics chip, for example the one inside an older AMD laptop processor, the Local AI Engine may not be able to transcribe recordings on the computer itself. Every try then ends with an error. Search isn't affected.

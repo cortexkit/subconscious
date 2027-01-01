@@ -122,6 +122,8 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **A clone of a virtual Linux or Windows computer.** It has the same system ID as the original, so CortexKit can't tell the two apart and runs on both. They then harm each other: sign-ins end, and messages can get lost. [Give the clone an ID of its own](../using-ck/new-mac-or-copy.md#clones-of-a-virtual-computer) before you connect it to the network. CortexKit then asks on it which computer counts.
 
+**A question about your main computer that you didn't ask for.** If a connected computer has a main computer of its own and yours has no Fonsos yet, Alfonso up to 0.6.0 can ask by itself on the page Computers: "Make … the hub for all your computers?" Press Cancel if you don't want that. Nothing changes then.
+
 **Joining two computers that were each used on their own.** From then on, the main computer's list of installed plugins, skills and personas counts for both, even when Alfonso says that nothing is deleted. Your Fonsos keep the persona that they have. A plugin that only the other computer had is gone, with its connection and your permissions for it. When you install it again on that computer, your sign-in is still there, and you choose again which Fonsos may use it. To hire new Fonsos with a persona that only the other computer had, install it again, too. With Agent Coordination 0.1.10 or older, such a Fonso became a Software Head: choose its persona again on its page.
 
 **Unpairing a phone.** The phone then says that it can't reach your computer. It doesn't say yet that you unpaired it. It has no access any more; to use it again, pair it anew.

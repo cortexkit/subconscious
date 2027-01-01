@@ -109,7 +109,7 @@ fn winget_gets_exactly_these_arguments() {
         parts[1],
         (
             "done".into(),
-            "Fonsos can run commands on this computer.".into()
+            "CortexKit can keep your Fonsos' commands within their limits on this computer.".into()
         )
     );
     let arguments = fs::read_to_string(computer.folder().join("arguments")).unwrap();

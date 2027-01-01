@@ -40,6 +40,9 @@ const HUB_REMEDY: (&str, &str) = (
     "Run `ck callosum hub set self` later.",
     "Try setting up the message hub again later.",
 );
+// Another computer is paired with this one and probably has the hub already. A hub of
+// its own would part this computer from it.
+const PAIRED_REMEDY: (&str, &str) = ("Run `ck setup join`.", "Run `ck setup join` in a terminal.");
 // A Windows computer upgraded from a build that kept the bus store in Roaming
 // needs the folder moved by hand; the app points at the same steps in the docs.
 const ROAMING_REMEDY: (&str, &str) = (
@@ -277,7 +280,12 @@ fn hub_failure(error: CallFailure) -> NotDone {
             format!("hub approval was declined or unavailable{why}")
         }
         "fed_hub_confirmation_required" => {
-            "making this computer the hub requires your approval".into()
+            return NotDone {
+                step: Step::Hub,
+                reason: "this computer and the one that it's paired with don't use one hub yet"
+                    .into(),
+                remedy: PAIRED_REMEDY,
+            };
         }
         // Older Callosum versions reject `only_if_lone`, the flag that makes
         // Callosum refuse unless no other computer is in its roster. Do not retry
@@ -915,6 +923,22 @@ mod tests {
                 "entorhinal/identity_log.enable"
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn a_paired_computer_is_led_to_the_others_and_not_to_a_hub_of_its_own() {
+        let mut calls = FakeModules {
+            set_failure: Some(ErrorBody::new(
+                "fed_hub_confirmation_required",
+                "a computer was paired; confirm the hub choice",
+            )),
+            ..FakeModules::default()
+        };
+        let error = first_computer(&mut calls).await.unwrap_err();
+        for text in [error.summary(false), error.summary(true), error.to_string()] {
+            assert!(text.contains("ck setup join"), "{text}");
+            assert!(!text.contains("hub set self"), "{text}");
+        }
     }
 
     #[tokio::test(start_paused = true)]

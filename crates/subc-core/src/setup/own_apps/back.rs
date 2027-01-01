@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use super::{
     back_pages as copy,
     connection::{Parts, Transport},
-    driver::{self, Interaction},
+    driver,
     entries::{self, App, BackAction, Fingerprint},
     journal::{self, Back, BackStep, Journal, Locked, SettingsBack, WentBack},
     live_settings::Live,
@@ -431,15 +431,24 @@ pub(super) async fn disconnect_in(
         ));
     }
     let mut lock = Locked::acquire(root).map_err(super::run::lock_error)?;
+    let mut parts = Parts::look_in(wire, ui.terminal()).await;
     if lock.current().active.is_some() {
+        super::service::restart(&mut lock, &mut parts, ui).await;
         return Err(connect_pending());
     }
+    let stop_approval = if options.yes {
+        pages::StopApproval::Yes
+    } else {
+        pages::StopApproval::Ask
+    };
     let interrupt = std::pin::pin!(interrupt);
-    tokio::select! {
+    let outcome = tokio::select! {
         biased;
         () = interrupt => Ok(Connect::new("paused", 130, None, "Stopped.".into(), None)),
-        result = disconnect_locked(root, config, &mut lock, options, wire, ui) => result,
-    }
+        result = disconnect_locked(root, config, &mut lock, options, &mut parts, ui, stop_approval) => result,
+    };
+    super::service::restart(&mut lock, &mut parts, ui).await;
+    outcome
 }
 
 /// Keeps another connect from starting between the way back and removal of
@@ -486,11 +495,19 @@ pub async fn before_removal(
     }
     let interrupt = std::pin::pin!(interrupt);
     let config = subc_daemon::daemon_config::default_config_home().join("cortexkit");
+    let mut parts = Parts::look_in(wire, ui.terminal()).await;
+    let stop_approval = if ui.terminal() {
+        pages::StopApproval::Ask
+    } else {
+        pages::StopApproval::Unavailable
+    };
     let outcome = tokio::select! {
         biased;
-        () = interrupt => Connect::new("paused", 130, None, "Stopped.".into(), None),
-        result = disconnect_locked(root, &config, &mut lock, BackOptions { apps: Vec::new(), yes: true, wait_minutes: 10 }, wire, ui) => result?,
+        () = interrupt => Ok(Connect::new("paused", 130, None, "Stopped.".into(), None)),
+        result = disconnect_locked(root, &config, &mut lock, BackOptions { apps: Vec::new(), yes: true, wait_minutes: 10 }, &mut parts, ui, stop_approval) => result,
     };
+    super::service::restart(&mut lock, &mut parts, ui).await;
+    let outcome = outcome?;
     if outcome.exit_code != 0
         || !lock.current().completed.is_empty()
         || lock.current().back.is_some()
@@ -508,13 +525,14 @@ async fn disconnect_locked(
     config: &Path,
     lock: &mut Locked,
     options: BackOptions,
-    wire: &mut impl Transport,
+    parts: &mut Parts<'_, impl Transport>,
     ui: &impl Presentation,
+    stop_approval: pages::StopApproval,
 ) -> Result<Connect, Refusal> {
     let manifest = root.join("installer-manifest.json");
     let mut live = Live {
         setup_search: false,
-        wire: Parts { wire },
+        wire: parts.reborrow(),
         root,
         manifest: &manifest,
         config,
@@ -527,6 +545,7 @@ async fn disconnect_locked(
     let mut pages = Pages {
         ui,
         yes: options.yes,
+        stop_approval,
         last_waiting: Vec::new(),
     };
     retry_notices(lock, &mut live.wire).await?;
@@ -578,10 +597,10 @@ async fn disconnect_locked(
             if let Err(error) = work::wait_closed(
                 &mut live.wire,
                 &closing,
-                ui.terminal(),
-                true,
+                lock,
+                &mut pages,
                 options.wait_minutes,
-                |blocked| pages.waiting(blocked),
+                "ck disconnect",
             )
             .await
             {
@@ -590,12 +609,11 @@ async fn disconnect_locked(
                 } else {
                     4
                 };
-                let sentence = error.sentence.replace("ck connect", "ck disconnect");
                 return Ok(Connect::new(
                     "unchanged",
                     exit,
                     Some(error.code),
-                    sentence,
+                    error.sentence,
                     None,
                 ));
             }

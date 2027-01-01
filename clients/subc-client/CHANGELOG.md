@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.32.6
+
+- On Windows Server over Remote Desktop, `discoverConnectionFile` finds the running service, too. Such a session has a temporary folder of its own, and the service has its file in the one above.
+
 ## 0.32.5
 
 - `ConfigLeftOut.value`: what the person's own settings file has in a line that this version of the module doesn't know. Services from 0.25.70 on send it.

@@ -792,6 +792,19 @@ impl Outcome {
         }
     }
 
+    /// The reason why nobody could be asked, with the sentence for the person,
+    /// if there is one that tells what to do.
+    pub(crate) fn what_to_change(&self) -> Option<(&str, &'static str)> {
+        if self.code != error_codes::OPERATOR_PRESENCE_UNAVAILABLE {
+            return None;
+        }
+        let reason = self.reason()?;
+        Some((
+            reason,
+            subc_control::operator_prompt::refusal_sentence(reason)?,
+        ))
+    }
+
     pub(crate) fn declined_here(&self) -> bool {
         self.code == error_codes::OPERATOR_DECLINED
             && self.reason() == Some("person")

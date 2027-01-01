@@ -2,6 +2,8 @@
 
 `setup.jsonl` shows the additional `ck.setup.event/v1` events in order. Other
 Setup events can come before them. The folders and counts are fictitious.
+Pi closes and OpenCode's background service reports that it is idle, so Setup
+asks before ending it.
 On input use the existing `answer` command with the question's `id` and either
 `choice` or `choices` as described in [the Setup stream](../../docs/ck-json.md#cksetupeventv1).
 

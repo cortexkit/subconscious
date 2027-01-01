@@ -77,6 +77,45 @@ fn base_report() -> Value {
 }
 
 #[test]
+fn cpu_only_connect_downloads_just_the_embedding_and_uses_local_search() {
+    let mut report = base_report();
+    report["report"]["lost"] = json!(["local_embedding"]);
+    let rig = rig_with_settings(
+        report.clone(),
+        report,
+        &["aft", "magic-context", "striatum"],
+    );
+    let root = rig.root.path();
+    write_json(
+        &root.join("pi/settings.json"),
+        &json!({"packages":["npm:@cortexkit/pi-magic-context", "npm:@cortexkit/aft-pi"]}),
+    );
+    write_json(
+        &root.join("cortexkit/aft.jsonc"),
+        &json!({"semantic":{"backend":"fastembed", "model":"small", "batch_size":32}}),
+    );
+    write_json(
+        &root.join("processor-catalog.json"),
+        &json!({"models":[{
+            "id":"bekko-embedding-a25m", "default_for_task":true, "task":"embed",
+            "download_bytes":170_000_000, "install_state":"not_installed",
+            "backends":[{"backend":"cpu", "runnable":true}]
+        }]}),
+    );
+
+    let output = rig.ck(&["pi", "--yes"]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        fs::read_to_string(root.join("processor-download")).unwrap(),
+        "bekko-embedding-a25m"
+    );
+    let aft = read_jsonc(&root.join("cortexkit/aft.jsonc"));
+    assert_eq!(aft["semantic"], json!({"batch_size":32}));
+    let context = read_jsonc(&root.join("cortexkit/magic-context.module.jsonc"));
+    assert_eq!(context, json!({}));
+}
+
+#[test]
 fn yes_imports_the_persons_project_models_but_not_project_file_models() {
     let before = base_report();
     let mut ready = before.clone();

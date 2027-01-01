@@ -589,7 +589,11 @@ async fn pair(
         ));
         if agreed == Some(0) {
             let code = flow.run(
-                &format!("Starting pairing with {label}…"),
+                &format!(
+                    "Now start it on {label}, too: open Computers in Alfonso there and choose this \
+                     computer, or run `ck callosum pair --computer {own_name}`. Then answer on both \
+                     computers within two minutes.\nWaiting for {label}…"
+                ),
                 &["callosum", "pair", "--computer", &row.fingerprint],
             );
             left.retain(|failed| *failed != label);

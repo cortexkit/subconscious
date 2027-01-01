@@ -8,17 +8,18 @@ use super::{
 use cortexkit_log::ParsedLevel;
 use std::{
     collections::BTreeSet,
-    fs::File,
     io::{Read, Seek, SeekFrom},
     path::Path,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime},
 };
 
 /// Begins the line that [`explain`] puts in front of a technical error.
 /// [`sentence`] finds the service's own words by it.
 const COULD_NOT_START: &str = "The CortexKit service couldn't start: ";
+const LAST_ERROR: &str = "The last error while the CortexKit service was starting was: ";
 const LINE_CHARS: usize = 300;
 const LOG_TAIL_BYTES: u64 = 64 * 1024;
+pub(super) const EXITED_REPEATEDLY: &str = "the CortexKit service ended three times while starting";
 
 /// Whether the service manager has stopped trying to start the service.
 ///
@@ -58,22 +59,52 @@ pub(crate) fn explain<R: CommandRunner + ?Sized>(
     since: SystemTime,
     error: String,
 ) -> String {
-    match service_words(platform, paths, runner, since) {
-        Some(words) => format!("{COULD_NOT_START}{words}\n{error}"),
-        None => error,
+    let mut last_error = None;
+    let cause = recent_log_record(paths, since, |body| {
+        // An error that did not end the service may be useful at the timeout,
+        // but it doesn't establish what prevented startup.
+        last_error.get_or_insert_with(|| body.to_owned());
+        terminal_error(body).or_else(|| {
+            body.strip_prefix("daemon panicked payload=")
+                .map(field_value)
+        })
+    })
+    .or_else(|| {
+        (platform == RuntimePlatform::Linux)
+            .then(|| journaled(platform, paths, runner, since))
+            .flatten()
+    });
+    let (intro, words) = match (cause, last_error) {
+        (Some(cause), _) => (COULD_NOT_START, cause),
+        (None, Some(line)) => (LAST_ERROR, line),
+        (None, None) => return error,
+    };
+    // The log is already cleared of credentials, the journal isn't.
+    let words = cortexkit_doctor::redact_secrets(&words);
+    let words = plain(&technical_detail(&words), LINE_CHARS);
+    if words.is_empty() {
+        error
+    } else {
+        format!("{intro}{words}\n{error}")
     }
 }
 
 /// The sentence for a person in an error from [`explain`]. `retry` is what to do
 /// once the cause is gone, such as "run ck setup again".
 pub(crate) fn sentence(error: &str, retry: &str) -> Option<String> {
+    if let Some((_, words)) = error.split_once(LAST_ERROR) {
+        return Some(format!("{LAST_ERROR}{}", words.lines().next()?));
+    }
     let (_, words) = error.split_once(COULD_NOT_START)?;
     let words = words.lines().next()?;
-    Some(match busy_port(words) {
-        Some(port) => format!(
+    Some(if let Some(port) = busy_port(words) {
+        format!(
             "Another program uses port {port}, so the CortexKit service couldn't start. End that program or restart this computer, then {retry}."
-        ),
-        None => format!("{COULD_NOT_START}{words}"),
+        )
+    } else if let Some(folder) = writable_parent(words) {
+        format!("Another user can change files in {folder}, so the CortexKit service couldn't start. Restrict its permissions, then {retry}.")
+    } else {
+        format!("{COULD_NOT_START}{words}")
     })
 }
 
@@ -83,30 +114,35 @@ fn busy_port(words: &str) -> Option<u16> {
     rest.starts_with("in use on ").then(|| port.parse().ok())?
 }
 
-/// The service's last words about the start after `since`, safe to show.
-fn service_words<R: CommandRunner + ?Sized>(
-    platform: RuntimePlatform,
-    paths: &RuntimePaths,
-    runner: &mut R,
-    since: SystemTime,
-) -> Option<String> {
-    let words = logged(paths, since).or_else(|| {
-        (platform == RuntimePlatform::Linux)
-            .then(|| journaled(platform, paths, runner, since))
-            .flatten()
-    })?;
-    // The log is already cleared of credentials, the journal isn't.
-    let words = cortexkit_doctor::redact_secrets(&words).into_owned();
-    let words = plain(&technical_detail(&words), LINE_CHARS);
-    (!words.is_empty()).then_some(words)
+fn writable_parent(words: &str) -> Option<&str> {
+    let (_, detail) = words.split_once("refusing to publish the connection file: ancestor ")?;
+    let (folder, rest) = detail.rsplit_once(" is mode ")?;
+    let (mode, _) = rest.split_once(',')?;
+    let mode = u32::from_str_radix(mode.strip_prefix("0o")?, 8).ok()?;
+    (mode & 0o022 != 0 && mode & 0o1000 == 0).then_some(folder)
 }
 
-/// The last fatal error in the service's log. Its files carry the UTC day in
-/// their names, so a start around midnight can be in either of two.
-fn logged(paths: &RuntimePaths, since: SystemTime) -> Option<String> {
+/// Three recorded exits, not three polls of the same error. All service managers
+/// use this log, even when the processes end too quickly to observe their PIDs.
+pub(super) fn exited_repeatedly(paths: &RuntimePaths, since: SystemTime) -> bool {
+    let mut exits = 0;
+    recent_log_record(paths, since, |body| {
+        // A panic can happen on a worker thread without ending the service. A
+        // clean exit can be from stopping the previous service for this start.
+        terminal_error(body)?;
+        exits += 1;
+        (exits == 3).then_some(())
+    })
+    .is_some()
+}
+
+/// Look at new error records, newest first. The log may span UTC midnight.
+fn recent_log_record<T>(
+    paths: &RuntimePaths,
+    since: SystemTime,
+    mut inspect: impl FnMut(&str) -> Option<T>,
+) -> Option<T> {
     let logs = paths.config_store_root.parent()?.join("run").join("logs");
-    // The log keeps whole milliseconds.
-    let since = since - Duration::from_millis(1);
     [SystemTime::now(), since]
         .map(|day| cortexkit_log::segment_name("subc", day))
         .into_iter()
@@ -114,16 +150,18 @@ fn logged(paths: &RuntimePaths, since: SystemTime) -> Option<String> {
         .into_iter()
         .rev()
         .find_map(|name| {
-            tail(&logs.join(name))?.lines().rev().find_map(|line| {
+            let tail = tail(&logs.join(name))?;
+            let (complete, _) = tail.rsplit_once('\n')?;
+            complete.lines().rev().find_map(|line| {
                 let line = cortexkit_log::parse_line(line).ok()?;
                 (line.level == ParsedLevel::Error && line.timestamp >= since)
-                    .then(|| fatal_error(line.body))?
+                    .then(|| inspect(line.body))?
             })
         })
 }
 
 fn tail(path: &Path) -> Option<String> {
-    let mut file = File::open(path).ok()?;
+    let mut file = subc_os::open_regular_nofollow(path).ok()?;
     let length = file.metadata().ok()?.len();
     file.seek(SeekFrom::Start(length.saturating_sub(LOG_TAIL_BYTES)))
         .ok()?;
@@ -132,14 +170,12 @@ fn tail(path: &Path) -> Option<String> {
     Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
-/// The reason in a log line that the service writes right before it ends. Any
-/// other error, such as one about a module, doesn't say why the start failed.
-fn fatal_error(body: &str) -> Option<String> {
+/// The service writes these errors immediately before it exits.
+fn terminal_error(body: &str) -> Option<String> {
     const NO_STORE_PARENT: &str = "--config-store-root requires a readable parent";
     [
         "subc-core failed error=",
         "ck-subc: refusing to start error=",
-        "daemon panicked payload=",
     ]
     .iter()
     .find_map(|fatal| body.strip_prefix(fatal))
@@ -182,7 +218,10 @@ fn journaled<R: CommandRunner + ?Sized>(
     since: SystemTime,
 ) -> Option<String> {
     let program = paths.daemon.file_name()?.to_str()?;
-    let since = since.duration_since(UNIX_EPOCH).ok()?.as_secs();
+    // Round up to the journal's precision so an error just before this start
+    // cannot be returned as if it were from this one.
+    let since = chrono::DateTime::<chrono::Utc>::from(since + Duration::from_nanos(999));
+    let since = since.format("%Y-%m-%d %H:%M:%S%.6f UTC");
     // A damaged journal can keep journalctl busy for long. The identifier leaves
     // out systemd's own lines about the unit.
     let args = [
@@ -193,7 +232,7 @@ fn journaled<R: CommandRunner + ?Sized>(
         platform.identifier(),
         "-t",
         program,
-        &format!("--since=@{since}"),
+        &format!("--since={since}"),
         "-n",
         "20",
         "-o",
@@ -238,6 +277,7 @@ fn error_output(line: &str, daemon: &Path) -> Option<String> {
 /// Whether a shown sentence already gives the reason why the service didn't start.
 pub(super) fn tells_why(sentence: &str) -> bool {
     sentence.contains(COULD_NOT_START.trim_end())
+        || sentence.contains(LAST_ERROR.trim_end())
         || sentence.contains("so the CortexKit service couldn't start.")
 }
 

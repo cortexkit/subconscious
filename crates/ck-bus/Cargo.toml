@@ -1,6 +1,6 @@
 [package]
 name = "ck-bus"
-version = "0.13.121"
+version = "0.13.122"
 edition = "2021"
 publish = false
 description = "Supervised owner of the CortexKit NATS message plane."
@@ -52,7 +52,7 @@ rusqlite = { version = "0.43", features = ["bundled"] }
 nkeys = "=0.4.5"
 serde_json = "1"
 sha2 = "0.10"
-subc-client-rs = { path = "../subc-client-rs", version = "0.52.48" }
+subc-client-rs = { path = "../subc-client-rs", version = "0.52.51" }
 # The sentences about the main computer, which `ck` says too.
 subc-control = { path = "../subc-control", version = "0.52.40" }
 subc-os = { path = "../subc-os", version = "0.1.104" }
@@ -73,10 +73,10 @@ cortexkit-test-support = "0.1.3"
 tempfile = "3"
 tokio = { version = "1", features = ["io-util", "net", "test-util"] }
 subc-config = { path = "../subc-config", version = "0.2.21" }
-subc-core = { path = "../subc-core", version = "0.25.73", features = ["test-support"] }
-subc-daemon = { path = "../subc-daemon", version = "0.84.6", features = ["test-support"] }
+subc-core = { path = "../subc-core", version = "0.25.74", features = ["test-support"] }
+subc-daemon = { path = "../subc-daemon", version = "0.84.7", features = ["test-support"] }
 subc-jsonc = { path = "../subc-jsonc", version = "0.1.9" }
-subc-transport = { path = "../subc-transport", version = "0.20.7" }
+subc-transport = { path = "../subc-transport", version = "0.20.8" }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 

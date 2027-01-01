@@ -188,7 +188,7 @@ pub(super) async fn run(
             let mut outcome =
                 match own_apps::disconnect(&root, options, &mut wire, &ui, ui.interrupt()).await {
                     Ok(outcome) => outcome,
-                    Err(error) => return fail(&error.code, &error.sentence, 4, json_output),
+                    Err(error) => return fail_with_notices(&error.code, &error.sentence, 4, json_output, ui.take_notices()),
                 };
             outcome.notices = ui.take_notices();
             return json_output
@@ -209,11 +209,9 @@ pub(super) async fn run(
             let mut outcome =
                 match own_apps::connect(&root, options, &mut wire, &ui, ui.interrupt()).await {
                     Ok(outcome) => outcome,
-                    Err(error) => return fail(&error.code, &error.sentence, 4, json_output),
+                    Err(error) => return fail_with_notices(&error.code, &error.sentence, 4, json_output, ui.take_notices()),
                 };
-            if outcome.state == "disconnected" {
-                outcome.notices = ui.take_notices();
-            }
+            outcome.notices = ui.take_notices();
             if outcome.exit_code != 0 {
                 if let Some(path) = wire.log_path() {
                     outcome.sentence.push_str(&format!(" Details: {}", path.display()));
@@ -263,6 +261,28 @@ pub(super) async fn run(
     }
 }
 
+/// One sentence for each app of the person that still runs the plugin from before
+/// an update or its undo. It stops nothing and asks the person nothing.
+pub(super) async fn still_open(
+    publication: Option<&Path>,
+    plugin: own_apps::NextPlugin,
+    log: impl FnOnce(&str),
+) -> Vec<String> {
+    if !OFFERED {
+        return Vec::new();
+    }
+    let root = match setup::data_directory() {
+        Ok(root) => root,
+        Err(error) => {
+            log(&error);
+            return Vec::new();
+        }
+    };
+    let terminal = io::stdin().is_terminal() && io::stdout().is_terminal();
+    let connect = transport::Connection::open(publication);
+    own_apps::still_open(&root, terminal, plugin, connect, log).await
+}
+
 pub(super) async fn before_removal(
     root: &Path,
     confirmed: Option<&own_apps::BackSummary>,
@@ -310,8 +330,22 @@ pub(super) async fn before_removal(
 }
 
 fn fail(code: &str, sentence: &str, exit: i32, json_output: JsonOutput) -> Result<(), CkError> {
+    fail_with_notices(code, sentence, exit, json_output, Vec::new())
+}
+
+fn fail_with_notices(
+    code: &str,
+    sentence: &str,
+    exit: i32,
+    json_output: JsonOutput,
+    notices: Vec<String>,
+) -> Result<(), CkError> {
     if json_output.enabled {
-        json_output.print(&json!({"code":code,"message":sentence,"exit_code":exit}))?;
+        let mut reply = json!({"code":code,"message":sentence,"exit_code":exit});
+        if !notices.is_empty() {
+            reply["notices"] = json!(notices);
+        }
+        json_output.print(&reply)?;
     } else {
         eprintln!("{sentence}");
     }

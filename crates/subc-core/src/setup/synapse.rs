@@ -5,6 +5,31 @@ use super::{components, inventory::Inventory, presentation};
 pub(super) mod cuda_bundle;
 pub(super) mod nvidia_driver;
 
+/// The runnable embedding that the engine's `models.catalog` marks as its own
+/// choice for this computer. (`models.list` has the task's name in the same field.)
+#[doc(hidden)]
+pub fn marked_search_embedding(rows: &[serde_json::Value]) -> Option<(&str, &serde_json::Value)> {
+    rows.iter().find_map(|row| {
+        if row["default_for_task"] != true
+            || row["task"] != "embed"
+            || !row["backends"]
+                .as_array()?
+                .iter()
+                .any(|backend| backend["runnable"] == true)
+        {
+            return None;
+        }
+        // Setup puts the ID in a command people can copy into their shell.
+        let id = row["id"].as_str()?;
+        (!id.is_empty()
+            && id.len() <= 100
+            && id.bytes().all(|byte| {
+                byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'.')
+            }))
+        .then_some((id, row))
+    })
+}
+
 // GPU detection can take about 20 seconds on Linux and Windows.
 const BACKEND_CHECK_BOUND: Duration = Duration::from_secs(30);
 
@@ -51,6 +76,7 @@ pub(super) fn forget_unsupported_on_disk(inventory: &mut Inventory) -> Result<()
 pub enum SynapseBackendCheck {
     Usable,
     UsableExperimental,
+    ProcessorOnly,
     Unsupported,
     /// The hardware could be used once the person has changed something, for
     /// example restarted the computer. Holds the engine's own sentence.
@@ -61,7 +87,7 @@ pub enum SynapseBackendCheck {
 impl SynapseBackendCheck {
     pub(super) fn skip_reason(&self) -> Option<&str> {
         match self {
-            Self::Usable | Self::UsableExperimental => None,
+            Self::Usable | Self::UsableExperimental | Self::ProcessorOnly => None,
             Self::Unsupported => Some("not supported on this computer: no usable GPU"),
             Self::Blocked(reason) => Some(reason),
             Self::Uncertain => {
@@ -137,6 +163,7 @@ fn check_usable_backends(stdout: &[u8]) -> SynapseBackendCheck {
 
     #[derive(serde::Deserialize)]
     struct Backend {
+        backend: Option<String>,
         runnable: bool,
         #[serde(default)]
         experimental: bool,
@@ -144,8 +171,16 @@ fn check_usable_backends(stdout: &[u8]) -> SynapseBackendCheck {
 
     match serde_json::from_slice::<Probe>(stdout) {
         Ok(probe) => {
-            let mut runnable = probe.backends.iter().filter(|row| row.runnable).peekable();
-            if runnable.peek().is_some() && runnable.all(|row| row.experimental) {
+            let runnable = probe.backends.iter().filter(|row| row.runnable);
+            let mut accelerated = runnable
+                .clone()
+                .filter(|row| row.backend.as_deref() != Some("cpu"))
+                .peekable();
+            if accelerated.peek().is_none() && runnable.count() != 0 {
+                return SynapseBackendCheck::ProcessorOnly;
+            }
+            // A processor fallback does not change whether the graphics support is experimental.
+            if accelerated.peek().is_some() && accelerated.all(|row| row.experimental) {
                 return SynapseBackendCheck::UsableExperimental;
             }
         }

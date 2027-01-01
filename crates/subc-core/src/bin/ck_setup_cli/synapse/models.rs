@@ -1,5 +1,5 @@
 use super::{terminal_safe_string, CkError, Value};
-use subc_core::setup::presentation::SearchModelChoice;
+use subc_core::setup::{marked_search_embedding, presentation::SearchModelChoice};
 
 pub(super) const QWEN_EMBEDDING: &str = "qwen3-embedding-0.6b";
 pub(super) const QWEN_RERANKER: &str = "qwen3-reranker-0.6b";
@@ -45,11 +45,12 @@ const MODEL_INFO: [ModelInfo; 4] = [
 
 #[derive(Clone, Debug)]
 pub(super) struct Model {
-    pub id: &'static str,
+    pub id: String,
     pub name: String,
     pub download_bytes: Option<u64>,
-    publisher: &'static str,
+    publisher: String,
     english_only: bool,
+    languages: usize,
 }
 
 #[derive(Debug)]
@@ -86,26 +87,26 @@ impl Offer {
                     reranker.name, reranker.publisher
                 ),
             ),
-            Some(reranker) if reranker.download_bytes.is_none() => (
-                if embedding.english_only {
-                    "English only"
-                } else {
-                    "Any language"
-                },
-                embedding_description(embedding),
-            ),
+            Some(reranker) if reranker.download_bytes.is_none() => {
+                (embedding.language_label(), embedding_description(embedding))
+            }
             Some(reranker) if embedding.publisher == reranker.publisher => (
                 self.label,
                 format!(
                     "{} + {}, from huggingface.co, published by {}.",
-                    embedding.name, reranker.name, embedding.publisher
+                    embedding.described_name(),
+                    reranker.name,
+                    embedding.publisher
                 ),
             ),
             Some(reranker) => (
                 self.label,
                 format!(
                     "{} by {} + {} by {}, both from huggingface.co.",
-                    embedding.name, embedding.publisher, reranker.name, reranker.publisher
+                    embedding.described_name(),
+                    embedding.publisher,
+                    reranker.name,
+                    reranker.publisher
                 ),
             ),
             None => (self.label, embedding_description(embedding)),
@@ -125,8 +126,27 @@ impl Offer {
 fn embedding_description(embedding: &Model) -> String {
     format!(
         "{}, an embedding model from huggingface.co, published by {}.",
-        embedding.name, embedding.publisher
+        embedding.described_name(),
+        embedding.publisher
     )
+}
+
+impl Model {
+    fn language_label(&self) -> &'static str {
+        match (self.english_only, self.languages) {
+            (true, _) => "English only",
+            (false, 1) => "One language",
+            (false, 2..=19) => "Multiple languages",
+            (false, _) => "Any language",
+        }
+    }
+
+    fn described_name(&self) -> String {
+        match self.languages {
+            2.. => format!("{} ({} languages)", self.name, self.languages),
+            _ => self.name.clone(),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -140,32 +160,36 @@ pub(super) fn offers(catalog: &Value, macos: bool) -> Result<ModelOptions, CkErr
     let rows = catalog["models"]
         .as_array()
         .ok_or_else(|| CkError::Message("missing model catalog".into()))?;
-    let models = MODEL_INFO
+    // For the models that this table knows, its order and its facts stand. An
+    // older engine marks one of them, too, and doesn't say who published it.
+    let marked = marked_search_embedding(rows)
+        .filter(|(id, _)| MODEL_INFO.iter().all(|info| info.id != *id));
+    let mut embeddings = marked
+        .map(marked_model)
+        .transpose()?
         .into_iter()
-        .map(|info| runnable_model(rows, info))
-        .collect::<Result<Vec<_>, _>>()?;
-    let mut models = models.into_iter().flatten().collect::<Vec<_>>();
-    // Keep an installed model in each role instead of suggesting a replacement
-    // just because a different model would be recommended on a new installation.
-    for role in [
-        [QWEN_EMBEDDING, GTE_EMBEDDING],
-        [QWEN_RERANKER, GTE_RERANKER],
-    ] {
-        if models
-            .iter()
-            .any(|model| role.contains(&model.id) && model.download_bytes.is_none())
-        {
-            models.retain(|model| !role.contains(&model.id) || model.download_bytes.is_none());
+        .collect::<Vec<_>>();
+    let mut rerankers = Vec::new();
+    for info in MODEL_INFO {
+        if let Some(model) = runnable_model(rows, info)? {
+            if [QWEN_EMBEDDING, GTE_EMBEDDING].contains(&model.id.as_str()) {
+                embeddings.push(model);
+            } else {
+                rerankers.push(model);
+            }
         }
     }
-    let Some(recommended) = recommended_pair(&models, macos) else {
+    keep_installed(&mut embeddings);
+    keep_installed(&mut rerankers);
+    let Some(embedding) = embeddings.first().cloned() else {
         return Ok(ModelOptions::Unavailable);
     };
-    let english = if recommended.embedding.id == GTE_EMBEDDING {
+    let recommended = recommended_pair(embedding, &rerankers, macos);
+    let english = if recommended.reranker.is_none() || recommended.embedding.id == GTE_EMBEDDING {
         None
     } else {
-        find(&models, GTE_EMBEDDING)
-            .zip(find(&models, GTE_RERANKER))
+        find(&embeddings, GTE_EMBEDDING)
+            .zip(find(&rerankers, GTE_RERANKER))
             .map(|(embedding, reranker)| Offer {
                 label: "English only, smaller",
                 embedding,
@@ -182,37 +206,42 @@ pub(super) fn offers(catalog: &Value, macos: bool) -> Result<ModelOptions, CkErr
     }
 }
 
+fn keep_installed(models: &mut Vec<Model>) {
+    // Keep what's installed instead of suggesting a replacement.
+    if models.iter().any(|model| model.download_bytes.is_none()) {
+        models.retain(|model| model.download_bytes.is_none());
+    }
+}
+
 fn find(models: &[Model], id: &str) -> Option<Model> {
     models.iter().find(|model| model.id == id).cloned()
 }
 
-fn recommended_pair(models: &[Model], macos: bool) -> Option<Offer> {
+fn recommended_pair(embedding: Model, rerankers: &[Model], macos: bool) -> Offer {
     // On a Mac the Qwen3 reranker runs only on the Neural Engine, where it and the Qwen3
     // embedder evict each other's compiled programs; the GTE reranker runs on Metal.
     const MAC_RERANKERS: [&str; 2] = [GTE_RERANKER, QWEN_RERANKER];
     const LINUX_WINDOWS_RERANKERS: [&str; 2] = [QWEN_RERANKER, GTE_RERANKER];
-    let embedding = find(models, QWEN_EMBEDDING).or_else(|| find(models, GTE_EMBEDDING))?;
     let order = if macos {
         MAC_RERANKERS
     } else {
         LINUX_WINDOWS_RERANKERS
     };
-    let reranker = order.iter().find_map(|id| find(models, id));
+    let reranker = order.iter().find_map(|id| find(rerankers, id));
     let label = match (
-        embedding.english_only,
+        embedding.language_label(),
         reranker.as_ref().map(|model| model.english_only),
     ) {
-        (false, Some(false)) => "Any language",
-        (false, Some(true)) => "Any language, English-only reranker",
-        (false, None) => "Any language, embedding only",
-        (true, Some(_)) => "English only",
-        (true, None) => "English only, embedding only",
+        ("Any language", Some(true)) => "Any language, English-only reranker",
+        ("Any language", None) if embedding.languages == 0 => "Any language, embedding only",
+        ("English only", None) => "English only, embedding only",
+        (label, _) => label,
     };
-    Some(Offer {
+    Offer {
         label,
         embedding,
         reranker,
-    })
+    }
 }
 
 fn runnable_model(rows: &[Value], info: ModelInfo) -> Result<Option<Model>, CkError> {
@@ -231,28 +260,51 @@ fn runnable_model(rows: &[Value], info: ModelInfo) -> Result<Option<Model>, CkEr
     if !backends.iter().any(|backend| backend["runnable"] == true) {
         return Ok(None);
     }
-    let download_bytes = match model["install_state"].as_str() {
-        Some("installed") => None,
-        Some("not_installed" | "stale") => Some(
-            model["download_bytes"]
-                .as_u64()
-                .ok_or_else(|| CkError::Message(format!("missing model download size for {id}")))?,
-        ),
-        _ => {
-            return Err(CkError::Message(format!(
-                "unrecognized install state for {id}"
-            )))
-        }
-    };
     let name = model["name"]
         .as_str()
         .filter(|name| !name.trim().is_empty())
         .unwrap_or(fallback_name);
     Ok(Some(Model {
-        id,
+        id: id.into(),
         name: terminal_safe_string(name),
-        download_bytes,
-        publisher,
+        download_bytes: download_bytes(id, model)?,
+        publisher: publisher.into(),
         english_only,
+        languages: 0,
     }))
+}
+
+fn marked_model((id, row): (&str, &Value)) -> Result<Model, CkError> {
+    let text = |field: &str| {
+        row[field]
+            .as_str()
+            .filter(|text| !text.trim().is_empty() && text.chars().nth(300).is_none())
+            .map(terminal_safe_string)
+            .ok_or_else(|| CkError::Message(format!("missing or invalid model {field} for {id}")))
+    };
+    Ok(Model {
+        id: id.into(),
+        name: text("name")?,
+        publisher: text("publisher")?,
+        english_only: row["languages"].as_array().map_or(
+            id == GTE_EMBEDDING,
+            |languages| matches!(languages.as_slice(), [language] if language == "en"),
+        ),
+        languages: row["languages"].as_array().map_or(0, Vec::len),
+        download_bytes: download_bytes(id, row)?,
+    })
+}
+
+fn download_bytes(id: &str, model: &Value) -> Result<Option<u64>, CkError> {
+    match model["install_state"].as_str() {
+        Some("installed") => Ok(None),
+        Some("not_installed" | "stale") => {
+            Ok(Some(model["download_bytes"].as_u64().ok_or_else(|| {
+                CkError::Message(format!("missing model download size for {id}"))
+            })?))
+        }
+        _ => Err(CkError::Message(format!(
+            "unrecognized install state for {id}"
+        ))),
+    }
 }

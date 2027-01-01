@@ -22,6 +22,9 @@ mod setup_terminal;
 
 const FIXTURE: &str = "CK_CONNECT_TEST_SERVICE";
 const BEFORE: &str = r#"{"packages":["npm:@cortexkit/pi-magic-context"],"preserved":true}"#;
+const OPENCODE_BEFORE: &str = r#"{"plugins":["@cortexkit/aft-opencode"],"preserved":true}"#;
+const SERVICE_PROGRAM: &str = "OpenCode's own program";
+const SERVICE_ARG: &str = "a literal 'argument'; $HOME";
 const PRIVATE: &str = "private-folder-or-chat-text";
 const DIGEST: &str = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const CHECK_MESSAGE: &str =
@@ -147,6 +150,96 @@ impl Drop for Rig {
 fn json_reply(output: &Output) -> Value {
     serde_json::from_slice(&output.stdout)
         .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&output.stderr)))
+}
+
+fn open_code_service(rig: &Rig) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = rig.root.path();
+    let folder = root.join("opencode");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("opencode.jsonc"), OPENCODE_BEFORE).unwrap();
+    let program = root.join(SERVICE_PROGRAM);
+    fs::write(
+        &program,
+        r#"#!/bin/sh
+test "$#" -eq 3 && test "$1" = service || exit 1
+test "$3" = "a literal 'argument'; \$HOME" || exit 2
+test "$XDG_STATE_HOME" = "$HOME/state" || exit 3
+case "$2" in
+  stop) printf '%s\n' stop >> "$HOME/service-actions"; : > "$HOME/service-stopped" ;;
+  start) printf '%s\n' start >> "$HOME/service-actions"; /bin/rm "$HOME/service-stopped" ;;
+  *) exit 4 ;;
+esac
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+    folder.join("opencode.jsonc")
+}
+
+#[test]
+fn connect_service_stop_passes_literal_argv_and_restarts_after_a_failure() {
+    let rig = Rig::start("personal.ensure_profile", "refuse");
+    let settings = open_code_service(&rig);
+    fs::write(rig.root.path().join("delay-service-stop"), "").unwrap();
+    let output = rig.ck(&["opencode", "--yes"]);
+    assert_eq!(output.status.code(), Some(4), "{output:?}");
+    let reply = json_reply(&output);
+    assert_eq!(reply["code"], "move_refused");
+    assert!(
+        !reply["notices"]
+            .to_string()
+            .contains("still running in the background"),
+        "{reply}"
+    );
+    assert_eq!(fs::read_to_string(settings).unwrap(), OPENCODE_BEFORE);
+    assert_eq!(
+        fs::read_to_string(rig.root.path().join("service-actions")).unwrap(),
+        "stop\nstart\n"
+    );
+    assert_eq!(rig.journal()["restart_services"], Value::Null);
+}
+
+#[test]
+fn connect_service_restart_survives_a_killed_connect() {
+    let rig = Rig::start("personal.ensure_profile", "hold_after_stop");
+    open_code_service(&rig);
+    let mut child = rig
+        .command()
+        .args(["connect", "opencode", "--yes"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let started = Instant::now();
+    while !rig.root.path().join("profile-before-kill").exists() {
+        if started.elapsed() > Duration::from_secs(10) || child.try_wait().unwrap().is_some() {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("connect did not reach profile creation after stopping OpenCode");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert_eq!(
+        fs::read_to_string(rig.root.path().join("service-actions")).unwrap(),
+        "stop\n"
+    );
+    assert!(rig.journal()["restart_services"][0]["start"].is_array());
+
+    let output = rig
+        .command()
+        .args(["disconnect", "opencode", "--yes", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(4), "{output:?}");
+    assert_eq!(
+        fs::read_to_string(rig.root.path().join("service-actions")).unwrap(),
+        "stop\nstart\n"
+    );
+    assert_eq!(rig.journal()["restart_services"], Value::Null);
 }
 
 #[test]
@@ -420,6 +513,7 @@ struct State {
     checked: bool,
     settings_approved: bool,
     removal_probes: usize,
+    service_stop_probes: usize,
 }
 
 async fn serve(
@@ -494,6 +588,17 @@ async fn serve(
             };
             let first_fault =
                 method == fail_method && !std::mem::replace(&mut state.borrow_mut().fired, true);
+            if first_fault && mode == "hold_after_stop" {
+                assert!(root.join("service-stopped").exists());
+                fs::write(root.join("profile-before-kill"), "").unwrap();
+                std::future::pending::<()>().await;
+            }
+            if method == "personal.apps" {
+                fs::write(root.join("apps-asked"), "").unwrap();
+                if root.join("apps-silent").exists() {
+                    std::future::pending::<()>().await;
+                }
+            }
             if first_fault && mode == "human_refusal" {
                 (
                     FrameType::Error,
@@ -616,6 +721,7 @@ fn make_control_reply(
             ("thalamus-harness", &["personal.apps", "personal.ensure_profile", "personal.check_app"]),
         ].into_iter().map(|(id, methods)| json!({
             "module_id": id,
+            "module_version": if id == "thalamus-harness" && !root.join("old-harness-part").exists() { "0.1.9" } else { "0.1.8" },
             "roles": [{"role":"management_surface", "config_schema":{}, "observability":[], "identity_scope":[],
                 "operations": methods.iter().filter(|method| {
                     **method != "project.ensure_unmanaged" || !root.join("old-projects-part").exists()
@@ -709,6 +815,41 @@ fn make_reply(
         }
     }
     let result = match method {
+        "personal.apps" if root.join(SERVICE_PROGRAM).is_file() => {
+            if params["env"].is_object() {
+                let expected = if root.join("old-harness-part").exists() {
+                    Value::Null
+                } else {
+                    json!(root.join("state"))
+                };
+                assert_eq!(params["env"]["XDG_STATE_HOME"], expected);
+            }
+            let program = root.join(SERVICE_PROGRAM);
+            let stopped = root.join("service-stopped").exists();
+            if stopped {
+                state.service_stop_probes += 1;
+            }
+            let delayed =
+                root.join("delay-service-stop").exists() && state.service_stop_probes <= 2;
+            let running = if stopped && !delayed {
+                json!([])
+            } else {
+                json!([{
+                    "pid":4711,"kind":"service","folder":root.join("workshop"),"busy":false,
+                    "stop":[program,"service","stop",SERVICE_ARG],"start":[program,"service","start",SERVICE_ARG]
+                }])
+            };
+            json!({"apps":[{"harness":"opencode2", "version":"2.0.0", "config_dir":root.join("opencode"), "supported":true,
+                "entry":{"file":root.join("opencode/opencode.jsonc"),"key":"plugins","value":root.join("cortexkit/thalamus-harness/personal/app/opencode2")},
+                "running":running,
+            }]})
+        }
+        "personal.apps" if root.join("apps-refused").exists() => {
+            return (
+                FrameType::Error,
+                json!({"code":"unknown_method","message":"not known here"}),
+            );
+        }
         "personal.apps" => {
             let running = if root.join("hold-app-open").exists() {
                 state.removal_probes += 1;
@@ -738,6 +879,19 @@ fn make_reply(
             json!({"report":{"settings":{},"choices":{"apps":[],"projects":[]},"nightly":[]}})
         }
         "app_move.settings" => rules::fixture_report(root, params["move_id"].is_string()),
+        "models.catalog" if root.join("processor-catalog.json").exists() => {
+            assert_eq!(params, &json!({"runnable_here":true}));
+            serde_json::from_slice(&fs::read(root.join("processor-catalog.json")).unwrap()).unwrap()
+        }
+        "models.download" if root.join("processor-catalog.json").exists() => {
+            assert_eq!(params, &json!({"catalog_id":"bekko-embedding-a25m"}));
+            fs::write(root.join("processor-download"), "bekko-embedding-a25m").unwrap();
+            json!({"job_id":"processor-model"})
+        }
+        "model.status" if root.join("processor-download").exists() => {
+            assert_eq!(params, &json!({"job_id":"processor-model"}));
+            json!({"state":"committed"})
+        }
         // No engine for this computer, so the old search stays as it is.
         "models.catalog" => json!({"models":[]}),
         "app_move.report" if root.join("unmoved-chats").exists() => json!({"left":[

@@ -264,7 +264,7 @@ impl App {
             platform::show_error(&message);
         }
         if show_menu {
-            self.tray.tray.show_menu();
+            self.tray.show_menu();
         }
         Ok(Some(pace(menu_open, self.busy())))
     }
@@ -462,6 +462,15 @@ impl NativeTray {
 
     fn menu_requested(&self) -> bool {
         self.icon_clicked.try_iter().count() > 0
+    }
+
+    fn show_menu(&self) {
+        // The person may have changed the scale since the menu was last open.
+        #[cfg(windows)]
+        if let Err(error) = native_menu::fit_dots(&self.menu, &self.view.items, platform::dpi()) {
+            warn(&format!("the menu's dots don't fit the display: {error}"));
+        }
+        self.tray.show_menu();
     }
 
     fn render(&mut self, view: MenuModel) -> io::Result<()> {
@@ -1023,8 +1032,13 @@ mod platform {
     use std::{cell::RefCell, ptr::null_mut, sync::atomic::AtomicU32};
 
     use windows_sys::Win32::{
-        Foundation::{HWND, LPARAM, LRESULT, WPARAM},
+        Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM},
+        Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTOPRIMARY},
         System::Threading::GetCurrentThreadId,
+        UI::HiDpi::{
+            GetDpiForMonitor, SetProcessDpiAwarenessContext, SetThreadDpiAwarenessContext,
+            DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, MDT_EFFECTIVE_DPI,
+        },
         UI::WindowsAndMessaging::{
             CallNextHookEx, DispatchMessageW, GetMessageW, GetSystemMetrics, KillTimer,
             MessageBoxW, PostThreadMessageW, SetDlgItemTextW, SetTimer, SetWindowsHookExW,
@@ -1125,6 +1139,21 @@ mod platform {
     }
 
     pub fn run(mut step: impl FnMut(Seen) -> io::Result<Option<Duration>>) -> io::Result<()> {
+        // For a program that doesn't say that it handles the display's scale itself,
+        // Windows draws the menu and the dialogs at 100 % and stretches the picture,
+        // which blurs the letters. This has to come before the first window. The
+        // resources from the build script have no place for the same entry in a manifest.
+        // Where Windows has settled the scale for the program already, as for every one
+        // that a service starts, this thread can still choose. All windows are its own.
+        // SAFETY: The value is one of the constants that Windows defines for these calls.
+        let own_scale = unsafe {
+            let scale = DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2;
+            SetProcessDpiAwarenessContext(scale) != 0
+                || !SetThreadDpiAwarenessContext(scale).is_null()
+        };
+        if !own_scale {
+            warn("the menu may look blurred: Windows keeps its scale for this program");
+        }
         // SAFETY: The metric has no pointer arguments or caller-owned state.
         if unsafe { GetSystemMetrics(SM_CMONITORS) } == 0 {
             warn("No display for the CortexKit menu");
@@ -1180,6 +1209,50 @@ mod platform {
         // SAFETY: The timer was allocated for this thread and is no longer needed.
         unsafe { KillTimer(null_mut(), timer) };
         result
+    }
+
+    /// The dots per inch of the main display, which is the one with the tray.
+    pub fn dpi() -> u32 {
+        let (mut across, mut down) = (0, 0);
+        // SAFETY: Both numbers are writable. Windows always has a main display to name.
+        let result = unsafe {
+            GetDpiForMonitor(
+                MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY),
+                MDT_EFFECTIVE_DPI,
+                &mut across,
+                &mut down,
+            )
+        };
+        if result == 0 {
+            across
+        } else {
+            96
+        }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn app_draws_at_the_scale_of_the_display_from_its_first_window() {
+        use windows_sys::Win32::UI::HiDpi::{
+            AreDpiAwarenessContextsEqual, GetThreadDpiAwarenessContext,
+        };
+        // SAFETY: Neither call takes a pointer to anything.
+        let own_scale = || unsafe {
+            AreDpiAwarenessContextsEqual(
+                GetThreadDpiAwarenessContext(),
+                DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+            ) != 0
+        };
+        // Don't ask for it before `run`. The first question about a program's scaling
+        // settles it, and Windows then refuses the change.
+        // The first step makes the tray's window. Without a display there is none.
+        let mut at_first_step = None;
+        run(|_| {
+            at_first_step = Some(own_scale());
+            Ok(None)
+        })
+        .unwrap();
+        assert!(at_first_step.unwrap_or_else(own_scale));
     }
 
     pub fn theme() -> Theme {

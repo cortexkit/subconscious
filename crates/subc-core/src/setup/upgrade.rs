@@ -2699,6 +2699,21 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
             &mut *self.runner,
             super::upgrade_executor::RESTART_COMPLETION_TIMEOUT,
         )?;
+        // Somebody whose desktop logs in by itself has a closed keyring, and the vault
+        // can't read its key then. Everything else can still be updated.
+        let mut vault = super::apply::vault::Auth {
+            program: &auth,
+            runner: &mut *self.runner,
+            wait: std::thread::sleep,
+        };
+        if vault.key_store_is_closed() {
+            let detail = format!(
+                "This computer's {} isn't open, so the message bus could not be given its keys. Log out, log in with your password, then run ck setup",
+                if cfg!(target_os = "macos") { "keychain" } else { "keyring" }
+            );
+            self.lines.completed(detail.clone());
+            return Ok((false, detail));
+        }
         let (changed, detail) = super::message_plane::grant_keys(&auth, &mut *self.runner)?;
         self.lines.completed(detail.clone());
         let installed = self

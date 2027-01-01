@@ -116,7 +116,7 @@ mod store_snapshot;
 mod synapse;
 pub(crate) use store_snapshot::{canonical_store_file, open_store_reader};
 #[doc(hidden)]
-pub use synapse::SynapseBackendCheck;
+pub use synapse::{marked_search_embedding, SynapseBackendCheck};
 pub(crate) mod systemd_unit;
 #[cfg(test)]
 mod test_downloads;

@@ -134,7 +134,7 @@ impl LeftOver {
             Self::Confirm(_) => "CortexKit can't ask whether it's you on this computer, so nobody can confirm anything here.",
             Self::Protection { app } => return sentence(without_protection(*app)),
             Self::Limits => return sentence(WITHOUT_LIMITS),
-            Self::PowerShell => "Fonsos can't run commands on this computer.",
+            Self::PowerShell => "CortexKit can't keep your Fonsos' commands within their limits on this computer.",
             Self::SafetyLevel => "No safety level is chosen yet, so only each module's own settings limit what your Fonsos do.",
             Self::SettingsProtection => "Settings protection isn't on yet.",
             Self::RecoveryKey(RecoveryKey::ChangePending) => "A recovery key change isn't finished yet.",

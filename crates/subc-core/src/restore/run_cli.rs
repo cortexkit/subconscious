@@ -47,7 +47,12 @@ pub(super) async fn begin(
         return Err(unknown_run());
     }
     crate::cli_output::println!("CortexKit is bringing the backup back. You can close this terminal: it goes on. To stop it, run ck restore --stop {}.", one_line(&reply.run));
-    follow(host, &reply.run, Some((recovery, 0))).await
+    follow(
+        host,
+        &reply.run,
+        Some(recovery_key::Questions::new(recovery)),
+    )
+    .await
 }
 
 pub(super) async fn action(
@@ -60,13 +65,12 @@ pub(super) async fn action(
         Action::Status { id, json } => status_command(host, id.as_deref(), json).await,
         Action::Continue(run) => {
             let status = known_run(host, &run).await?;
-            let key = continue_key(&status)?;
-            let supplied = u8::from(key.is_some());
-            if let Some(reason) = key {
-                recovery.supply(host, reason).await?;
+            let mut questions = recovery_key::Questions::new(recovery);
+            if let Some(key) = continue_key(&status)? {
+                questions.ask(host, &run, key, None).await?;
             }
             resume(host, &run).await?;
-            follow(host, &run, Some((recovery, supplied))).await
+            follow(host, &run, Some(questions)).await
         }
         Action::Stop(run) => {
             let current = known_run(host, &run).await?;
@@ -176,7 +180,7 @@ fn running_status(run: &RestoreRunStatus) -> String {
     text
 }
 
-fn continue_key(status: &RestoreRunStatus) -> Result<Option<Refusal>, Refusal> {
+fn continue_key(status: &RestoreRunStatus) -> Result<Option<recovery_key::Key>, Refusal> {
     if !status.changed
         && !status.undoing
         && causes(status).any(|(_, cause)| {
@@ -188,13 +192,18 @@ fn continue_key(status: &RestoreRunStatus) -> Result<Option<Refusal>, Refusal> {
     {
         return Err(Refusal::new("new_plan_needed", "Nothing changed on this computer. Make a new restore plan to check what would be lost now."));
     }
-    Ok(causes(status)
-        .find(|(_, cause)| recovery_key::needed(&cause.code))
-        .map(|(_, key)| {
-            let mut reason = recovery_key::needed_refusal(&key.code);
-            reason.causes = causes(status).map(|(_, cause)| cause.clone()).collect();
-            reason
-        }))
+    let all = || causes(status).map(|(_, cause)| cause.clone()).collect();
+    if let Some((_, key)) = causes(status).find(|(_, cause)| recovery_key::needed(&cause.code)) {
+        let mut reason = recovery_key::needed_refusal(&key.code);
+        reason.causes = all();
+        return Ok(Some(recovery_key::Key::Account(reason)));
+    }
+    // The other parts still go on after the vault's refusal. Until they are done, an
+    // answer wouldn't start the vault's part again.
+    if status.state == RestoreStatusState::Running {
+        return Ok(None);
+    }
+    Ok(causes(status).find_map(|(_, cause)| recovery_key::Key::earlier(cause, all())))
 }
 
 async fn resume(host: &Local, run: &str) -> Result<(), Refusal> {
@@ -287,7 +296,7 @@ async fn ended(
 async fn follow(
     host: &Local,
     run: &str,
-    mut recovery: Option<(&recovery_key::Prompt, u8)>,
+    mut recovery: Option<recovery_key::Questions<'_>>,
 ) -> Result<i32, Refusal> {
     let mut said = BTreeMap::<String, String>::new();
     let mut back = BTreeSet::new();
@@ -325,29 +334,22 @@ async fn follow(
     loop {
         let (status, state) = ended(host, run, &mut show).await?;
         let ending = ending(&host.root, run, &status, &state);
-        if let Some((prompt, supplied)) = &mut recovery {
-            // A vault that forgets an accepted key gets one more try in this command.
-            if prompt.is_terminal()
-                && *supplied < 2
-                && matches!(
-                    state,
-                    RestoreStatusState::Stopped | RestoreStatusState::Partial
-                )
-            {
-                if let Some(current) = status.run.as_ref().filter(|current| current.run == run) {
-                    if let Ok(Some(key)) = continue_key(current) {
-                        match prompt
-                            .supply_with_ending(host, key, Some(ending.clone()))
-                            .await
-                        {
-                            Ok(()) => {
-                                *supplied += 1;
-                                resume(host, run).await?;
-                                continue;
-                            }
-                            Err(error) => eprintln!("{error}"),
-                        }
+        if let Some(questions) = &mut recovery {
+            let current = status.run.as_ref().filter(|current| {
+                current.run == run
+                    && matches!(
+                        state,
+                        RestoreStatusState::Stopped | RestoreStatusState::Partial
+                    )
+            });
+            let key = current.and_then(|current| continue_key(current).ok().flatten());
+            if let Some(key) = key.filter(|key| questions.may_ask(key)) {
+                match questions.ask(host, run, key, Some(ending.clone())).await {
+                    Ok(()) => {
+                        resume(host, run).await?;
+                        continue;
                     }
+                    Err(error) => eprintln!("{error}"),
                 }
             }
         }
@@ -413,6 +415,9 @@ fn name(module: &str) -> String {
 /// A cause in words, as far as `ck` has some for it. `row` is the part that didn't
 /// come back; a cause of `ck` itself doesn't always name it.
 fn reason(row: Option<&str>, cause: &Cause) -> String {
+    if let Some(sentence) = recovery_key::earlier_needed(cause) {
+        return sentence;
+    }
     let owner = cause.module.as_deref().unwrap_or(CAUSE_OWNER);
     let text = |key| match cause.values.get(key) {
         Some(subc_control::restore::CauseValue::Thing { id, .. }) => Some(one_line(id)),

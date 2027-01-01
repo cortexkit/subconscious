@@ -13,6 +13,8 @@ pub use commands::{
     Close, CurrentStep, List, RecordRequest, StepSummary, Summary, WindowResult, RECORD_HELP,
 };
 pub use revert::{Outcome as RevertOutcome, RevertResult};
+#[doc(hidden)]
+pub use undo::local_time;
 pub use undo::{UndoAction, UndoAnswer, UndoProgress, UndoReport, UndoRequest, UndoStep};
 
 use std::{

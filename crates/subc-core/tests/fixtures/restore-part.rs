@@ -22,6 +22,10 @@
 //! `slow-<phase>-<module>` makes it take longer, and `backup` holds what the
 //! backup has. `lost-in-account` keeps the lost computer in the account, and with
 //! `wrong-key-engram` a real vault hears that the typed recovery key is wrong.
+//! `earlier-key-claustrum` makes the vault's own step ask for an earlier recovery key;
+//! it holds the name of the recorded refusal. The step then leaves `vault-asks`, which
+//! stands for what the vault remembers until it restarts, so a test that deletes the file
+//! restarts the vault. With `forgetful-vault` it never remembers.
 //! Everything it does is appended to `log`, so the test can see whether two
 //! programs ever wrote at once.
 
@@ -110,12 +114,102 @@ fn main() {
     }
 }
 
+/// What the real vault's command printed in this case, and its exit code.
+fn recorded(name: &str) -> (String, i32) {
+    let cases: Vec<Value> =
+        serde_json::from_str(include_str!("restore-key-earlier-v1/cases.json")).unwrap();
+    let case = cases.iter().find(|case| case["case"] == name).unwrap();
+    (
+        case["stdout"].as_str().unwrap().to_owned(),
+        case["exit"].as_i64().unwrap() as i32,
+    )
+}
+
+/// The words of an earlier key for this run, or, without words, to go on without it.
+fn earlier_key(run: &str, words: Option<&str>) -> i32 {
+    let fixture = root().join("fixture");
+    let what = if words.is_some() {
+        "earlier_key"
+    } else {
+        "earlier_skip"
+    };
+    let asked = fs::read_to_string(fixture.join("vault-asks"));
+    if asked.ok().as_deref() != Some(run) {
+        log("vault", what, "forgot");
+        println!(r#"{{"result":"refused","code":"recovery_unavailable"}}"#);
+        return 1;
+    }
+    let names_the_key = flag("earlier", "key", "claustrum").as_deref() == Some("earlier_with_id");
+    let right = words == Some(include_str!("restore-words.txt"));
+    let case = match words {
+        Some(words) if words.contains("incorrect") => {
+            log("vault", what, "wrong");
+            println!(r#"{{"result":"refused","code":"recovery_key_wrong"}}"#);
+            return 1;
+        }
+        Some(_) if !right && names_the_key => {
+            log("vault", what, "other");
+            "wrong_second_key"
+        }
+        Some(_) => {
+            fs::write(
+                fixture.join("earlier-given"),
+                if right { "right" } else { "other" },
+            )
+            .unwrap();
+            log("vault", what, "accepted");
+            "accepted_second_key"
+        }
+        None => {
+            fs::write(fixture.join("earlier-given"), "skipped").unwrap();
+            log("vault", what, "accepted");
+            "skip"
+        }
+    };
+    let (stdout, exit) = recorded(case);
+    print!("{stdout}");
+    exit
+}
+
+/// The vault's own step in a backup that opens with an earlier key.
+fn earlier_step(refusal: &str, phase: &str, run: &str) -> Answer {
+    let fixture = root().join("fixture");
+    let given = fs::read_to_string(fixture.join("earlier-given")).unwrap_or_default();
+    let case = match given.as_str() {
+        "right" => {
+            log("claustrum", phase, "has_key");
+            return if phase == "check" {
+                Answer::new(AnswerResult::WouldPlace, "It would work.")
+            } else {
+                Answer::new(AnswerResult::Placed, "The sign-ins and keys are back.")
+            };
+        }
+        "skipped" => {
+            log("claustrum", phase, "skipped");
+            "nothing_after_skip"
+        }
+        _ => {
+            // Words that the backup didn't open with are forgotten.
+            let _ = fs::remove_file(fixture.join("earlier-given"));
+            if !fixture.join("forgetful-vault").exists() {
+                fs::write(fixture.join("vault-asks"), run).unwrap();
+            }
+            log("claustrum", phase, "needs_key");
+            refusal
+        }
+    };
+    serde_json::from_str(&recorded(case).0).unwrap()
+}
+
 fn restore_key(args: &[OsString]) -> i32 {
     use std::io::Read as _;
 
     const WORDS: &str = include_str!("restore-words.txt");
-    if args != ["restore-key", "--stdin"]
-        || std::env::var("FIXTURE_VAULT_ENV").as_deref() != Ok("from the service settings")
+    let args: Vec<_> = args.iter().map(|arg| arg.to_str().unwrap()).collect();
+    if !matches!(
+        *args,
+        ["restore-key", "--stdin"] | ["restore-key", "--stdin" | "--skip", "--run", _]
+    ) || std::env::var("FIXTURE_VAULT_ENV").as_deref() != Ok("from the service settings")
         || std::env::vars_os().any(|(name, value)| {
             [name, value]
                 .iter()
@@ -124,8 +218,15 @@ fn restore_key(args: &[OsString]) -> i32 {
     {
         return 2;
     }
+    if let ["restore-key", "--skip", _, run] = *args {
+        return earlier_key(run, None);
+    }
     let mut input = String::new();
     std::io::stdin().read_to_string(&mut input).unwrap();
+    if let ["restore-key", "--stdin", _, run] = *args {
+        eprintln!("fixture vault output must not reach the terminal");
+        return earlier_key(run, Some(&input));
+    }
     let accepted = input == WORDS;
     log(
         "vault",
@@ -295,6 +396,11 @@ async fn answer(
     {
         log(module, phase, "needs_key");
         return Answer::refused("needs_recovery_key", "This needs your recovery key.");
+    }
+    if matches!(phase, "check" | "place") {
+        if let Some(refusal) = flag("earlier", "key", module) {
+            return earlier_step(&refusal, phase, run.unwrap());
+        }
     }
     match phase {
         "here" => {

@@ -7,7 +7,7 @@ use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    journal::{self, durable, id, Action, Liveness, Owner, Record, Snapshot, State},
+    journal::{self, durable, id, Action, Liveness, Owner, Record, Role, Snapshot, State},
     permissions,
     sweep::{closed_by_sweep, EXPIRED},
     update::{ChangeAction, ChangeState, UpdateMetadata},
@@ -48,6 +48,10 @@ pub struct UndoAnswer {
     pub json: String,
     pub text: String,
     pub exit: i32,
+    /// Whether the plugin that CortexKit gives to a person's own apps went back
+    /// with this undo. Only the `ck` that asked reads it, and nobody prints it.
+    #[serde(default)]
+    pub app_plugin_went_back: bool,
 }
 
 impl From<&UndoReport> for UndoAnswer {
@@ -56,6 +60,7 @@ impl From<&UndoReport> for UndoAnswer {
             json: serde_json::to_string(report).expect("an undo report is plain data"),
             text: report.human(),
             exit: report.exit(),
+            app_plugin_went_back: report.app_plugin_went_back,
         }
     }
 }
@@ -205,6 +210,8 @@ pub struct UndoReport {
     message: Option<String>,
     #[serde(skip)]
     abandoned: bool,
+    #[serde(skip)]
+    app_plugin_went_back: bool,
     #[serde(skip)]
     exit: i32,
 }
@@ -561,6 +568,7 @@ impl UndoReport {
             app_unchanged: None,
             message: None,
             abandoned: false,
+            app_plugin_went_back: false,
             exit: 0,
         }
     }
@@ -766,6 +774,12 @@ impl UndoReport {
                     );
                 } else {
                     self.message = result.report.message;
+                    let part = setup::Component::Thalamus.module_id();
+                    self.app_plugin_went_back = newest.snapshot.steps.iter().any(|entry| {
+                        entry.step.role == Some(Role::Binary)
+                            && entry.step.module.as_deref() == part
+                            && self.restored.contains(&entry.step.target)
+                    });
                     match result.app {
                         Some(UndoApp::Removed(version)) => self.waiting_app_removed = Some(version),
                         Some(UndoApp::Unchanged(version)) => self.app_unchanged = Some(version),
@@ -1009,7 +1023,7 @@ fn confirm_forget(prompt: &str) -> Result<(), String> {
     }
 }
 
-pub(super) fn local_time(ms: u64) -> String {
+pub fn local_time(ms: u64) -> String {
     i64::try_from(ms)
         .ok()
         .and_then(DateTime::from_timestamp_millis)

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.70
+
+- No change in behaviour: its dependencies are newer.
+
 ## 0.9.69
 
 - Setup choice lists and checklists can show a short explanation under each row.

@@ -55,6 +55,10 @@ struct Work {
 }
 
 impl<T: Transport, P> OwnAppsParts for Live<'_, T, P> {
+    fn service_environment(&self) -> bool {
+        self.wire.service_environment()
+    }
+
     fn note_failure(&mut self, step: super::journal::Step, error: &Refusal) {
         self.wire.note_failure(step, error);
     }
@@ -99,9 +103,9 @@ impl<T: Transport, P: Presentation> SettingsParts for Live<'_, T, P> {
             survey.small_model |= aft_has_small_model(&read_doc(&self.current_file(AFT)?)?);
         }
         if survey.small_model {
-            survey.engine_size = engine::pair(&mut self.wire)
+            survey.engine = engine::models(&mut self.wire)
                 .await?
-                .map(|pair| crate::setup::presentation::rough_size(engine::bytes(pair)));
+                .map(|models| models.offer());
         }
         Ok(survey)
     }
@@ -688,7 +692,7 @@ impl<T: Transport, P: Presentation> Live<'_, T, P> {
         if !matches!(search, Search::LocalEngine) {
             return Ok(search);
         }
-        let result = match engine::pair(&mut self.wire).await {
+        let result = match engine::models(&mut self.wire).await {
             Ok(Some(models)) => engine::download(&mut self.wire, self.ui, models).await,
             Ok(None) => {
                 if self.setup_search {

@@ -1,6 +1,8 @@
-//! Ask only when the backup or the confirmed run needs the account's key.
+//! Ask only when the backup or the confirmed run needs the account's key, or when
+//! the vault's part of the backup needs an earlier one.
 
 use std::{
+    ffi::OsString,
     io::{self, IsTerminal, Write},
     path::{Path, PathBuf},
     sync::Mutex,
@@ -15,6 +17,7 @@ use crossterm::{
     terminal,
 };
 use serde::Deserialize;
+use subc_control::restore::{Cause, CauseValue};
 use subc_daemon::daemon_config;
 
 use super::{host::Local, program, Refusal};
@@ -32,6 +35,19 @@ const STOPPED: &str =
     "Nothing was changed. Run this command again when you have your recovery key.";
 const NEEDED: &str = "This needs your recovery key.";
 const TERMINAL_NEEDED: &str = "This needs your recovery key. Run ck restore in a terminal.";
+const EARLIER: &str = "recovery_key_earlier";
+const EARLIER_QUESTION: &str = "Type the 24 words of that key, or press Enter to go on without them. They aren't shown while you type.";
+const EARLIER_UNREADABLE: &str = "That isn't a recovery key. Check the 24 words and try again.";
+/// The vault can't compare the words with anything when the backup names no key.
+const EARLIER_DIDNT_OPEN: &str =
+    "Those words didn't open them. Keep them, and look for another recovery key.";
+const EARLIER_SKIP: &str =
+    "Go on without the sign-ins and keys? You sign in again afterwards. [y/N] ";
+const EARLIER_STOPPED: &str =
+    "The restore stays stopped. Continue it when you have that key, or to go on without it.";
+const EARLIER_AGAIN: &str =
+    "The vault couldn't take your answer now. CortexKit tries that part again and then asks once more.";
+const TRIES: u8 = 3;
 
 pub(super) fn needed(code: &str) -> bool {
     matches!(code, "needs_recovery_key" | "recovery_key_wrong")
@@ -39,6 +55,60 @@ pub(super) fn needed(code: &str) -> bool {
 
 pub(super) fn needed_refusal(code: &str) -> Refusal {
     Refusal::new(code, NEEDED)
+}
+
+/// The key that a stopped run waits for.
+pub(super) enum Key {
+    Account(Refusal),
+    Earlier { reason: Refusal, id: Option<String> },
+}
+
+impl Key {
+    /// The key that `cause` asks for. `causes` are all those of the run.
+    pub(super) fn earlier(cause: &Cause, causes: Vec<Cause>) -> Option<Self> {
+        let mut reason = Refusal::new(EARLIER, "");
+        reason.message = earlier_needed(cause)?.into();
+        reason.causes = causes;
+        Some(Self::Earlier {
+            reason,
+            id: earlier_id(cause).map(str::to_owned),
+        })
+    }
+}
+
+/// The key's public ID. A backup doesn't always say it.
+fn earlier_id(cause: &Cause) -> Option<&str> {
+    match cause.values.get("needs_key_id") {
+        Some(CauseValue::Thing { id, .. })
+            if id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit()) =>
+        {
+            Some(id)
+        }
+        _ => None,
+    }
+}
+
+fn opens_with(id: Option<&str>) -> String {
+    let id = id.map_or_else(String::new, |id| format!(" (ID {id})"));
+    format!("The sign-ins and keys in this backup open with an earlier recovery key{id}.")
+}
+
+/// What a person reads where nobody can type the key.
+pub(super) fn earlier_needed(cause: &Cause) -> Option<String> {
+    (cause.code == EARLIER).then(|| {
+        format!(
+            "{} Run ck restore --continue in a terminal to type it, or to go on without it.",
+            opens_with(earlier_id(cause))
+        )
+    })
+}
+
+fn belongs_to_another(id: Option<&str>) -> String {
+    let wanted = id.map_or_else(
+        || "the earlier one".to_owned(),
+        |id| format!("the key with the ID {id}"),
+    );
+    format!("These words belong to another recovery key. Keep them, and look for {wanted}.")
 }
 
 fn advice(refusal: Refusal, message: &'static str) -> Refusal {
@@ -112,10 +182,14 @@ enum Code {
     RecoveryUnavailable,
 }
 
-fn submit(program: &Path, env: &[(String, String)], words: Secret, limit: Duration) -> Reply {
-    let args = ["restore-key".into(), "--stdin".into()];
-    let Some((output, exit)) = program::output(program, &args, env, limit, Some(words), MAX_BYTES)
-    else {
+fn submit(
+    program: &Path,
+    args: &[OsString],
+    env: &[(String, String)],
+    words: Option<Secret>,
+    limit: Duration,
+) -> Reply {
+    let Some((output, exit)) = program::output(program, args, env, limit, words, MAX_BYTES) else {
         return UNAVAILABLE;
     };
     let line = output.as_bytes();
@@ -161,17 +235,38 @@ fn submit(program: &Path, env: &[(String, String)], words: Secret, limit: Durati
     }
 }
 
-async fn vault_for(host: &Local) -> Option<(PathBuf, Vec<(String, String)>)> {
+struct Vault {
+    program: PathBuf,
+    env: Vec<(String, String)>,
+}
+
+impl Vault {
+    /// The words of the account's key, or, with a run, those of an earlier key for that
+    /// run. Without words, the run goes on without what an earlier key would open.
+    async fn tell(&self, run: Option<&str>, words: Option<Secret>) -> Reply {
+        let way = if words.is_some() { "--stdin" } else { "--skip" };
+        let mut args = vec![OsString::from("restore-key"), way.into()];
+        if let Some(run) = run {
+            args.extend(["--run".into(), run.into()]);
+        }
+        let (program, env) = (self.program.clone(), self.env.clone());
+        tokio::task::spawn_blocking(move || submit(&program, &args, &env, words, HELPER_LIMIT))
+            .await
+            .unwrap_or(UNAVAILABLE)
+    }
+}
+
+async fn vault_for(host: &Local) -> Option<Vault> {
     let description = host.client.server_describe().await.ok()?;
     let config = daemon_config::load(&description.config_path?).ok()??;
     let entry = config
         .modules
         .into_iter()
         .find(|module| module.module_id == "claustrum")?;
-    Some((
-        vault::program_path(&host.root),
-        for_service(entry.env, &host.connection)?,
-    ))
+    Some(Vault {
+        program: vault::program_path(&host.root),
+        env: for_service(entry.env, &host.connection)?,
+    })
 }
 
 /// `env` with the connection file of the service that this command talks to. The
@@ -194,6 +289,22 @@ pub(super) struct Prompt {
 struct Active {
     reason: Refusal,
     ending: Option<String>,
+    /// What a person reads who stops the question.
+    stopped: &'static str,
+}
+
+impl Active {
+    fn refusal(self) -> Refusal {
+        advice(self.reason, self.stopped)
+    }
+}
+
+/// What became of the question for an earlier key.
+enum Earlier {
+    Words,
+    Skipped,
+    /// The vault remembers only until it restarts that its step needs the key.
+    Forgotten,
 }
 
 impl Prompt {
@@ -217,19 +328,25 @@ impl Prompt {
     }
 
     pub(super) fn interrupted(&self) -> Option<Refusal> {
-        let Active { reason, ending } = self.cancelled()?;
+        let active = self.cancelled()?;
         // A signal drops the follower too, so it can't print the stopped run itself.
-        if let Some(ending) = ending {
+        if let Some(ending) = &active.ending {
             crate::cli_output::print(format_args!("{ending}"));
         }
-        Some(advice(reason, STOPPED))
+        Some(active.refusal())
+    }
+
+    fn stopped(&self) -> Refusal {
+        self.cancelled()
+            .expect("active recovery question")
+            .refusal()
     }
 
     pub(super) async fn supply(&self, host: &Local, reason: Refusal) -> Result<(), Refusal> {
         self.supply_with_ending(host, reason, None).await
     }
 
-    pub(super) async fn supply_with_ending(
+    async fn supply_with_ending(
         &self,
         host: &Local,
         reason: Refusal,
@@ -238,31 +355,156 @@ impl Prompt {
         if !self.terminal {
             return Err(advice(reason, TERMINAL_NEEDED));
         }
-        *self.active.lock().expect("recovery question") = Some(Active { reason, ending });
+        *self.active.lock().expect("recovery question") = Some(Active {
+            reason,
+            ending,
+            stopped: STOPPED,
+        });
         let result = self.ask(host).await;
-        self.active.lock().expect("recovery question").take();
+        self.cancelled();
+        result
+    }
+
+    async fn supply_earlier(
+        &self,
+        host: &Local,
+        run: &str,
+        reason: Refusal,
+        id: Option<&str>,
+        ending: Option<String>,
+    ) -> Result<Earlier, Refusal> {
+        if !self.terminal {
+            return Err(reason);
+        }
+        *self.active.lock().expect("recovery question") = Some(Active {
+            reason,
+            ending,
+            stopped: EARLIER_STOPPED,
+        });
+        let result = self.ask_earlier(host, run, id).await;
+        self.cancelled();
         result
     }
 
     async fn ask(&self, host: &Local) -> Result<(), Refusal> {
-        let (program, env) = vault_for(host).await.ok_or_else(unavailable)?;
-        for _ in 0..3 {
-            let Some(words) = read_words().await.map_err(|_| unavailable())? else {
-                let active = self.cancelled().expect("active recovery question");
-                return Err(advice(active.reason, STOPPED));
+        let vault = vault_for(host).await.ok_or_else(unavailable)?;
+        for _ in 0..TRIES {
+            let typed = read_words(&[QUESTION]).await.map_err(|_| unavailable())?;
+            let Typed::Words(words) = typed else {
+                return Err(self.stopped());
             };
-            let call = (program.clone(), env.clone());
-            let reply =
-                tokio::task::spawn_blocking(move || submit(&call.0, &call.1, words, HELPER_LIMIT))
-                    .await
-                    .unwrap_or(UNAVAILABLE);
-            match reply {
+            match vault.tell(None, Some(words)).await {
                 Reply::Accepted => return Ok(()),
                 Reply::Wrong => eprintln!("{WRONG}"),
                 Reply::Refused(code) => return Err(refusal(code)),
             }
         }
         Err(Refusal::new("recovery_key_wrong", STOPPED))
+    }
+
+    async fn ask_earlier(
+        &self,
+        host: &Local,
+        run: &str,
+        id: Option<&str>,
+    ) -> Result<Earlier, Refusal> {
+        let vault = vault_for(host).await.ok_or_else(unavailable)?;
+        let mut tries = 0;
+        while tries < TRIES {
+            let question = [&*opens_with(id), EARLIER_QUESTION];
+            let words = match read_words(&question).await.map_err(|_| unavailable())? {
+                Typed::Words(words) => Some(words),
+                Typed::Nothing => match goes_on_without().await.map_err(|_| unavailable())? {
+                    Some(true) => None,
+                    Some(false) => continue,
+                    None => return Err(self.stopped()),
+                },
+                Typed::Stopped => return Err(self.stopped()),
+            };
+            let accepted = match &words {
+                Some(_) => Earlier::Words,
+                None => Earlier::Skipped,
+            };
+            match vault.tell(Some(run), words).await {
+                Reply::Accepted => return Ok(accepted),
+                UNAVAILABLE => return Ok(Earlier::Forgotten),
+                Reply::Wrong => eprintln!("{EARLIER_UNREADABLE}"),
+                Reply::Refused("recovery_other_key") => eprintln!("{}", belongs_to_another(id)),
+                Reply::Refused(code) => return Err(refusal(code)),
+            }
+            tries += 1;
+        }
+        Err(Refusal::new(EARLIER, EARLIER_STOPPED))
+    }
+}
+
+/// What this command has asked for so far while it follows one run.
+pub(super) struct Questions<'a> {
+    prompt: &'a Prompt,
+    supplied: u8,
+    earlier: u8,
+    /// Whether the last answer about an earlier key was words that the vault took.
+    earlier_words: bool,
+    /// Whether the run went on only to let the vault know the question again.
+    refreshed: bool,
+}
+
+impl<'a> Questions<'a> {
+    pub(super) fn new(prompt: &'a Prompt) -> Self {
+        Self {
+            prompt,
+            supplied: 0,
+            earlier: 0,
+            earlier_words: false,
+            refreshed: false,
+        }
+    }
+
+    pub(super) fn may_ask(&self, key: &Key) -> bool {
+        self.prompt.is_terminal()
+            && match key {
+                // A vault that forgets an accepted key gets one more try in this command.
+                Key::Account(_) => self.supplied < 2,
+                Key::Earlier { .. } => self.earlier < TRIES,
+            }
+    }
+
+    /// Ask for the key. After `Ok` the run has to go on.
+    pub(super) async fn ask(
+        &mut self,
+        host: &Local,
+        run: &str,
+        key: Key,
+        ending: Option<String>,
+    ) -> Result<(), Refusal> {
+        let (reason, id) = match key {
+            Key::Account(reason) => {
+                self.prompt.supply_with_ending(host, reason, ending).await?;
+                self.supplied += 1;
+                return Ok(());
+            }
+            Key::Earlier { reason, id } => (reason, id),
+        };
+        if self.earlier_words && id.is_none() {
+            eprintln!("{EARLIER_DIDNT_OPEN}");
+        }
+        let id = id.as_deref();
+        let answer = self
+            .prompt
+            .supply_earlier(host, run, reason, id, ending)
+            .await?;
+        self.earlier_words = matches!(answer, Earlier::Words);
+        if matches!(answer, Earlier::Forgotten) {
+            if self.refreshed {
+                return Err(unavailable());
+            }
+            self.refreshed = true;
+            eprintln!("{EARLIER_AGAIN}");
+        } else {
+            self.refreshed = false;
+            self.earlier += 1;
+        }
+        Ok(())
     }
 }
 
@@ -299,23 +541,75 @@ fn paste(words: &mut Secret, text: String) -> bool {
     true
 }
 
-async fn read_words() -> io::Result<Option<Secret>> {
+async fn next_event() -> io::Result<Event> {
+    while !event::poll(Duration::ZERO)? {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    event::read()
+}
+
+/// Whether the person goes on without the sign-ins and keys. `None` if they stop.
+async fn goes_on_without() -> io::Result<Option<bool>> {
+    // Enough for "yes" and one letter that makes it something else. Recovery words that
+    // are typed or pasted here by mistake must not end up on the screen.
+    const MOST: usize = 4;
     let _hidden = Hidden::enter()?;
-    hidden_line(QUESTION)?;
+    let mut out = io::stderr();
+    write!(out, "{EARLIER_SKIP}")?;
+    out.flush()?;
+    let mut answer = String::new();
+    loop {
+        if let Event::Key(key) = next_event().await? {
+            let control = key.modifiers.contains(KeyModifiers::CONTROL);
+            match key.code {
+                _ if key.kind == KeyEventKind::Release => (),
+                KeyCode::Char('c' | 'd' | 'z') if control => {
+                    hidden_line("")?;
+                    return Ok(None);
+                }
+                KeyCode::Enter => break,
+                KeyCode::Char('j') if control => break,
+                KeyCode::Backspace => {
+                    if answer.pop().is_some() {
+                        write!(out, "\u{8} \u{8}")?;
+                    }
+                }
+                KeyCode::Char(ch) if ch.is_ascii_graphic() && !control && answer.len() < MOST => {
+                    answer.push(ch);
+                    write!(out, "{ch}")?;
+                }
+                _ => (),
+            }
+            out.flush()?;
+        }
+        tokio::task::yield_now().await;
+    }
+    hidden_line("")?;
+    Ok(Some(matches!(&*answer.to_ascii_lowercase(), "y" | "yes")))
+}
+
+enum Typed {
+    Words(Secret),
+    /// Enter on an empty line.
+    Nothing,
+    Stopped,
+}
+
+async fn read_words(question: &[&str]) -> io::Result<Typed> {
+    let _hidden = Hidden::enter()?;
+    for line in question {
+        hidden_line(line)?;
+    }
     // Leave room for the line ending without moving the secret to a new buffer.
     let mut words = Secret::with_capacity(MAX_BYTES);
     let mut continued_at = 0;
     let mut over_limit = false;
     loop {
-        if !event::poll(Duration::ZERO)? {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-            continue;
-        }
-        let fits = match event::read()? {
+        let fits = match next_event().await? {
             Event::Paste(text) => paste(&mut words, text),
             Event::Key(key) if key.kind != KeyEventKind::Release => match key.code {
                 KeyCode::Char('c' | 'd' | 'z') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                    return Ok(None)
+                    return Ok(Typed::Stopped)
                 }
                 KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                     words.truncate(0);
@@ -354,7 +648,7 @@ async fn read_words() -> io::Result<Option<Secret>> {
                     }
                     let mut count = words.as_str().split_whitespace().count();
                     if words.as_bytes().len() == continued_at || count == 0 {
-                        return Ok(None);
+                        return Ok(Typed::Nothing);
                     }
                     if count > WORDS
                         && words.as_str()[continued_at..].split_whitespace().count() == WORDS
@@ -366,7 +660,7 @@ async fn read_words() -> io::Result<Option<Secret>> {
                     if count == WORDS {
                         // The vault accepts a recovery key with or without a final newline.
                         let _ = words.push_str("\n");
-                        return Ok(Some(words));
+                        return Ok(Typed::Words(words));
                     }
                     let noun = if count == 1 { "word" } else { "words" };
                     hidden_line(&format!("That's {count} {noun}. A recovery key has 24."))?;
@@ -456,7 +750,7 @@ mod tests {
             ("REPLY".into(), stdout.into()),
             ("EXIT".into(), exit.to_string()),
         ];
-        submit(program, &env, Secret::new(WORDS.into()), LIMIT)
+        submit(program, &[], &env, Some(Secret::new(WORDS.into())), LIMIT)
     }
 
     #[test]
@@ -494,6 +788,75 @@ mod tests {
         for (case, (name, expected)) in cases.into_iter().zip(expectations) {
             assert_eq!(case.case, name);
             assert_eq!(says(&program, &case.stdout, case.exit), expected, "{name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn recorded_earlier_key_answers_are_understood() {
+        #[derive(Deserialize)]
+        struct Case {
+            case: String,
+            exit: i32,
+            stdout: String,
+        }
+        const ID: &str = "aec4dddd678f50f442f2948f835c09d8";
+        let cases: Vec<Case> = serde_json::from_str(include_str!(
+            "../../tests/fixtures/restore-key-earlier-v1/cases.json"
+        ))
+        .unwrap();
+        assert_eq!(cases.len(), 6);
+        let root = tempfile::tempdir().unwrap();
+        let program = helper(
+            root.path(),
+            "/bin/cat >/dev/null; printf '%s' \"$REPLY\"; exit \"$EXIT\"",
+        );
+        for case in cases {
+            let reply = match case.case.as_str() {
+                "accepted_second_key" | "skip" => Some(Reply::Accepted),
+                "wrong_second_key" => Some(Reply::Refused("recovery_other_key")),
+                _ => None,
+            };
+            if let Some(reply) = reply {
+                assert_eq!(
+                    says(&program, &case.stdout, case.exit),
+                    reply,
+                    "{}",
+                    case.case
+                );
+                continue;
+            }
+            let mut args = vec![root.path().into(), "--run".into(), "rr_1".into()];
+            if case.exit != 0 {
+                args.push("--check".into());
+            }
+            args.push("--json".into());
+            let env = vec![
+                ("REPLY".into(), case.stdout.clone()),
+                ("EXIT".into(), case.exit.to_string()),
+            ];
+            let stop = std::future::pending();
+            let answer = program::invoke_until(program.clone(), args, env, stop)
+                .await
+                .unwrap();
+            let id = match case.case.as_str() {
+                "nothing_after_skip" => {
+                    assert_eq!(answer.todo.len(), 1);
+                    assert_eq!(answer.todo[0].code, "restore_earlier_recovery_key");
+                    continue;
+                }
+                "earlier_with_id" => Some(ID),
+                "earlier_without_id" => None,
+                other => panic!("unknown case {other}"),
+            };
+            let rows: Vec<Cause> = serde_json::from_value(answer.extra["causes"].clone()).unwrap();
+            assert!(!needed(&rows[0].code), "it isn't the account's key");
+            assert_eq!(opens_with(id), answer.sentence);
+            let Some(Key::Earlier { reason, id: asked }) = Key::earlier(&rows[0], rows.clone())
+            else {
+                panic!("{} asks for the earlier key", case.case);
+            };
+            assert_eq!(asked.as_deref(), id);
+            assert_eq!(reason.causes, rows);
         }
     }
 
@@ -584,7 +947,8 @@ mod tests {
             submit(
                 &program,
                 &[],
-                Secret::new(WORDS.into()),
+                &[],
+                Some(Secret::new(WORDS.into())),
                 Duration::from_millis(100)
             ),
             UNAVAILABLE

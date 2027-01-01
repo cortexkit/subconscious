@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.25.74
+
+- On Linux, `ck upgrade` updates everything, Alfonso too, when the desktop logs in by itself and its keyring is closed. It stopped halfway at "Allow the message bus to use its keys". Now it goes on and says how to open the keyring and finish.
+- When this computer is paired with another one but the two don't use one message hub yet, Setup and `ck upgrade` point to `ck setup join`. They pointed to a command that makes this computer a hub of its own.
+- On Windows Server, `ck` works over Remote Desktop. It said that the CortexKit service isn't answering, because such a session has a temporary folder of its own.
+- On Windows without PowerShell 7, Setup says that CortexKit can't keep your Fonsos' commands within their limits. It said that they can't run commands at all, which is no longer so.
+- On Windows, a script that reads the output of `ck upgrade` goes on when the update is done. It used to wait until somebody quit the CortexKit menu, if the update had started the menu again.
+- On a Windows account without a password, turning Settings protection on or off says that the account needs a password. It said that another question had perhaps taken its place.
+- Setup and `ck connect` can use the Local AI Engine for search by meaning on a computer without a usable graphics card. They download just the search model and run it on the processor.
+- Setup and `ck upgrade` stop waiting when the CortexKit service keeps ending. If the service wrote an error during this start, they show it.
+- `ck upgrade --last` shows when the update started in this computer's time. Use `--verbose` or `--json` to see its run ID.
+- `ck doctor` lists a refused value in your settings file once, even when many projects use it.
+- The Setup preview says why it leaves an installed part as it is. It no longer asks you to install that part again.
+- While Setup waits for a pairing, it says to start it on the other computer, too, and that both have two minutes to answer.
+- In test builds that offer `ck restore`, the terminal asks for an earlier recovery key when the sign-ins and keys in the backup open only with that one. If you don't have it, you can go on without them.
+- In test builds that offer `ck connect`, `ck upgrade` and `ck upgrade --undo` tell you which of your connected apps, OpenCode or Pi, is still open and has to be started again to use the other version of the plugin.
+- On Windows, the CortexKit menu, its dots and its questions are sharp on a display with a scale above 100 %. Their letters were blurred.
+
 ## 0.25.73
 
 - On a Mac, Alfonso's page Computer permissions goes on working after somebody has touched Browser and Computer Use in Finder or in System Settings. It said "CortexKit couldn't verify Browser and Computer Use on this Mac" until the part had restarted.

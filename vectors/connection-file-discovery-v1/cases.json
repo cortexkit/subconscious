@@ -84,6 +84,25 @@
     "paths": ["relative/explicit.json"]
   },
   {
+    "name": "Windows: a remote session's own temp folder, then the account's",
+    "platform": "win32",
+    "env": {"USERNAME": "ada", "TMP": "C:/Users/ada/AppData/Local/Temp/2"},
+    "account": {},
+    "tempDir": "C:/Users/ada/AppData/Local/Temp/2",
+    "paths": [
+      "C:/Users/ada/AppData/Local/Temp/2/subc-ada.connection.json",
+      "C:/Users/ada/AppData/Local/Temp/subc-ada.connection.json"
+    ]
+  },
+  {
+    "name": "Linux: a numbered temp folder is an ordinary one",
+    "platform": "linux",
+    "env": {"TMPDIR": "/tmp/2"},
+    "account": {"uid": 1000},
+    "tempDir": "/tmp/2",
+    "paths": ["/tmp/2/subc-1000.connection.json"]
+  },
+  {
     "name": "Windows: a named file is the only candidate",
     "platform": "win32",
     "env": {"SUBC_CONNECTION_FILE": "C:/named.json", "XDG_RUNTIME_DIR": "C:/runtime", "TEMP": "C:/temp"},

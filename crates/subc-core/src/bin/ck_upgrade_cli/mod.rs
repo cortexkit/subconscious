@@ -110,11 +110,12 @@ pub(super) async fn show(
     show: Show,
     subc: Option<&Path>,
     json: bool,
+    verbose: bool,
     output: super::ckni::JsonOutput,
 ) -> Result<(), CkError> {
     match show {
         Show::Report => check_report::run(subc, json).await,
-        Show::Last => stream::last(output),
+        Show::Last => stream::last(output, verbose),
     }
 }
 
@@ -139,8 +140,14 @@ pub(super) struct Options {
 }
 
 pub(super) fn parse(tail: &[OsString]) -> Result<Command, CkError> {
-    if matches!(tail, [flag] if flag == "--last") {
-        return Ok(Command::UpgradeShow(Show::Last));
+    match tail {
+        [flag] if flag == "--last" => {
+            return Ok(Command::UpgradeShow(Show::Last));
+        }
+        [a, b] if (a == "--last" && b == "--verbose") || (a == "--verbose" && b == "--last") => {
+            return Ok(Command::UpgradeShow(Show::Last));
+        }
+        _ => {}
     }
     if let Some((flag, args)) = tail.split_first() {
         if flag == "--clean-up" || flag.as_encoded_bytes().starts_with(b"--record-") {
@@ -1524,6 +1531,7 @@ async fn apply_command(
                     }
                 }
             }
+            name_open_apps(report, subc, run, out).await;
             finish_run(&result, recorder, undo_refused);
             // Nothing else was there to do, so this run did nothing at all.
             match app_failure {
@@ -1552,6 +1560,7 @@ async fn apply_command(
             let undo_refused = undo_refusal().is_some();
             let error = failure.to_string();
             drop(install_hold);
+            name_open_apps(&failure.report, subc, run, out).await;
             finish_run(&result, recorder, undo_refused);
             let said = run
                 .filter(|_| !json)
@@ -1596,6 +1605,31 @@ fn name_not_running(report: &setup::UpgradeExecutionReport, summary: &mut Report
     summary.not_running = report.still_down().to_vec();
     for line in report.advice() {
         out.line(line);
+    }
+}
+
+/// Name the person's own apps that go on with the old plugin until they start
+/// again. The plugin comes with the part that is asked, so an update without that
+/// part has nothing to say.
+async fn name_open_apps(
+    report: &setup::UpgradeExecutionReport,
+    subc: Option<&Path>,
+    run: Option<&UpdateRun>,
+    out: Out,
+) {
+    if !report.replaced(setup::Component::Thalamus) {
+        return;
+    }
+    let log = |reason: &str| match run {
+        Some(run) => run.log(reason),
+        None => tracing::debug!(%reason, "own apps"),
+    };
+    let plugin = setup::own_apps::NextPlugin::New;
+    for sentence in super::connect_cli::still_open(subc, plugin, log).await {
+        out.line(&sentence);
+        if let Some(run) = run {
+            run.notice(&sentence);
+        }
     }
 }
 

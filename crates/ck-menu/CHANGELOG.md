@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.15
+
+- On Windows, the menu, its dots and its questions are sharp on a display with a scale above 100 %.
+
+## 0.1.14
+
+- On GNOME, the icon is white on the black top bar.
+
 ## 0.1.13
 
 - On a Mac, "Open Alfonso" opens the installed app. macOS could open any other copy that it knew, for example an old one on an external disk.

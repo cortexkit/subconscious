@@ -70,7 +70,7 @@ static DECLARED_SCHEMA: LazyLock<Value> = LazyLock::new(|| {
                     },
                     "folders": {
                         "type": "array", "uniqueItems": true, "default": [],
-                        "title": "Folders", "description": "Absolute folders the server may write to when Access is limited",
+                        "title": "Folders it may write to", "description": "Absolute folders the server may write to when Access is limited",
                         "x-ck-bound": "subset_only",
                         "items": {
                             "type": "string", "pattern": r"^(?:/|[A-Za-z]:[\\/]|\\\\)",
@@ -84,10 +84,10 @@ static DECLARED_SCHEMA: LazyLock<Value> = LazyLock::new(|| {
                     },
                     "disabled": {"type": "boolean", "title": "Disabled", "description": "Prevent this server from starting", "default": false},
                     "idle_ttl_ms": {"type": "integer", "minimum": 0, "default": DEFAULT_IDLE_TTL_MS,
-                        "title": "Idle stop (ms)",
+                        "title": "Stop when idle for (milliseconds)",
                         "description": "Milliseconds before stopping an idle server; zero uses the default"},
                     "deadline_ms": {"type": "integer", "minimum": 0, "default": DEFAULT_DEADLINE_MS,
-                        "title": "Request deadline (ms)",
+                        "title": "Time limit for a request (milliseconds)",
                         "description": "Milliseconds allowed for a request; zero uses the default"},
                     "frame_ceiling_bytes": {"type": "integer", "minimum": 0, "default": DEFAULT_FRAME_CEILING_BYTES,
                         "title": "Largest reply (bytes)",

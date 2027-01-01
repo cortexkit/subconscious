@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.84.7
+
+- When nobody could be asked about a change of the settings, the refusal says why: for example, that this account has no password. It said that another question had perhaps taken its place.
+
 ## 0.84.6
 
 - In a restore, a part finds its empty undo folder already when it prepares its data.

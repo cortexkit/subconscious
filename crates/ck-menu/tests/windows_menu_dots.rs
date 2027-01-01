@@ -76,7 +76,8 @@ fn pixels(bitmap: HBITMAP) -> ((i32, i32), Vec<u8>) {
 #[test]
 fn windows_module_rows_show_their_dot() {
     let menu = Menu::new();
-    native_menu::fill(&menu, &menu_dots::items()).unwrap();
+    let items = menu_dots::items();
+    native_menu::fill(&menu, &items).unwrap();
     let native = menu.hpopupmenu() as HMENU;
     // SAFETY: `menu` owns the native menus and lives to the end of the test.
     let count = |menu: HMENU| unsafe { GetMenuItemCount(menu) } as u32;
@@ -89,14 +90,19 @@ fn windows_module_rows_show_their_dot() {
     assert!(row(native, index).1.is_null());
     let modules = submenu(native, index);
     assert_eq!(count(modules) as usize, menu_dots::ROWS.len());
-    for (index, expected) in (0..).zip(menu_dots::ROWS) {
-        let (label, bitmap) = row(modules, index);
-        assert_eq!(label.replace("&&", "&"), expected.name);
-        let first = row(submenu(modules, index), 0).0;
-        assert_eq!(first, expected.line);
-        assert!(!bitmap.is_null(), "{label} has no dot");
-        let (size, pixels) = pixels(bitmap);
-        assert_eq!(size, (16, 16));
-        expected.check_picture(&pixels, 1);
+    // Windows shows the picture pixel by pixel, so it has to grow with the scale.
+    for (dpi, side) in [(96, 16), (144, 24), (192, 32), (96, 16)] {
+        native_menu::fit_dots(&menu, &items, dpi).unwrap();
+        assert!(row(native, index).1.is_null());
+        for (index, expected) in (0..).zip(menu_dots::ROWS) {
+            let (label, bitmap) = row(modules, index);
+            assert_eq!(label.replace("&&", "&"), expected.name);
+            let first = row(submenu(modules, index), 0).0;
+            assert_eq!(first, expected.line);
+            assert!(!bitmap.is_null(), "{label} has no dot");
+            let (size, pixels) = pixels(bitmap);
+            assert_eq!(size, (side, side), "{label} at {dpi} dots per inch");
+            expected.check_picture(&pixels, f64::from(dpi) / 96.0);
+        }
     }
 }

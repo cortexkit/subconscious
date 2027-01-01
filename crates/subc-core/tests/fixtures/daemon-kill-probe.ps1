@@ -233,13 +233,17 @@ public static class DaemonKillProbe {
         } finally { CloseHandle(probeJob); }
         File.WriteAllText(Path.Combine(root, "observer.ready"), "ready");
         try {
-            while (!File.Exists(Path.Combine(root, "daemon.pid"))) {
-                if (clock.ElapsedMilliseconds > 15000) throw new Exception("Daemon PID not published");
-                Thread.Sleep(10);
+            // The Rust harness renames the file into place, so it never holds a partial
+            // number. For a moment after that, Windows can refuse to open it.
+            string published = null;
+            while (published == null) {
+                try { published = File.ReadAllText(Path.Combine(root, "daemon.pid")); }
+                catch (IOException) {
+                    if (clock.ElapsedMilliseconds > 15000) throw;
+                    Thread.Sleep(10);
+                }
             }
-            // Publish the PID atomically in the Rust harness so no partial number
-            // is interpreted as a different process.
-            daemonPid = UInt32.Parse(File.ReadAllText(Path.Combine(root, "daemon.pid")).Trim());
+            daemonPid = UInt32.Parse(published.Trim());
             var entries = Snapshot();
             if (!entries.ContainsKey(daemonPid)) throw new Exception("Daemon gone before observation");
             var daemon = Open(entries[daemonPid]);

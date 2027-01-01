@@ -1416,7 +1416,7 @@ async fn join_stream_ends_at_once_when_the_shared_lists_were_changed_separately(
     assert_eq!(failed["retry"], true);
     assert_eq!(
         failed["next"],
-        "As soon as ck upgrade offers a new version, update and try again."
+        "Update CortexKit as soon as there's a new version, then try again."
     );
     assert_eq!(failed["changed"], true);
 }

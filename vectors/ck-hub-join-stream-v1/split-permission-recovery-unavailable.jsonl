@@ -5,5 +5,5 @@
 {"phase":"joining_lists","schema":"ck.hub.join.event/v1","seq":5,"text":"Joining the shared lists. Verify it's you on this computer.","type":"phase"}
 {"schema":"ck.hub.join.event/v1","sentence":"Verify it's you on this computer.","seq":6,"type":"prompt"}
 {"schema":"ck.hub.join.event/v1","seq":7,"type":"prompt_end"}
-{"causes":[{"code":"permission_recovery_unavailable","group":"update","module":"ck","started":"no"}],"changed":false,"code":"permission_recovery_unavailable","next":"As soon as ck upgrade offers a new version, update and try again.","retry":true,"schema":"ck.hub.join.event/v1","sentence":"This needs a newer version of Connected Devices. Nothing was changed.","seq":8,"type":"failed"}
+{"causes":[{"code":"permission_recovery_unavailable","group":"update","module":"ck","started":"no"}],"changed":false,"code":"permission_recovery_unavailable","next":"Update CortexKit as soon as there's a new version, then try again.","retry":true,"schema":"ck.hub.join.event/v1","sentence":"This needs a newer version of Connected Devices. Nothing was changed.","seq":8,"type":"failed"}
 {"exit_code":1,"schema":"ck.hub.join.event/v1","seq":9,"type":"end"}

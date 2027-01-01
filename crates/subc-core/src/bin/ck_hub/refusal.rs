@@ -54,7 +54,7 @@ impl Refusal {
     }
 }
 
-const NEWER_VERSION: &str = "As soon as ck upgrade offers a new version, update and try again.";
+const NEWER_VERSION: &str = "Update CortexKit as soon as there's a new version, then try again.";
 const TRY_AGAIN: &str = "Wait a moment, then try again.";
 const UP_TO_DATE: &str =
     "Check that CortexKit is up to date on all your computers, then try again.";

@@ -8,6 +8,7 @@
 - `ck restore` shows a part's own reason when it refuses, and distinguishes removing the lost computer from changing this computer. The restore preview counts a Fonso only once, even if several parts hold it.
 - The restore preview and start show the same ways to remove a computer that's still in the account. A named backup keeps its name after the computer leaves, and the preview shows a part's own reason if it can't say what would be lost.
 - A local MCP server that takes a key from the Credential Vault now starts. The key was read as text, but the vault sends it as bytes. (#321)
+- On Windows Server, `ck upgrade` in a Remote Desktop session comes to its end. Such a session has a temporary folder of its own, and the program that lets the message bus use its keys didn't find the running service from there.
 
 ## 0.25.80
 

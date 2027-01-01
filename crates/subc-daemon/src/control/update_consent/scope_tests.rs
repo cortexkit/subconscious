@@ -30,7 +30,9 @@ fn update_consent_worker_survives_its_systemd_service() {
             .unwrap()
             .block_on(async {
                 assert!(in_service_unit().unwrap());
-                let pid = detached(PathBuf::from("/bin/sleep"), vec!["600".into()])
+                // `detached` takes no link, and newer systems have one at /bin/sleep.
+                let shell = Path::new("/bin/sh").canonicalize().unwrap();
+                let pid = detached(shell, vec!["-c".into(), "exec sleep 600".into()])
                     .await
                     .unwrap();
                 assert!(subc_os::user_scope::is_in_scope(
@@ -54,6 +56,7 @@ fn update_consent_worker_survives_its_systemd_service() {
     }
     let scratch = cortexkit_test_support::ScratchDir::new("update-worker-scope");
     let marker = scratch.join("pid");
+    let said = scratch.join("service.log");
     let parent = StopUnit(format!(
         "cortexkit-update-test-{}.service",
         std::process::id()
@@ -72,8 +75,10 @@ fn update_consent_worker_survives_its_systemd_service() {
             "--property=KillMode=control-group",
         ])
         .arg(format!("--setenv={MARKER}={}", marker.display()))
+        .arg(format!("--property=StandardOutput=file:{}", said.display()))
+        .arg("--property=StandardError=inherit")
         .arg(std::env::current_exe().unwrap())
-        .args(["--exact", test])
+        .args(["--exact", test, "--nocapture"])
         .output()
         .unwrap();
     assert!(result.status.success(), "{result:?}");
@@ -87,7 +92,8 @@ fn update_consent_worker_survives_its_systemd_service() {
         }
         assert!(
             Instant::now() < until,
-            "the service did not start an update worker"
+            "the service did not start an update worker: {}",
+            std::fs::read_to_string(&said).unwrap_or_default()
         );
         std::thread::sleep(Duration::from_millis(25));
     };

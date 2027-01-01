@@ -2,6 +2,7 @@
 
 ## 0.84.12
 
+- The log no longer holds mail addresses that stand in a question (`operator_confirm_audit`).
 - The desktop app can read and follow the CortexKit service's own log, including redirected stderr, with `supervisor.logs` and `supervisor.logs_subscribe`.
 - The supervisor reports module versions when the program matches the installer receipt, without making a list request wait for disk reads.
 - `updates.status` passes on the parts that ran well before an update and don't at its end.

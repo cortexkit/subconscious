@@ -1010,6 +1010,27 @@ async fn status_shows_a_settled_peer_hub_without_a_move_target_id() {
     }
 }
 
+#[test]
+fn computers_with_the_same_name_have_a_mark_of_their_own() {
+    let row = |name: &str, fingerprint: &str, this_computer| {
+        super::status::ComputerProgress::for_test(name, fingerprint, this_computer)
+    };
+    let rows = [
+        row("Studio", "1a2b3c4d00", true),
+        row("Studio", "99887766aa", false),
+        row("Desk", "5566778899", false),
+    ];
+    let labels = rows.iter().map(|row| row.label(&rows)).collect::<Vec<_>>();
+    assert_eq!(
+        labels,
+        [
+            "Studio · 1a2b3c4d (this computer)",
+            "Studio · 99887766",
+            "Desk"
+        ]
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn status_shows_linked_installed_computers_on_a_hub_without_a_generation() {
     for json in [true, false] {

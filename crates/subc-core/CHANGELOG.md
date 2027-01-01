@@ -5,6 +5,9 @@
 - When Setup stops before its end, the installer says how this terminal finds `ck`, so the command that Setup names can be run.
 - `ck config protect on|off`, `apply`, `approve-program` and `approvers start-anew` say that they wait for your answer on the computer's screen. They showed nothing until then.
 - `ck setup join --continue --json` passes on each computer's `fingerprint`, and its sentence about the message hub tells two computers with the same name apart.
+- A computer that was added with a code and restarted before "Continue" says so: `ck setup` and `ck stack status` name it under "Not finished yet", with the way to finish.
+- `ck hub status` tells two computers with the same name apart, too.
+- Setup's page about search by meaning says what it installs without the words "embedding model" and "reranker".
 - Where `ck setup` tells two computers with the same name apart, it writes "Studio · 1a2b3c4d", as Alfonso and `ck account` do.
 
 ## 0.25.78

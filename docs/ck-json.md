@@ -2200,6 +2200,7 @@ the member is `null`. Each entry is
 | `safety_level` | true | No safety level is in force, and nobody was asked for one. |
 | `settings_protection` | true | Settings protection has never been on, and setup can turn it on. The cause code is `unfinished_settings_protection`. |
 | `recovery_key` | false | This computer has no recovery key, a change of it isn't finished, or the person's computers keep different ones. The app makes the key. |
+| `computer_added` | false | Another device of the person added this computer with a code, and nobody has pressed "Continue" here. An app runs `ck setup join --continue --json` at that press. Needs a `ck account` whose `status --json` has `added_not_used`. |
 | `synapse` | true | Local AI Engine runs and has none of its search models. |
 
 What a person has declined for good isn't in the list: a safety level that they were

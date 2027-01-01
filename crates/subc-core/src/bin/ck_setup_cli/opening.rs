@@ -204,7 +204,7 @@ fn terminal_lines(
         LeftOver::CutOff | LeftOver::NoVault | LeftOver::MissingPart(_) => 0,
         LeftOver::VaultLocked | LeftOver::VaultClosed(_) => 1,
         LeftOver::NoAlfonso => 2,
-        LeftOver::RecoveryKey(_) => 3,
+        LeftOver::ComputerAdded { .. } | LeftOver::RecoveryKey(_) => 3,
         LeftOver::SearchModels | LeftOver::RankingModel => 4,
         LeftOver::SafetyLevel => 5,
         LeftOver::Confirm(_)

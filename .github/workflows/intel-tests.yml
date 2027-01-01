@@ -23,7 +23,8 @@ jobs:
   macos-intel-tests:
     name: Test on Intel
     runs-on: macos-15-intel
-    timeout-minutes: 90
+    # GitHub's Intel Macs are slow: building and testing everything takes about three hours.
+    timeout-minutes: 240
     env:
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_PROFILE_TEST_DEBUG: '0'

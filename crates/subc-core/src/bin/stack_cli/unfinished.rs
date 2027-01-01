@@ -108,13 +108,20 @@ pub(in super::super) async fn look_at(
         app: app_protection::app_is_installed(),
     });
     let time_left = deadline.saturating_duration_since(Instant::now());
-    let (confirm, limits, [vault, safety, models, settings], missing_parts) = tokio::join!(
+    let account_deadline = deadline.into_std();
+    let (confirm, limits, [vault, safety, models, settings], added, missing_parts) = tokio::join!(
         in_time(
             deadline,
             on_thread(|| Some(operator_prompt::missing().and_then(LeftOver::confirm)))
         ),
         in_time(deadline, on_thread(move || limits_within(time_left))),
         from_service(deadline, connection, vault_health, known_vault),
+        // An account program that is older, offline or slow says nothing about it,
+        // and that isn't worth a doubt about everything else.
+        in_time(
+            deadline,
+            on_thread(move || subc_core::doctor::added_not_used(account_deadline))
+        ),
         async {
             if setup::installation_use::OWN_APPS_OFFERED {
                 in_time(
@@ -142,6 +149,7 @@ pub(in super::super) async fn look_at(
     ];
     let everything = seen.iter().all(Option::is_some);
     left.extend(seen.into_iter().flatten().flatten());
+    left.extend(added.map(|added| LeftOver::ComputerAdded { by: added.by }));
     let has_vault_missing = left.contains(&LeftOver::NoVault);
     left.extend(
         missing_parts

@@ -17,7 +17,12 @@ impl FollowUps {
         let named = |part| request.optional_components.contains(&part);
         let models = all || named(Component::Synapse);
         Self {
-            computers: all || named(Component::Callosum) || named(Component::Account),
+            computers: all
+                || named(Component::Callosum)
+                || named(Component::Account)
+                || left
+                    .iter()
+                    .any(|item| matches!(item, LeftOver::ComputerAdded { .. })),
             recovery_key: all
                 || named(Component::Claustrum)
                 || left

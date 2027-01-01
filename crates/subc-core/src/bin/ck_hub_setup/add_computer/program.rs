@@ -70,6 +70,28 @@ impl Caller {
         known && program.stop() == Some(0)
     }
 
+    pub(super) fn account_status(&self) -> Option<Value> {
+        let (send, answer) = mpsc::channel();
+        let mut bytes = Vec::new();
+        let read = move |line: Option<&[u8]>| match line {
+            Some(line) if bytes.len() + line.len() < LONGEST_LINE => {
+                bytes.extend_from_slice(line);
+                bytes.push(b'\n');
+                true
+            }
+            Some(_) => false,
+            None => {
+                let status = serde_json::from_slice::<Value>(&bytes).ok();
+                let _ = send.send(status);
+                false
+            }
+        };
+        let mut program =
+            Program::start(self.command(&["account", "status", "--json"]), read).ok()?;
+        let status = answer.recv_timeout(METHODS_WITHIN).ok()??;
+        (program.stop() == Some(0)).then_some(status)
+    }
+
     pub(super) fn is_running_program(&self) -> bool {
         let command = self.command(&["account", "--version"]);
         Program::start(command, |_| true).is_ok_and(|mut program| program.stop() == Some(0))

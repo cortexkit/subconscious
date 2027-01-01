@@ -22,7 +22,7 @@ use super::{
 pub(super) use join::{already_uses_hub, follow_unasked, FollowUnasked};
 #[cfg(test)]
 pub(super) use status::SetupHubTarget;
-pub(super) use status::{setup_hub, SetupHub};
+pub(super) use status::{first_computer_sentence, setup_hub, SetupHub};
 
 mod before;
 mod join;

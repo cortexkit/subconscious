@@ -809,9 +809,34 @@ async fn join_right_after_a_pairing_waits_until_the_other_computer_names_its_hub
     for _ in 0..30 {
         calls.inventory(unnamed());
     }
+    calls.expect(
+        format!("fed:{PEER}:ckbus"),
+        "ckbus.hub_status",
+        json!({}),
+        Err(CallFailure::NoReply),
+    );
     let (result, _, _) = calls.run(join_target("Studio"), false).await;
     let error = result.unwrap_err().to_string();
     assert!(error.contains("hasn't named its hub yet"), "{error}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn join_distinguishes_a_computer_that_replied_it_has_no_hub() {
+    let mut calls = Calls::default();
+    for _ in 0..30 {
+        calls.roster(Value::Null, "established");
+    }
+    calls.expect(
+        format!("fed:{PEER}:ckbus"),
+        "ckbus.hub_status",
+        json!({}),
+        Ok(bus(None, "not_set_up")),
+    );
+    let (result, _, _) = calls.run(join_target("Studio"), false).await;
+    assert_eq!(
+        result.unwrap_err().to_string(),
+        "Studio isn't set up as your first computer yet."
+    );
 }
 
 #[tokio::test(start_paused = true)]

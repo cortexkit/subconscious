@@ -383,6 +383,7 @@ pub(in super::super) struct SetupHub {
     pub paired: Vec<(String, String)>,
     pub target: Option<SetupHubTarget>,
     pub joined: bool,
+    pub first_needed: Option<String>,
 }
 
 pub(in super::super) struct SetupHubTarget {
@@ -437,6 +438,13 @@ pub(super) async fn discover_setup_hub(calls: &mut impl ModuleCalls, reply: &Val
     } else {
         false
     };
+    let first_needed = if target.is_none() && peers.clone().count() + 1 == roster.computers.len() {
+        first_computer_needed(calls, &roster)
+            .await
+            .map(|c| c.fingerprint.clone())
+    } else {
+        None
+    };
     SetupHub {
         paired: peers
             .clone()
@@ -466,7 +474,40 @@ pub(super) async fn discover_setup_hub(calls: &mut impl ModuleCalls, reply: &Val
             }
         }),
         joined,
+        first_needed,
     }
+}
+
+/// A missing claim is not an answer. Ask each computer's message bus whether it
+/// actually has no hub before telling the person to finish the first computer.
+pub(super) async fn first_computer_needed<'a>(
+    calls: &mut impl ModuleCalls,
+    roster: &'a Roster,
+) -> Option<&'a Computer> {
+    if roster.hub != Some(Hub::None) || !roster.unpaired_hub.as_ref().is_none_or(Value::is_null) {
+        return None;
+    }
+    let peers = &roster.computers[1..];
+    if peers.iter().any(|peer| {
+        !peer.is_connected() || peer.needs_pairing || !matches!(peer.conflicting_hub(), Ok(None))
+    }) {
+        return None;
+    }
+    for peer in peers {
+        if !read_bus(calls, Some(&peer.fingerprint))
+            .await
+            .is_ok_and(|bus| bus.has_no_hub())
+        {
+            return None;
+        }
+    }
+    peers
+        .iter()
+        .min_by_key(|peer| peer.account_joined_ms.unwrap_or(u64::MAX))
+}
+
+pub(in super::super) fn first_computer_sentence(name: &str) -> String {
+    format!("{name} isn't set up as your first computer yet.")
 }
 
 #[derive(Deserialize)]
@@ -503,6 +544,10 @@ impl BusStatus {
 
     fn is_linked(&self) -> bool {
         self.state == BusState::Ok && self.linked
+    }
+
+    fn has_no_hub(&self) -> bool {
+        self.state == BusState::NotSetUp && !self.linked && self.hub.is_none()
     }
 
     fn not_connected(&self) -> Option<HubUnreachableReason> {
@@ -732,6 +777,7 @@ async fn read_status(
 enum State {
     Connecting,
     WaitingForNewHub,
+    NoHub,
     OnHub,
     IsTheHub,
     Unknown,
@@ -747,6 +793,7 @@ impl State {
         match self {
             Self::Connecting => "connecting",
             Self::WaitingForNewHub => "waiting for the new hub",
+            Self::NoHub => "has no message hub yet",
             Self::OnHub => "on the hub",
             Self::IsTheHub => "is the hub",
             Self::Unknown => "can't tell which hub it uses",
@@ -941,6 +988,13 @@ impl Progress {
                     format_args!("{name} | removed from your account, no access here"),
                 )?;
             }
+            if self
+                .computers
+                .iter()
+                .any(|row| row.this_computer && row.state == State::NoHub)
+            {
+                output_line(out, format_args!("Run `ck setup join` to finish."))?;
+            }
             Ok(())
         }
     }
@@ -1003,13 +1057,12 @@ pub(super) async fn read_progress(
 
     // The roster selects the hub computer even when the bus cannot report a
     // listener ID. Only a move signal makes that selection a move target.
-    let settled_hub = target.filter(|_| {
-        context == ProgressContext::Status
-            && !samples.iter().flatten().any(|(bus, registry)| {
-                bus.as_ref().is_ok_and(|bus| bus.state == BusState::Moving)
-                    || registry.as_ref().is_ok_and(RegistryStatus::shows_move)
-            })
-    });
+    let moving = context != ProgressContext::Status
+        || samples.iter().flatten().any(|(bus, registry)| {
+            bus.as_ref().is_ok_and(|bus| bus.state == BusState::Moving)
+                || (target.is_some() && registry.as_ref().is_ok_and(RegistryStatus::shows_move))
+        });
+    let settled_hub = target.filter(|_| !moving);
     let hub_name = target
         .and_then(|id| roster.computer_by_fingerprint(id))
         .and_then(|computer| computer.name.as_deref());
@@ -1038,8 +1091,18 @@ pub(super) async fn read_progress(
         }
     };
     for (row, sample) in progress.computers.iter_mut().zip(samples) {
+        let no_hub = if row.this_computer {
+            roster.hub == Some(Hub::None)
+        } else {
+            sample
+                .as_ref()
+                .is_some_and(|(bus, _)| bus.as_ref().is_ok_and(BusStatus::has_no_hub))
+        };
         if let Some((bus, registry)) = sample {
             apply_sample(row, view, bus, registry);
+        }
+        if !moving && matches!(row.state, State::WaitingForNewHub | State::Unknown) {
+            row.state = if no_hub { State::NoHub } else { State::Unknown };
         }
         if context == ProgressContext::Status
             && row.this_computer

@@ -364,10 +364,11 @@ unpairs them. Only `hub status` on the hub itself has it, and only when there is
 | `state` | Meaning |
 | --- | --- |
 | `connecting` | The paired computer's tunnel is coming up. |
-| `waiting_for_new_hub` | A link to the selected hub hasn't been confirmed. |
+| `waiting_for_new_hub` | A hub move is under way and the link to the new hub hasn't been confirmed. |
+| `no_hub` | The computer has no message hub yet (since `ck` 0.25.80). |
 | `is_the_hub` | This computer is the selected hub in a settled status snapshot. |
 | `on_hub` | A live bus link to the settled hub was reported. Without an identified hub computer, this state also covers a live link with Entorhinal installed. `hub_id` can be null. |
-| `unknown` | A link to the settled hub could not be confirmed. |
+| `unknown` | Which hub the computer uses could not be confirmed. |
 | `sending_data` | Linked to the selected hub; Entorhinal hasn't reported it installed there yet. |
 | `join_pending` | Waiting for join confirmation on that computer. |
 | `done` | Linked to the selected hub, with Entorhinal installed on that hub. |
@@ -1422,7 +1423,7 @@ still counts.
 |---|---|
 | `this_computer` | This is the account's hub and the shared registry is on. |
 | `shared` | This computer is on the other computers' message hub. |
-| `later` | No other computer is reachable yet, or the safety wait hasn't passed. A computer without its own Fonsos or projects retries by itself; otherwise `sentence` says what's left. |
+| `later` | No other computer is reachable yet, the safety wait hasn't passed, or the other computers are reachable but still need their first hub. The `sentence` says whether this computer retries by itself or needs your help. |
 | `question` | A person needs to look before proceeding. `choices` has one or more objects with `to` (the command's computer target) and `name` (the name to show). If there is more than one, let the person choose, then run `ck hub join <to> --stream`. |
 | `failed` | The computer is still added. `sentence` says what happened and how to continue. |
 

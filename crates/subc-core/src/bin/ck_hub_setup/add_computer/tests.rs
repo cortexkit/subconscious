@@ -568,7 +568,7 @@ fn a_refusal_after_the_yes_can_be_tried_again_and_keeps_the_account() {
         json!({"event": "refused", "code": "join_refused", "message": "This computer can't connect yet."}),
     ];
     let stand_in = StandIn::new(&[sample("scan_same_network"), refused.clone(), refused]);
-    let (end, _) = go(&stand_in, &[YES, Some("Try again"), None]);
+    let (end, _) = go(&stand_in, &[YES, Some("Try again"), Some("Later")]);
     assert_eq!(stand_in.calls(), [NEW, ACCEPT, ACCEPT]);
     assert_eq!(
         end,

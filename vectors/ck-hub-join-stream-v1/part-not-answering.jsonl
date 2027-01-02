@@ -4,5 +4,5 @@
 {"phase":"choosing_hub","schema":"ck.hub.join.event/v1","seq":4,"text":"Choosing Studio as the main computer. Connected Devices asks on this computer: \"Verify it's you\".","type":"phase"}
 {"schema":"ck.hub.join.event/v1","sentence":"Verify it's you on this computer.","seq":5,"type":"prompt"}
 {"schema":"ck.hub.join.event/v1","seq":6,"type":"prompt_end"}
-{"causes":[{"code":"computer_unavailable","group":"connection","module":"ck","started":"no","values":{"computer":{"id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","name":"Studio"}}}],"changed":false,"code":"computer_unavailable","next":"Check that it's on and connected, then try again.","retry":true,"schema":"ck.hub.join.event/v1","sentence":"Studio can't be reached right now.","seq":7,"type":"failed"}
+{"causes":[{"code":"hub_change_refused","group":"other","module":"ck","started":"no"}],"changed":false,"code":"hub_change_refused","next":"The main computer is unchanged. Try again.","refused_with":"fed_target_unavailable","retry":true,"schema":"ck.hub.join.event/v1","sentence":"Fonsos and Projects didn't confirm that it holds Fonso moves back.","seq":7,"type":"failed"}
 {"exit_code":1,"schema":"ck.hub.join.event/v1","seq":8,"type":"end"}

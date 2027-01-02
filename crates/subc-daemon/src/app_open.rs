@@ -882,9 +882,13 @@ impl ControlHandler {
         ctx: &RouteCtx,
         frame: Frame,
     ) -> Result<Vec<Frame>, RouterError> {
-        // Asked first: the caller may end as soon as it has its answer.
-        let caller = self.resolve_caller(ctx.connection_id).await;
-        let replies = self.answer_app_open(ctx, frame).await?;
+        // Both at once: the caller may end as soon as it has its answer, and a
+        // second open has to join the first one's question without delay.
+        let (replies, caller) = tokio::join!(
+            self.answer_app_open(ctx, frame),
+            self.resolve_caller(ctx.connection_id),
+        );
+        let replies = replies?;
         let answer = replies
             .first()
             .and_then(|reply| serde_json::from_slice::<serde_json::Value>(&reply.body).ok())

@@ -1937,6 +1937,26 @@ Exit codes for the run: 0 updated, up to date or not approved; 1 partly updated,
 interrupted; 2 refused before any change. Recorded samples are in
 [`vectors/ck-upgrade-run-v1/`](../vectors/ck-upgrade-run-v1/README.md).
 
+### Open a Catalog link in Alfonso
+
+```text
+ck --json app open alfonso-desktop alfonso://catalog/@scope/name
+```
+
+The one optional address, at most 200 bytes, asks Alfonso to show a Catalog
+package, not act on it. With a supporting service, the JSON reply follows the
+[`app.open` contract](control-plane.md#appopen-and-connectiondescribe) with an additional `show`
+member: `given` if the service handed the page to Alfonso's connection or
+`waits` if the service is holding it for a watch.
+An invalid address or a second argument exits 65 without printing JSON or the
+address itself. Omitting the address preserves the ordinary app open.
+
+On Linux, the desktop entry passes `%u` to this command when the installed app
+has no `alfonso-launcher` beside it. With that launcher, and on Windows, the OS
+passes the address as the launcher's only argument. That launcher validates it
+before sending `app.open` with `show` to the service; it never passes the address
+as an argument to Alfonso itself.
+
 ### `ck.app.open_after_setup/v1`
 
 On refusal, `causes` stands beside `reason` and `sentence`.

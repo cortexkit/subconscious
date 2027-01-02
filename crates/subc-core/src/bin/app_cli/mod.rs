@@ -1,6 +1,7 @@
 use super::*;
 
 mod after_setup;
+mod catalog_link;
 mod place_waiting;
 
 pub(super) use place_waiting::tell_service;
@@ -25,6 +26,8 @@ const OPEN_TIMEOUT: Duration = Duration::from_secs(90);
 #[derive(Debug)]
 pub(super) enum Action {
     Open(String),
+    OpenLink(subc_control::AppShow),
+    InvalidLink,
     /// Open the app that a first install placed, after checking it.
     OpenAfterSetup {
         pair: String,
@@ -37,6 +40,29 @@ pub(super) enum Action {
     Trust(PathBuf),
     Trusted,
     Untrust(String),
+}
+
+pub(super) fn has_catalog_link_tail(args: &[OsString]) -> bool {
+    let [verb, app, rest @ ..] = args else {
+        return false;
+    };
+    if verb != "open" || app != ALFONSO {
+        return false;
+    }
+    // Keep existing plain-open forms such as `ck app open alfonso-desktop
+    // --json`. Once a link is present, none of its extra arguments are options.
+    let mut args = rest.iter();
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("--json") => {}
+            Some("--subc") => {
+                args.next();
+            }
+            Some(AFTER_SETUP) => return false,
+            _ => return true,
+        }
+    }
+    false
 }
 
 pub(super) fn parse(args: &[OsString]) -> Result<Command, CkError> {
@@ -80,6 +106,12 @@ pub(super) fn parse(args: &[OsString]) -> Result<Command, CkError> {
         [verb, path] if verb == "trust" => Action::Trust(path.into()),
         [verb] if verb == "trusted" || verb == "list" => Action::Trusted,
         [verb, selector] if verb == "untrust" => Action::Untrust(untrust_selector(selector)?),
+        [verb, app, rest @ ..] if verb == "open" && app == ALFONSO => {
+            match catalog_link::parse(rest) {
+                Some(show) => Action::OpenLink(show),
+                None => Action::InvalidLink,
+            }
+        }
         _ => return Err(CkError::Usage(HELP.into())),
     };
     Ok(Command::App(action))
@@ -129,47 +161,56 @@ pub(super) async fn run(
     if let Action::PlaceWaiting(options) = action {
         return place_waiting::run(options, connection, output).await;
     }
-    if let Action::Open(app) = action {
-        // On macOS the system opens the app, and the service recognises it by its
-        // signature. The service refuses `app.open` there, which a program that
-        // asked for JSON can handle, but a person only wants the app.
-        if cfg!(target_os = "macos") && app == ALFONSO && !output.enabled {
-            let service = tokio::runtime::Handle::current();
-            let connection = connection.map(Path::to_owned);
-            tokio::task::spawn_blocking(move || after_setup::open_app(service, connection))
-                .await
-                .map_err(|error| CkError::Message(format!("opening Alfonso stopped: {error}")))?
-                .map_err(CkError::Message)?;
-            println!("Alfonso is open.");
-            return Ok(());
-        }
-        let reply = async {
-            let mut client = connected.await?;
-            request_open_with_release_repair(&mut client, &app, setup::refresh_damaged_release_list)
-                .await
-        }
-        .await
-        .map_err(|error| ck_startup::or_not_set_up(error, output.enabled, connection))
-        .map_err(|error| match error {
-            CkError::Discovery { .. } | CkError::Connection { .. } => CkError::Message(format!(
-                "Could not reach the local CortexKit service: {error}"
-            )),
-            other => other,
-        })
-        .inspect_err(|error| {
-            if output.enabled && !output.ckni {
-                error.print_json_error();
+    let request = match action {
+        Action::Open(app) => AppOpenRequest::new(app),
+        Action::OpenLink(show) => AppOpenRequest::new(ALFONSO).with_show(show),
+        Action::InvalidLink => return Err(catalog_link::refuse()),
+        action => {
+            return async {
+                let mut client = connected.await?;
+                run_on_client(&mut client, action, output).await
             }
-        })?;
-        // A refusal frame already carries its own JSON error body.
-        return write_open_reply(reply, output.enabled, &mut io::stdout().lock());
+            .await
+            .map_err(|error| decorate_error(error, output.enabled, connection));
+        }
+    };
+    // On macOS the system opens the app, and the service recognises it by its
+    // signature. The service refuses `app.open` there, which a program that
+    // asked for JSON can handle, but a person only wants the app.
+    if cfg!(target_os = "macos")
+        && request.app == ALFONSO
+        && request.show.is_none()
+        && !output.enabled
+    {
+        let service = tokio::runtime::Handle::current();
+        let connection = connection.map(Path::to_owned);
+        tokio::task::spawn_blocking(move || after_setup::open_app(service, connection))
+            .await
+            .map_err(|error| CkError::Message(format!("opening Alfonso stopped: {error}")))?
+            .map_err(CkError::Message)?;
+        println!("Alfonso is open.");
+        return Ok(());
     }
-    async {
+    let reply = async {
         let mut client = connected.await?;
-        run_on_client(&mut client, action, output).await
+        request_open_with_release_repair(&mut client, &request, setup::refresh_damaged_release_list)
+            .await
     }
     .await
-    .map_err(|error| decorate_error(error, output.enabled, connection))
+    .map_err(|error| ck_startup::or_not_set_up(error, output.enabled, connection))
+    .map_err(|error| match error {
+        CkError::Discovery { .. } | CkError::Connection { .. } => CkError::Message(format!(
+            "Could not reach the local CortexKit service: {error}"
+        )),
+        other => other,
+    })
+    .inspect_err(|error| {
+        if output.enabled && !output.ckni {
+            error.print_json_error();
+        }
+    })?;
+    // A refusal frame already carries its own JSON error body.
+    write_open_reply(reply, output.enabled, &mut io::stdout().lock())
 }
 
 async fn run_on_client(
@@ -178,7 +219,11 @@ async fn run_on_client(
     output: JsonOutput,
 ) -> Result<(), CkError> {
     match action {
-        Action::Open(_) | Action::OpenAfterSetup { .. } | Action::PlaceWaiting(_) => {
+        Action::Open(_)
+        | Action::OpenLink(_)
+        | Action::InvalidLink
+        | Action::OpenAfterSetup { .. }
+        | Action::PlaceWaiting(_) => {
             unreachable!("handled before dispatch")
         }
         Action::Trust(path) => {
@@ -249,11 +294,12 @@ async fn run_on_client(
     Ok(())
 }
 
-async fn request_open(client: &mut CkClient, app: &str, limit: Duration) -> Result<Frame, CkError> {
-    match client
-        .rpc_frame_with_timeout(AppOpenRequest::new(app), limit)
-        .await
-    {
+async fn request_open(
+    client: &mut CkClient,
+    request: &AppOpenRequest,
+    limit: Duration,
+) -> Result<Frame, CkError> {
+    match client.rpc_frame_with_timeout(request, limit).await {
         Err(CkError::ResponseTimeout { timeout }) => Err(CkError::Message(format!(
             "App open outcome unknown: the CortexKit service did not reply within {} seconds.",
             timeout.as_secs()
@@ -264,10 +310,10 @@ async fn request_open(client: &mut CkClient, app: &str, limit: Duration) -> Resu
 
 async fn request_open_with_release_repair(
     client: &mut CkClient,
-    app: &str,
+    request: &AppOpenRequest,
     repair: impl FnOnce() -> Result<(), String> + Send + 'static,
 ) -> Result<Frame, CkError> {
-    let mut reply = request_open(client, app, OPEN_TIMEOUT).await?;
+    let mut reply = request_open(client, request, OPEN_TIMEOUT).await?;
     let release_list_refusal = |reply: &Frame| {
         (reply.header.ty == FrameType::Error)
             .then(|| serde_json::from_slice::<subc_protocol::ErrorBody>(&reply.body).ok())
@@ -282,7 +328,7 @@ async fn request_open_with_release_repair(
     };
     match tokio::task::spawn_blocking(repair).await {
         Ok(Ok(())) => {
-            reply = request_open(client, app, OPEN_TIMEOUT).await?;
+            reply = request_open(client, request, OPEN_TIMEOUT).await?;
             let Some(repeated) = release_list_refusal(&reply) else {
                 return Ok(reply);
             };
@@ -491,16 +537,19 @@ mod tests {
                 let mut client = app_client(stream);
                 tokio::join!(
                     async {
-                        let reply =
-                            request_open_with_release_repair(&mut client, ALFONSO, move || {
+                        let reply = request_open_with_release_repair(
+                            &mut client,
+                            &AppOpenRequest::new(ALFONSO),
+                            move || {
                                 if repair_ok {
                                     Ok(())
                                 } else {
                                     Err("download failed".into())
                                 }
-                            })
-                            .await
-                            .unwrap();
+                            },
+                        )
+                        .await
+                        .unwrap();
                         drop(client);
                         if opens {
                             assert_eq!(reply.header.ty, FrameType::Response);
@@ -550,7 +599,7 @@ mod tests {
         let ((), ()) = tokio::join!(
             async {
                 let start = time::Instant::now();
-                let error = request_open(&mut client, "alfonso-desktop", OPEN_TIMEOUT)
+                let error = request_open(&mut client, &AppOpenRequest::new(ALFONSO), OPEN_TIMEOUT)
                     .await
                     .unwrap_err();
                 assert_eq!(time::Instant::now() - start, Duration::from_secs(90));

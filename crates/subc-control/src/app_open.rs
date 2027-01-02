@@ -15,6 +15,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::{AppShow, AppShowDisposition};
+
 /// Refusal code on a platform that never launches apps through the daemon.
 pub const APP_OPEN_NOT_USED: &str = "app_open_not_used";
 /// Refusal code when the platform supports `app.open` but this daemon build
@@ -67,6 +69,13 @@ pub struct AppOpenRequest {
     /// the running copy that the daemon launched.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub after_exit: bool,
+    /// Ask the installed Alfonso to display a page, without acting on it.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::app_show::deserialize_present_show"
+    )]
+    pub show: Option<AppShow>,
 }
 
 impl AppOpenRequest {
@@ -75,12 +84,18 @@ impl AppOpenRequest {
             op: AppOpenOp::Open,
             app: app.into(),
             after_exit: false,
+            show: None,
         }
     }
 
     /// Ask the daemon to wait for this running copy to exit before opening it again.
     pub fn with_after_exit(mut self) -> Self {
         self.after_exit = true;
+        self
+    }
+
+    pub fn with_show(mut self, show: AppShow) -> Self {
+        self.show = Some(show);
         self
     }
 }
@@ -104,6 +119,9 @@ pub struct AppOpenReply {
     pub status: AppOpenStatus,
     /// The process id of the started or still-running app.
     pub pid: u32,
+    /// Present only on daemons that handled a request with `show`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub show: Option<AppShowDisposition>,
 }
 
 impl AppOpenReply {
@@ -113,6 +131,7 @@ impl AppOpenReply {
             op: AppOpenOp::Open,
             status: AppOpenStatus::Launched,
             pid,
+            show: None,
         }
     }
 
@@ -122,6 +141,7 @@ impl AppOpenReply {
             op: AppOpenOp::Open,
             status: AppOpenStatus::AlreadyRunning,
             pid,
+            show: None,
         }
     }
 
@@ -132,6 +152,7 @@ impl AppOpenReply {
             op: AppOpenOp::Open,
             status: AppOpenStatus::Unknown(APP_OPEN_AFTER_EXIT.into()),
             pid,
+            show: None,
         }
     }
 

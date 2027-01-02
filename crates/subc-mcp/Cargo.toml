@@ -24,8 +24,8 @@ ryu-js = "1"
 rmcp = { version = "3.8", default-features = false, features = ["server", "transport-async-rw"] }
 cortexkit-paths = "0.1.1"
 cortexkit-store-types = "0.2.3"
-subc-client-rs = { path = "../subc-client-rs", version = "0.52.51" }
-subc-control = { path = "../subc-control", version = "0.52.40" }
+subc-client-rs = { path = "../subc-client-rs", version = "0.52.58" }
+subc-control = { path = "../subc-control", version = "0.52.48" }
 subc-jsonc = { path = "../subc-jsonc", version = "0.1.9" }
 subc-os = { path = "../subc-os", version = "0.1.104" }
 subc-protocol = { path = "../subc-protocol", version = "0.40.30" }

@@ -45,6 +45,7 @@ pub const APP_CONFIRM: &str = "app.confirm";
 /// Capability advertised for the `approve_review` action of `app.confirm`.
 pub const APP_CONFIRM_APPROVE_REVIEW: &str = "app.confirm.approve_review";
 pub const APP_OPEN: &str = "app.open";
+pub const APP_SHOW_WATCH: &str = "app.show_watch";
 pub const APP_TRUST: &str = "app.trust";
 pub const APP_TRUSTED: &str = "app.trusted";
 pub const APP_UNTRUST: &str = "app.untrust";

@@ -12,7 +12,7 @@ cortexkit-doctor = { version = "0.7.12", default-features = false }
 cortexkit-store-types = "0.2.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-subc-client-rs = { path = "../subc-client-rs", version = "0.52.51" }
+subc-client-rs = { path = "../subc-client-rs", version = "0.52.58" }
 subc-os = { path = "../subc-os", version = "0.1.103" }
 subc-protocol = { path = "../subc-protocol", version = "0.40.36" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "io-util", "time", "sync"] }

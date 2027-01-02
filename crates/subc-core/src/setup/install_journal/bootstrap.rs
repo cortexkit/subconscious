@@ -407,6 +407,10 @@ impl Recovery for FileRecovery {
         if matches!(step.action, Action::UserPath { .. }) {
             return super::user_path::verify(step);
         }
+        #[cfg(windows)]
+        if matches!(step.action, Action::DesktopUrl { .. }) {
+            return super::super::desktop::url_handler::verify(step);
+        }
         check_file(step)?;
         files::verify(step)
     }
@@ -419,6 +423,10 @@ impl Recovery for FileRecovery {
         if matches!(step.action, Action::UserPath { .. }) {
             return super::user_path::can_replay(step);
         }
+        #[cfg(windows)]
+        if matches!(step.action, Action::DesktopUrl { .. }) {
+            return super::super::desktop::url_handler::can_replay(step);
+        }
         check_file(step)?;
         files::can_replay(id, step)
     }
@@ -430,6 +438,10 @@ impl Recovery for FileRecovery {
         #[cfg(windows)]
         if matches!(step.action, Action::UserPath { .. }) {
             return super::user_path::replay(step);
+        }
+        #[cfg(windows)]
+        if matches!(step.action, Action::DesktopUrl { .. }) {
+            return super::super::desktop::url_handler::replay(step);
         }
         check_file(step)?;
         files::replay(id, step)
@@ -446,6 +458,10 @@ impl Recovery for FileRecovery {
         #[cfg(windows)]
         if matches!(step.action, Action::UserPath { .. }) {
             return super::user_path::undo(step, phase);
+        }
+        #[cfg(windows)]
+        if matches!(step.action, Action::DesktopUrl { .. }) {
+            return super::super::desktop::url_handler::undo(step, phase);
         }
         check_file(step)?;
         if phase == Undo::Restore {

@@ -4511,10 +4511,10 @@ fn parse_args(argv: impl IntoIterator<Item = OsString>) -> Result<CkArgs, CkErro
     let raw_tail: Vec<OsString> = args.collect();
     verbose |= raw_tail.iter().any(|arg| arg == "--verbose");
 
-    // Built-in domains accept the dispatcher flags anywhere (`ck module list
-    // --subc <file>` is long-standing usage); an external domain's tail is
-    // forwarded verbatim so the ck-<domain> tool parses its own flags.
+    // Built-ins usually accept dispatcher flags anywhere. Forward external
+    // commands and the opaque Catalog link tail verbatim to their parsers.
     let tail = if is_builtin_domain(&domain)
+        && !(domain == "app" && app_cli::has_catalog_link_tail(&raw_tail))
         && !matches!(
             domain.as_str(),
             "doctor" | "window" | "policy-root" | "uninstall"

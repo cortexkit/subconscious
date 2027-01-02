@@ -2935,6 +2935,7 @@ fn server_describe_announces_cks_commands_to_clients_only() {
         "hub-commands/v1",
         "operator-prompt-setup/v1",
         "stop-ends-helpers/v1",
+        subc_control::APP_OPEN_SHOW_CAPABILITY,
     ] {
         assert!(
             capabilities.iter().any(|capability| capability == command),

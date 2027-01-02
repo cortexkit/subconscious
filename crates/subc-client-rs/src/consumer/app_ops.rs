@@ -352,6 +352,17 @@ impl SubcConsumer {
             .await
     }
 
+    /// Ask Alfonso to display a page after opening. A daemon without
+    /// `app-open-show/v1` can open Alfonso but omit `show` from its reply.
+    pub async fn app_open_with_show(
+        &self,
+        app: &str,
+        show: subc_control::AppShow,
+    ) -> Result<subc_control::AppOpenReply, AppOpenError> {
+        self.app_open_request(subc_control::AppOpenRequest::new(app).with_show(show))
+            .await
+    }
+
     /// Open an installed app, deferring the open if this process is the copy the
     /// daemon launched and is still running. In that case
     /// [`subc_control::AppOpenReply::opens_after_exit`] identifies the immediate

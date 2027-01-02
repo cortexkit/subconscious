@@ -545,8 +545,14 @@ fn remove_desktop_launchers(
     inventory: &mut Inventory,
     report: &mut UninstallReport,
 ) -> Result<(), String> {
+    #[cfg(windows)]
+    super::desktop::url_handler::unregister(inventory)?;
     for path in inventory.paths_for_kind(super::desktop::LAUNCHER_KIND) {
         remove_owned_path(super::desktop::LAUNCHER_KIND, &path, inventory, report)?;
+        #[cfg(target_os = "linux")]
+        if !inventory.owns_path(super::desktop::LAUNCHER_KIND, &path) {
+            super::desktop::refresh_entry_database(&path);
+        }
         #[cfg(not(target_os = "macos"))]
         if !inventory.owns_path(super::desktop::LAUNCHER_KIND, &path) {
             report.removed.extend(
@@ -858,6 +864,41 @@ mod tests {
 
     fn fixture_dir(name: &str) -> ScratchDir {
         ScratchDir::new(name)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn catalog_link_uninstall_removes_only_the_owned_desktop_entry() {
+        use sha2::{Digest, Sha256};
+
+        let root = fixture_dir("uninstall-catalog-link");
+        let own = root.join("alfonso.desktop");
+        let replaced = root.join("replaced.desktop");
+        let unrelated = root.join("other.desktop");
+        let contents =
+            b"[Desktop Entry]\nExec=alfonso-launcher %u\nMimeType=x-scheme-handler/alfonso;\n";
+        let foreign =
+            b"[Desktop Entry]\nExec=other-opener %u\nMimeType=x-scheme-handler/alfonso;\n";
+        fs::write(&own, contents).unwrap();
+        fs::write(&replaced, foreign).unwrap();
+        fs::write(&unrelated, foreign).unwrap();
+        let mut inventory = Inventory::empty(root.join("inventory.json"), "test");
+        for path in [&own, &replaced] {
+            inventory.record(
+                super::super::desktop::LAUNCHER_KIND,
+                path,
+                Map::from_iter([(
+                    "sha256".into(),
+                    serde_json::Value::String(format!("{:x}", Sha256::digest(contents))),
+                )]),
+            );
+        }
+        let mut report = UninstallReport::default();
+        remove_desktop_launchers(&mut inventory, &mut report).unwrap();
+        assert!(report.removed.contains(&own));
+        assert!(!own.exists());
+        assert_eq!(fs::read(&replaced).unwrap(), foreign);
+        assert_eq!(fs::read(&unrelated).unwrap(), foreign);
     }
 
     fn seed_extension(path: &Path, contents: &str) -> String {

@@ -832,6 +832,7 @@ fn thin_core_ops() -> BTreeSet<&'static str> {
         ops::ACTIVITY_QUERY,
         ops::ACTIVITY_SUBSCRIBE,
         ops::APP_CONFIRM,
+        ops::APP_SHOW_WATCH,
         ops::OPERATOR_REVIEW_WATCH,
         ops::OPERATOR_REVIEW_ANSWER,
         // App trust is served on every platform with an operator app.

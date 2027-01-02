@@ -1205,6 +1205,11 @@ pub fn observed_upgrade_targets(
         })
         .collect::<BTreeMap<_, _>>();
     let mut observed = observed_from_metadata(metadata, &installed, &first_placements);
+    observed.desktop_repair = cfg!(any(windows, target_os = "linux"))
+        && discovered.iter().any(|item| {
+            item.target.component == Component::AlfonsoDesktop
+                && item.installed_archive_sha256.is_some()
+        });
     // Nothing is left to download for a version that only waits until the app
     // is closed.
     for item in discovered {
@@ -1330,8 +1335,8 @@ pub fn observed_upgrade_targets(
         let core = index.components.get(Component::Core.label());
         observed.available_core_version = core.and_then(|entry| entry.version.clone());
         if let super::PlatformObservation::Supported(platform) = observed.platform {
-            // Setup's menu entry for the app is a file of its own on Linux only.
-            observed.desktop_repair = cfg!(target_os = "linux")
+            // Older Linux installation records can still need the menu and icon repair.
+            observed.desktop_repair |= cfg!(target_os = "linux")
                 && index
                     .components
                     .get(Component::AlfonsoDesktop.label())
@@ -2605,7 +2610,7 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
         Ok((true, super::waiting_app::ready(&version)))
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(windows, target_os = "linux"))]
     fn repair_desktop(&mut self, target: UpgradeTarget) -> Result<String, String> {
         self.target(target)?;
         let place = super::desktop::Place::installed(&self.inventory)?;

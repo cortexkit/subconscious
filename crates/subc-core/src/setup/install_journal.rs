@@ -69,6 +69,11 @@ pub(super) enum Action {
         before: Option<UserPath>,
         after: Option<UserPath>,
     },
+    #[cfg(windows)]
+    DesktopUrl {
+        command: String,
+        remove: bool,
+    },
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

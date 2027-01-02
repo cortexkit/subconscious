@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.107
+
+- On Linux, a process that ends while a group is being read no longer fails the whole read (`invalid /proc/<pid>/stat process-group field`). It counts as gone.
+
 ## 0.1.106
 
 - Start updates outside the service’s process group or job, with a selected environment.

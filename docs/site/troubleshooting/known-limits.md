@@ -50,15 +50,15 @@ To go on with a Fonso of the lost computer, run `ck agents take <the Fonso's nam
 
 If the Fonso lived on that computer before and was moved away, it can't start there in this version, although `ck agents take` succeeds. Take another computer.
 
+**A memory or note that you delete for good** can stay readable in unused parts of Magic Context's database file on your computers until that space is used again. Agents and apps no longer find it. From 1.0.0-beta.2 on this is rare; 1.0.0-beta.3 clears what's left.
+
 ## Money
 
-**"Ask me first" at a spending limit, in Model Runner.** The card there allows exactly one more step, which is one reply of the model, and the next step asks again. If the Fonso should finish a longer piece of work, raise the limit on the Budgets page instead. In Claude Code, OpenCode and Pi, the card can also allow the whole message, up to the amount that it shows.
+**"Don't allow" on a spending card, in Model Runner.** The message ends, but it can take up to a minute until the chat shows that. Nothing of it is sent later.
 
-**"Don't allow" on a spending card doesn't end the message yet.** The chat pauses, and the message is sent by itself as soon as there is room under the limit again, for example after midnight or when you raise it. If you don't want that, stop the message in the chat.
+**A limit for one Fonso or one project doesn't stop everything.** Some work that a Fonso causes doesn't name the Fonso when CortexKit checks your limits: the summaries of its chats. That paid work can go ahead after the limit is reached. In our test, the summary still counted toward the Fonso's spending. In Model Runner, the overall limit stops a new summary, also while the Spending Tracker restarts or is stopped. So if you set limits, set an overall one, too.
 
-**A limit for one Fonso or one project doesn't stop everything.** Some work that a Fonso causes doesn't name the Fonso when CortexKit checks your limits: the summaries of its chats. That paid work can go ahead after the limit is reached. In our test, the summary still counted toward the Fonso's spending. The overall limit stopped a new summary while the Spending Tracker was running, but not when it was stopped. So if you set limits, set an overall one, too, and keep the Spending Tracker running.
-
-**When your own spending limit stops the history summary, in Model Runner.** If the model for summaries costs money and your limit is reached, a chat in Model Runner says "Summarizing history" for up to 20 minutes and then pauses, again and again. It doesn't try another model, and doesn't name the limit as the reason. Raising the limit helps. No message is lost.
+**When your spending limit is reached, a chat's summary waits** until the limit starts anew or you raise it. Nothing is spent meanwhile, and no message is lost. The chat shows "Summarizing history · waiting" without naming the limit as the reason. After you raise the limit, it goes on within an hour, or at once with `/ctx-wrapup`.
 
 **The part of a plan that you keep for your own chats.** It counts for each account's week, not for its five-hour limit. It holds back new workers only when CortexKit chooses the model. Work that is running already goes on, and work that names its model can use the part that you keep.
 
@@ -66,7 +66,7 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **Automatic sorting needs a key.** Some plugins and automations let a small model sort texts into categories. A plan's sign-in alone doesn't offer such a model. To allow a paid key for this work only, set `automatic_for` to `["broca.classifier"]` for its provider in the settings of AI Model Routing.
 
-**Credit on a ChatGPT or Claude account.** If you bought credit there, or allowed extra usage, CortexKit can go on with it once your plan's quota is used up. CortexKit checks your spending limits before it starts new work on that credit. But the Spending Tracker doesn't reliably count what was used of it yet, so a limit can come too late, or not at all when the provider switches to it by itself in the middle of an answer. If you don't want CortexKit to use that credit, open its file `~/.config/cortexkit/striatum.jsonc` in a text editor (on Windows `%APPDATA%\cortexkit\striatum.jsonc`) and add `"accounts": { "paid_credits": false }`. Then no new run starts on it, but a run that's already under way can still use it. To rule that out as well, switch the credit or extra usage off at the provider.
+**Credit on a ChatGPT or Claude account.** If you bought credit there, or allowed extra usage, CortexKit can go on with it once your plan's quota is used up. CortexKit checks your spending limits before it starts new work on that credit. But when the provider switches to it by itself in the middle of an answer, that part isn't counted, so a limit can come too late. If you don't want CortexKit to use that credit, open its file `~/.config/cortexkit/striatum.jsonc` in a text editor (on Windows `%APPDATA%\cortexkit\striatum.jsonc`) and add `"accounts": { "paid_credits": false }`. Then no new run starts on it, but a run that's already under way can still use it. To rule that out as well, switch the credit or extra usage off at the provider.
 
 **Pictures, speech and short voice messages.** If CortexKit restarts or updates at the very moment when a provider sends its answer, the job can fail, and the provider can charge for it all the same. Look at the provider's page before you order it again. Videos and long transcripts go on after a restart.
 
@@ -75,6 +75,14 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 **Commands that run during an update on Linux.** The commands of a Fonso go on during an update, and the Fonso gets their result afterwards. Two cases differ: commands that run outside the sandbox end, and without a systemd user session, as in many containers, every update ends all of them. The Fonso hears that the command was cut off. If it doesn't run it again by itself, ask it in the chat.
 
 **An update on Windows takes a quarter of an hour, and the computer is busy.** With Settings protection on, the CortexKit service up to 0.25.61 reads its approved settings far too often, for some minutes also after each start of the computer. The update still goes through, so let it finish. Later versions don't do this any more.
+
+**Updating a Windows Server over Remote Desktop, up to CortexKit 0.25.80.** The update says that it isn't finished or failed, and the reason names "the credentials daemon is running". Every new try ends the same way. Such a session has a temporary folder of its own, and one of our programs doesn't find CortexKit from there. Nothing is lost. Start the update once in a PowerShell window like this:
+
+```powershell
+$env:TEMP = "$env:LOCALAPPDATA\Temp"
+$env:TMP = $env:TEMP
+ck upgrade
+```
 
 **Updating from Alfonso on Windows, up to CortexKit 0.25.57.** When CortexKit opened Alfonso, the update ends at once with "The list of updates couldn't be downloaded. Check the network connection, then try again." The network is fine: the update doesn't find a program of Windows that it needs. Open a terminal and run `ck upgrade` once. From CortexKit 0.25.59 on, the button in Alfonso works.
 
@@ -124,6 +132,8 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **A question about your main computer that you didn't ask for.** If a connected computer has a main computer of its own and yours has no Fonsos yet, Alfonso up to 0.6.0 can ask by itself on the page Computers: "Make … the hub for all your computers?" Press Cancel if you don't want that. Nothing changes then.
 
+**Joining a main computer in another network.** `ck hub join`, or Alfonso's page Computers, can say "Could not read the join report" again and again when the new computer reaches the main one only over the internet and your Fonsos have some history already. Nothing is lost. Put the new computer into the same network as the main one until it has joined. CortexKit 0.25.80 repairs it.
+
 **Joining two computers that were each used on their own.** From then on, the main computer's list of installed plugins, skills and personas counts for both, even when Alfonso says that nothing is deleted. Your Fonsos keep the persona that they have. A plugin that only the other computer had is gone, with its connection and your permissions for it. When you install it again on that computer, your sign-in is still there, and you choose again which Fonsos may use it. To hire new Fonsos with a persona that only the other computer had, install it again, too. With Agent Coordination 0.1.10 or older, such a Fonso became a Software Head: choose its persona again on its page.
 
 **Unpairing a phone.** The phone then says that it can't reach your computer. It doesn't say yet that you unpaired it. It has no access any more; to use it again, pair it anew.
@@ -152,7 +162,7 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **A company's AI gateway works for Claude models only.** You can save a gateway's key for other vendors, but no model uses it yet. For those vendors, use a key of the vendor itself.
 
-**Switching a Fonso to another harness.** A Fonso can change between Model Runner, Claude Code, OpenCode and Pi in every direction. The first change of a very long chat can take several minutes, because its older messages are packed once; later changes are quick. Changes to and from Antigravity are newer and less tried, and a chat in which one of its tools gave an empty answer can't leave Antigravity yet. If a program can't take a chat, the change stops, says why, and the Fonso goes on where it was.
+**Switching a Fonso to another harness.** A Fonso can change between Model Runner, Claude Code, OpenCode and Pi in every direction. The first change of a very long chat can take several minutes, because its older messages are packed once; later changes are quick. Changes to and from Antigravity are newer and less tried. If a program can't take a chat, the change stops, says why, and the Fonso goes on where it was.
 
 **Chats from OpenCode.** You can bring in chats that you had with the Magic Context plugin in OpenCode, with their summaries, memories and notes. The old chat stays as it was. Chats from Pi and Oh My Pi can't be brought in yet.
 
@@ -160,9 +170,13 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **Shutting the computer down while an answer is being written.** It goes on by itself only if CortexKit starts again within an hour. After that, send a message such as "go on".
 
+**A message in a long chat starts late, in Model Runner.** In a chat with a long history, a message can wait for half a minute, and on a slow computer for two or three minutes, before the model gets it. It isn't lost, so don't send it again. The next version of Model Runner repairs this.
+
 **An approval that a Claude Code chat waits for.** It ends after about 28 hours, and the chat goes on without it. In the other programs it waits.
 
 **Finding words in documents.** Fonsos read PDF, Word, Excel, PowerPoint, EPUB and email. In a project with Git, a search through a folder leaves documents out, and it doesn't always say so. If a Fonso finds nothing, tell it which kind to search, for example "search the PDFs in this folder". Claude Code, Codex and Cursor can read documents through the Agent Foundational Toolkit, but can't find words in them yet. Both come with its version 0.88.0.
+
+**Scanned pages on a Mac.** When a Fonso reads a PDF on a Mac, scanned pages come back empty. PDFs with real text work, and so do scans on Windows and Linux. Agent Foundational Toolkit 0.90.0 repairs this.
 
 **The first answer after you change how a Fonso replies, in OpenCode.** When you switch between answering while it works and answering at the end, the first answer after it can be missing from the chat, or an extra one appears. Ask once more; from the second message on it's right.
 

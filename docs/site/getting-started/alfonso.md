@@ -107,6 +107,8 @@ Open **Analytics**, then **Budgets**. You can set a limit per day and per month,
 
 You also choose what happens at a limit. **Refuse** stops new paid work. A running job pauses, and goes on when you raise the limit or when the day or month ends. **Ask me first** shows you a card that says what the job would spend.
 
+In Model Runner, your limits stay in force while the Spending Tracker restarts or is stopped. A running turn pauses before its next paid step and goes on by itself when the Spending Tracker is back. A new message that costs money waits up to a minute, and then ends with the reason. Chats on a plan's own quota go on. If you switch the Spending Tracker off, your limits no longer apply.
+
 Raising a limit asks you to verify it's you. Pictures, video and other media have rules of their own there. Without a rule, a Fonso asks each time.
 
 ## Update

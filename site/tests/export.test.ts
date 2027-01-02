@@ -193,6 +193,15 @@ test('fixture builds serve searchable docs in two looks and remove stale module 
     }
   });
 
+  await t.test('fits a phone', async () => {
+    await page.setViewportSize({ width: 360, height: 800 });
+    for (const route of ['/', moduleRoute, '/using-ck/reference/alpha', '/using-ck/connect-computers']) {
+      await open(page, origin, route);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 360, route);
+    }
+    await page.setViewportSize({ width: 1440, height: 900 });
+  });
+
   await t.test('renders raw HTML as text and leaves no forbidden link targets or module images', async () => {
     await open(page, origin, moduleRoute);
     const article = page.locator('article');

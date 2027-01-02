@@ -39,7 +39,9 @@ html > body[data-scroll-locked] { margin-right: 0px !important; --removed-body-s
 #nd-sidebar-mobile { border: 0; background: var(--ground); box-shadow: -20px 0 50px -20px rgba(0, 0, 0, .4); }
 
 /* The text lies on a card. */
-.article { padding: 30px 34px 36px; }
+/* A setting's address is one long word. It breaks instead of widening the page on a phone. */
+.article { padding: 30px 34px 36px; overflow-wrap: anywhere; }
+.article :where(h2, h3, h4) > a { min-width: 0; }
 .article > :first-child { margin-top: 0; }
 .article :where(h2, h3, h4) { font-weight: 500; letter-spacing: -.025em; }
 .article :where(strong) { font-weight: 600; }

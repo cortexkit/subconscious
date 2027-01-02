@@ -982,10 +982,7 @@ impl ConfigGate {
         wire_apply: Option<ApplyPresence>,
         titled_module: Option<&str>,
     ) -> Result<ApplyChallenge> {
-        let plan = self
-            .plans
-            .get(digest)
-            .ok_or_else(|| GateError::new("plan_unknown", "plan is absent or already applied"))?;
+        let plan = self.plans.get(digest).ok_or_else(GateError::plan_gone)?;
         if plan.restoring {
             return Err(GateError::new(
                 "config_busy",
@@ -1290,10 +1287,7 @@ impl ConfigGate {
         facts: &ApprovalFacts,
         approval: SwitchApproval,
     ) -> Result<ApplyChallenge> {
-        let plan = self
-            .plans
-            .get(digest)
-            .ok_or_else(|| GateError::new("plan_unknown", "plan is absent or already applied"))?;
+        let plan = self.plans.get(digest).ok_or_else(GateError::plan_gone)?;
         if !plan.view.refusals.is_empty() || !plan.can_carry_project_files() {
             return Err(GateError::new(
                 "plan_refused",
@@ -1472,7 +1466,7 @@ impl ConfigGate {
         let plan = self
             .plans
             .get(&pending.digest)
-            .ok_or_else(|| GateError::new("plan_unknown", "plan is absent or already applied"))?;
+            .ok_or_else(GateError::plan_gone)?;
         Self::fresh(plan, store, current)?;
         let settings = daemon_settings::settings_changes(self.daemon_view.as_ref());
         let covered_by = match &pending.surface {

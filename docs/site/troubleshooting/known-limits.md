@@ -54,11 +54,9 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 ## Money
 
-**"Ask me first" at a spending limit, in Model Runner.** The card there allows exactly one more step, which is one reply of the model, and the next step asks again. If the Fonso should finish a longer piece of work, raise the limit on the Budgets page instead. In Claude Code, OpenCode and Pi, the card can also allow the whole message, up to the amount that it shows.
-
 **"Don't allow" on a spending card doesn't end the message yet.** The chat pauses, and the message is sent by itself as soon as there is room under the limit again, for example after midnight or when you raise it. If you don't want that, stop the message in the chat.
 
-**A limit for one Fonso or one project doesn't stop everything.** Some work that a Fonso causes doesn't name the Fonso when CortexKit checks your limits: the summaries of its chats. That paid work can go ahead after the limit is reached. In our test, the summary still counted toward the Fonso's spending. The overall limit stopped a new summary while the Spending Tracker was running, but not when it was stopped. So if you set limits, set an overall one, too, and keep the Spending Tracker running.
+**A limit for one Fonso or one project doesn't stop everything.** Some work that a Fonso causes doesn't name the Fonso when CortexKit checks your limits: the summaries of its chats. That paid work can go ahead after the limit is reached. In our test, the summary still counted toward the Fonso's spending. In Model Runner, the overall limit stops a new summary, also while the Spending Tracker restarts or is stopped. So if you set limits, set an overall one, too.
 
 **When your own spending limit stops the history summary, in Model Runner.** If the model for summaries costs money and your limit is reached, a chat in Model Runner says "Summarizing history" for up to 20 minutes and then pauses, again and again. It doesn't try another model, and doesn't name the limit as the reason. Raising the limit helps. No message is lost.
 
@@ -68,7 +66,7 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **Automatic sorting needs a key.** Some plugins and automations let a small model sort texts into categories. A plan's sign-in alone doesn't offer such a model. To allow a paid key for this work only, set `automatic_for` to `["broca.classifier"]` for its provider in the settings of AI Model Routing.
 
-**Credit on a ChatGPT or Claude account.** If you bought credit there, or allowed extra usage, CortexKit can go on with it once your plan's quota is used up. CortexKit checks your spending limits before it starts new work on that credit. But the Spending Tracker doesn't reliably count what was used of it yet, so a limit can come too late, or not at all when the provider switches to it by itself in the middle of an answer. If you don't want CortexKit to use that credit, open its file `~/.config/cortexkit/striatum.jsonc` in a text editor (on Windows `%APPDATA%\cortexkit\striatum.jsonc`) and add `"accounts": { "paid_credits": false }`. Then no new run starts on it, but a run that's already under way can still use it. To rule that out as well, switch the credit or extra usage off at the provider.
+**Credit on a ChatGPT or Claude account.** If you bought credit there, or allowed extra usage, CortexKit can go on with it once your plan's quota is used up. CortexKit checks your spending limits before it starts new work on that credit. But when the provider switches to it by itself in the middle of an answer, that part isn't counted, so a limit can come too late. If you don't want CortexKit to use that credit, open its file `~/.config/cortexkit/striatum.jsonc` in a text editor (on Windows `%APPDATA%\cortexkit\striatum.jsonc`) and add `"accounts": { "paid_credits": false }`. Then no new run starts on it, but a run that's already under way can still use it. To rule that out as well, switch the credit or extra usage off at the provider.
 
 **Pictures, speech and short voice messages.** If CortexKit restarts or updates at the very moment when a provider sends its answer, the job can fail, and the provider can charge for it all the same. Look at the provider's page before you order it again. Videos and long transcripts go on after a restart.
 
@@ -177,6 +175,8 @@ ck upgrade
 **An approval that a Claude Code chat waits for.** It ends after about 28 hours, and the chat goes on without it. In the other programs it waits.
 
 **Finding words in documents.** Fonsos read PDF, Word, Excel, PowerPoint, EPUB and email. In a project with Git, a search through a folder leaves documents out, and it doesn't always say so. If a Fonso finds nothing, tell it which kind to search, for example "search the PDFs in this folder". Claude Code, Codex and Cursor can read documents through the Agent Foundational Toolkit, but can't find words in them yet. Both come with its version 0.88.0.
+
+**Scanned pages on a Mac.** When a Fonso reads a PDF on a Mac, scanned pages come back empty. PDFs with real text work, and so do scans on Windows and Linux. Agent Foundational Toolkit 0.90.0 repairs this.
 
 **The first answer after you change how a Fonso replies, in OpenCode.** When you switch between answering while it works and answering at the end, the first answer after it can be missing from the chat, or an extra one appears. Ask once more; from the second message on it's right.
 

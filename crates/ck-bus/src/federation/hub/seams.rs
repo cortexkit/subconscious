@@ -105,3 +105,9 @@ pub trait OwnMachine: Send + Sync {
     /// The machine id, the `{box}` of this machine's own grant.
     async fn machine_id(&self) -> Result<String, String>;
 }
+
+/// Asks the service to register ck-bus anew after the hub's new id is online.
+#[async_trait]
+pub trait RestartBus: Send + Sync {
+    async fn restart(&self) -> Result<bool, String>;
+}

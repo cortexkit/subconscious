@@ -111,6 +111,15 @@ pub struct HubRecord {
     /// record from an earlier ck-bus has none.
     pub role_generation: Option<String>,
     pub memory_change: Option<MemoryChange>,
+    pub last_renewal: Option<FinishedRenewal>,
+}
+
+/// The last requested renewal and whether its planned restart has been attempted.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+pub struct FinishedRenewal {
+    pub request_key: String,
+    pub hub_id: String,
+    pub restart_attempted: bool,
 }
 
 impl HubRecord {
@@ -215,6 +224,9 @@ pub fn to_json(record: &HubRecord) -> Value {
     if let Some(change) = record.memory_change {
         value["memory_change"] = change.to_json();
     }
+    if let Some(finished) = &record.last_renewal {
+        value["last_renewal"] = json!(finished);
+    }
     value
 }
 
@@ -318,6 +330,11 @@ pub fn parse(value: &Value) -> Result<HubRecord, String> {
         memory_change: value
             .get("memory_change")
             .and_then(|change| MemoryChange::parse(change).ok()),
+        last_renewal: value
+            .get("last_renewal")
+            .map(|finished| serde_json::from_value(finished.clone()))
+            .transpose()
+            .map_err(|error| format!("last_renewal: {error}"))?,
     })
 }
 
@@ -345,6 +362,7 @@ mod tests {
             admin_port: Some(17432),
             role_generation: Some("5".into()),
             memory_change: Some(MemoryChange::Changed { changed_at_ms: 42 }),
+            last_renewal: None,
         };
         record.issued.insert(
             "f".repeat(32),

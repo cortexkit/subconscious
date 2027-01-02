@@ -45,8 +45,8 @@ use super::{
         system_account_claims, UserJwt, LEAF_JWT_LIFETIME_SECS,
     },
     rate::TokenBucket,
-    record::{self, HubRecord, Issued, RecordFile, Removed},
-    seams::{HubServer, HubStream, OwnMachine, PairedDevices, ReleaseConnection},
+    record::{self, FinishedRenewal, HubRecord, Issued, RecordFile, Removed},
+    seams::{HubServer, HubStream, OwnMachine, PairedDevices, ReleaseConnection, RestartBus},
     tls_code,
 };
 use crate::{
@@ -67,7 +67,10 @@ use crate::{
 };
 
 mod memory;
+mod requested;
 pub(super) use memory::{MemoryStep, NOT_READY as MEMORY_NOT_READY};
+use requested::Requested;
+pub(super) use requested::{RenewRefusal, RenewReply, Request as RenewRequest};
 
 /// How often things happen. Production uses `HubTiming::default()`; tests shorten it.
 #[derive(Debug, Clone)]
@@ -375,6 +378,9 @@ struct Inner {
     /// Set from the moment the hub row names this computer until its hub is a new one. While
     /// it is set, nobody is told the old identity and nothing serves under it.
     renewal: Option<Renewal>,
+    requested: Option<Requested>,
+    request_read: bool,
+    renew_admissions: usize,
     /// This computer has the role, and the record's identity is the one for it.
     role_settled: bool,
     link_history_logged: bool,
@@ -393,6 +399,13 @@ struct Renewal {
     vault_ready: bool,
     /// Something answered at the admin port since this renewal began.
     answered: bool,
+}
+
+struct PreparedSetup {
+    record: HubRecord,
+    account_iat: i64,
+    operator_jwt: String,
+    server_conf: String,
 }
 
 impl Inner {
@@ -451,6 +464,7 @@ pub struct HubArea {
     record_lock: tokio::sync::Mutex<()>,
     device_views: Mutex<Option<mpsc::Sender<Devices>>>,
     withdrawal: Mutex<Withdrawal>,
+    restarter: Mutex<Option<Arc<dyn RestartBus>>>,
 }
 
 /// Which watch of the listener state counts, and since when it has the withdrawal.
@@ -544,6 +558,9 @@ impl HubArea {
                 tls_bucket: TokenBucket::hub_tls(Instant::now()),
                 ports_changed: None,
                 renewal: None,
+                requested: None,
+                request_read: false,
+                renew_admissions: 0,
                 role_settled: false,
                 link_history_logged: false,
                 earlier_next_look: None,
@@ -553,6 +570,7 @@ impl HubArea {
             record_lock: tokio::sync::Mutex::new(()),
             device_views: Mutex::new(None),
             withdrawal: Mutex::default(),
+            restarter: Mutex::default(),
         })
     }
 
@@ -730,7 +748,7 @@ impl HubArea {
         else {
             return;
         };
-        if !inner.record_read {
+        if !inner.record_read || inner.requested.is_some() {
             return;
         }
         if resume_hub_id.is_some() {
@@ -786,12 +804,11 @@ impl HubArea {
     /// One pass over everything due at `now`.
     pub async fn step(&self, now: Instant) {
         self.delete_old_streams(now).await;
+        if !self.inner().view_known || !self.ensure_request_read() {
+            return;
+        }
         let serving = {
             let mut inner = self.inner();
-            // A default view is not a decision to withdraw a running listener.
-            if !inner.view_known {
-                return;
-            }
             if inner.serving_fingerprint(now).is_some() {
                 true
             } else {
@@ -805,10 +822,17 @@ impl HubArea {
         if !serving {
             // The store under nats-hub and `hub.json` stay; only the listener goes.
             self.publish(None);
-            return;
+            if self.inner().requested.is_none() {
+                return;
+            }
+        } else {
+            self.start_following_devices();
         }
-        self.start_following_devices();
-        if !self.ensure_record_read() || self.refuses_another_hub() || !self.renewed(now).await {
+        if !self.ensure_record_read()
+            || !self.renewed(now).await
+            || !serving
+            || self.refuses_another_hub()
+        {
             return;
         }
         self.record_role().await;
@@ -817,12 +841,16 @@ impl HubArea {
             // One lock for both, so that a change of ports can't come in between and be
             // followed by the old listener.
             let inner = self.inner();
+            if !inner.request_read || inner.requested.is_some() || inner.renewal.is_some() {
+                return;
+            }
             self.publish(inner.record.as_ref().map(HubListener::from));
             if inner.record.is_none() {
                 return;
             }
         }
         self.ensure_online(now).await;
+        self.restart_after_renewal().await;
         self.ensure_releases(now).await;
         self.ensure_memory(now).await;
         self.revoke_removed().await;
@@ -996,8 +1024,8 @@ impl HubArea {
         }
     }
 
-    /// Makes the hub a new one if [`Self::judge_role`] said so, one part per call as far as
-    /// it gets. True when nothing is left to do, and only then may the hub serve.
+    /// Makes the hub a new one, on request or if [`Self::judge_role`] said so. True when
+    /// nothing is left to do, and only then may the new hub serve.
     ///
     /// The order matters. Nobody may link between the start of the server and the emptying
     /// of its streams, so the listener goes first and comes last. The old key goes only after
@@ -1006,19 +1034,63 @@ impl HubArea {
     async fn renewed(&self, now: Instant) -> bool {
         let _guard = self.record_lock.lock().await;
         let (mut record, vault_ready, answered_before, account_iat) = {
-            let inner = self.inner();
-            let (Some(renewal), Some(record)) = (&inner.renewal, &inner.record) else {
+            let mut inner = self.inner();
+            let Some(progress) = inner
+                .requested
+                .as_ref()
+                .map(|pending| &pending.progress)
+                .or(inner.renewal.as_ref())
+            else {
                 return true;
             };
             if !inner.setup_retry.due(now) {
                 return false;
             }
-            (
-                record.clone(),
-                renewal.vault_ready,
-                renewal.answered,
-                inner.account_iat,
-            )
+            let (vault_ready, answered) = (progress.vault_ready, progress.answered);
+            if let Some(pending) = &inner.requested {
+                if inner
+                    .record
+                    .as_ref()
+                    .and_then(|record| record.last_renewal.as_ref())
+                    .is_some_and(|last| last.request_key == pending.saved.key())
+                {
+                    return match self.clear_request(&mut inner) {
+                        Ok(()) => {
+                            inner.role_settled = matches!(inner.view, HubView::SelfHub { .. })
+                                && !inner.is_another_hub();
+                            true
+                        }
+                        Err(error) => {
+                            self.fail(&mut inner, now, error);
+                            false
+                        }
+                    };
+                }
+                if pending.saved.streams_at_ms.is_none() {
+                    if let Err(refusal) = inner.self_row() {
+                        if let Err(error) = self.drop_request(&mut inner, refusal) {
+                            self.fail(&mut inner, now, error);
+                        }
+                        return false;
+                    }
+                }
+                if inner
+                    .record
+                    .as_ref()
+                    .is_none_or(|record| record.spki_sha256 != pending.saved.old_id())
+                {
+                    self.fail(
+                        &mut inner,
+                        now,
+                        "the pending hub renewal has no matching earlier record".into(),
+                    );
+                    return false;
+                }
+            }
+            let Some(record) = inner.record.clone() else {
+                return inner.requested.is_none();
+            };
+            (record, vault_ready, answered, inner.account_iat)
         };
         if !vault_ready {
             // Asked while a server may still run: without the vault there is no new hub, and
@@ -1027,11 +1099,26 @@ impl HubArea {
                 Ok(true) => {
                     let mut inner = self.inner();
                     inner.setup_retry.succeeded();
-                    if let Some(renewal) = &mut inner.renewal {
+                    if let Some(renewal) = inner.renewal_progress() {
                         renewal.vault_ready = true;
                     }
                 }
                 Ok(false) => {
+                    let mut inner = self.inner();
+                    if let Some(request) = &inner.requested {
+                        let error = if request.saved.streams_at_ms.is_some() {
+                            Err(vault_must_renew(
+                                "the vault no longer supports hub TLS rotation".into(),
+                            ))
+                        } else {
+                            self.drop_request(&mut inner, RenewRefusal::VaultTooOld)
+                        };
+                        if let Err(error) = error {
+                            self.fail(&mut inner, now, error);
+                        }
+                        return false;
+                    }
+                    drop(inner);
                     self.keep_identity();
                     return true;
                 }
@@ -1052,7 +1139,7 @@ impl HubArea {
             inner.releases = None;
             inner.leafs_connected = None;
             inner.leaf_next_poll = None;
-            if let Some(renewal) = &mut inner.renewal {
+            if let Some(renewal) = inner.renewal_progress() {
                 renewal.answered |= answers;
             }
         }
@@ -1084,30 +1171,25 @@ impl HubArea {
             return false;
         }
 
-        let files = &self.deps.files;
-        let set_aside = earlier::set_aside_streams(
-            &files.hub_dir,
-            &files.js_dir(),
-            &record.hub_account,
-            unix_ms(),
-        );
-        match set_aside {
-            Ok(0) => {}
-            Ok(streams) => log_event(
-                "ckbus.federation.hub_streams_set_aside",
-                json!({ "streams": streams }),
-            ),
+        let (moved, requested) = match self.move_renewal_streams(&record) {
+            Ok(Some(moved)) => moved,
+            Ok(None) => return false,
             Err(error) => {
-                let error = format!(
-                    "The message hub on this computer can't start again, because the messages \
-                     of its earlier time can't be set aside: {error}"
-                );
-                self.fail(&mut self.inner(), now, error.into());
+                self.fail(&mut self.inner(), now, error);
                 return false;
             }
+        };
+        if moved != 0 && requested.is_none() {
+            log_event(
+                "ckbus.federation.hub_streams_set_aside",
+                json!({ "streams": moved }),
+            );
         }
 
-        let keys = match self.replace_tls_key(&record).await {
+        let keys = match match &requested {
+            Some(request) => self.replace_requested_key(request).await,
+            None => self.replace_tls_key(&record).await,
+        } {
             Ok(keys) => keys,
             Err(error) => {
                 self.fail(&mut self.inner(), now, vault_must_renew(error));
@@ -1125,16 +1207,46 @@ impl HubArea {
             }
             // The new identity serves a fresh store, not the streams just set aside.
             record.memory_change = None;
-            self.setup(Some(&record), &keys, account_iat, generation)
-                .await
+            let mut prepared = self
+                .prepare_setup(Some(&record), &keys, account_iat, generation)
+                .await?;
+            let streams = if let Some(request) = &requested {
+                prepared.record.last_renewal = Some(FinishedRenewal {
+                    request_key: request.key().to_owned(),
+                    hub_id: prepared.record.spki_sha256.clone(),
+                    restart_attempted: false,
+                });
+                earlier::archive_count(
+                    &self.deps.files.hub_dir,
+                    request.streams_at_ms.expect("move committed"),
+                )?
+            } else {
+                0
+            };
+            let (record, iat) = self.write_setup(prepared)?;
+            Ok((record, iat, streams))
         }
         .await;
         let mut inner = self.inner();
         match result {
-            Ok((record, iat)) => {
+            Ok((record, iat, streams)) => {
                 inner.renewal = None;
                 inner.role_settled = true;
+                if let Some(request) = &requested {
+                    log_event(
+                        "ckbus.federation.hub_renew_finished",
+                        json!({
+                            "old_hub_id": request.old_id(), "new_hub_id": record.spki_sha256, "streams": streams
+                        }),
+                    );
+                }
                 self.set_up(&mut inner, now, record, iat);
+                if requested.is_some() {
+                    if let Err(error) = self.clear_request(&mut inner) {
+                        self.fail(&mut inner, now, error);
+                        return false;
+                    }
+                }
                 true
             }
             Err(error) => {
@@ -1151,7 +1263,8 @@ impl HubArea {
         if !vault.can_rotate_hub_tls().await? {
             return Ok(false);
         }
-        self.read_keys().await?;
+        let keys = self.read_keys().await?;
+        self.remember_vault_key(keys.tls.public)?;
         // A locked vault may still answer with public keys. Only a signature shows that it
         // is open, and this one is thrown away.
         sign_claims(vault, &self.operator_key, NkeyRole::Operator, |issuer| {
@@ -1216,6 +1329,9 @@ impl HubArea {
         let _guard = self.record_lock.lock().await;
         {
             let inner = self.inner();
+            if inner.setup_deferred() {
+                return;
+            }
             let polled = inner.key_next_poll.is_some_and(|at| now < at);
             if (inner.record.is_some() && polled) || !inner.setup_retry.due(now) {
                 return;
@@ -1224,6 +1340,9 @@ impl HubArea {
         let keys = self.read_keys().await;
         let (keys, previous, account_iat, generation) = {
             let mut inner = self.inner();
+            if inner.setup_deferred() {
+                return;
+            }
             let keys = match keys {
                 Ok(keys) => keys,
                 Err(error) => {
@@ -1250,7 +1369,6 @@ impl HubArea {
                 inner.key_next_poll = Some(now + self.timing.key_poll);
                 return;
             }
-            inner.setup = SetupState::SettingUp;
             let previous = inner.record.clone();
             let generation = inner
                 .view
@@ -1265,16 +1383,21 @@ impl HubArea {
             json!({ "reason": if previous.is_some() { "key_rotated" } else { "first" } }),
         );
         let result = self
-            .setup(previous.as_ref(), &keys, account_iat, generation)
+            .prepare_setup(previous.as_ref(), &keys, account_iat, generation)
             .await;
         let mut inner = self.inner();
-        match result {
+        // A request can arrive while setup was waiting for signatures. Check again before
+        // committing, so setup cannot adopt the restored vault's TLS key first.
+        if inner.setup_deferred() {
+            return;
+        }
+        match result.and_then(|prepared| self.write_setup(prepared)) {
             Ok((record, iat)) => self.set_up(&mut inner, now, record, iat),
             Err(error) => self.fail(&mut inner, now, error),
         }
     }
 
-    /// Takes over what [`Self::setup`] wrote.
+    /// Takes over what [`Self::write_setup`] wrote.
     fn set_up(&self, inner: &mut Inner, now: Instant, record: HubRecord, account_iat: i64) {
         log_event(
             "ckbus.federation.hub_setup_written",
@@ -1329,13 +1452,13 @@ impl HubArea {
     /// Hub setup: the operator JWT, the system account and the hub account, all signed
     /// by the hub operator key; the listener certificate; `server.conf`; then the
     /// record. Account ids, issue records and revocations carry over a rotation.
-    async fn setup(
+    async fn prepare_setup(
         &self,
         previous: Option<&HubRecord>,
         keys: &HubKeys,
         account_iat: i64,
         role_generation: Option<String>,
-    ) -> Result<(HubRecord, i64), KeyFailure> {
+    ) -> Result<PreparedSetup, KeyFailure> {
         let local_port = self.local_port();
         let ports = match previous {
             // Other computers and the running instance already use these. Only a taken port
@@ -1397,9 +1520,6 @@ impl HubArea {
             _ => self_issued_certificate(&keys.tls.public),
         };
         let files = &self.deps.files;
-        for dir in [&files.hub_dir, &files.jwt_dir(), &files.js_dir()] {
-            fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
-        }
         let conf = HubConf {
             admin_port: ports.admin,
             js_dir: &files.js_dir(),
@@ -1411,8 +1531,6 @@ impl HubArea {
             hub_account_jwt: &hub.jwt,
         }
         .render()?;
-        write_text(&files.operator_jwt(), &operator.jwt)?;
-        write_text(&files.server_conf(), &conf)?;
         let record = HubRecord {
             operator_public,
             operator_key_id: operator.signer.key_id.clone(),
@@ -1432,9 +1550,31 @@ impl HubArea {
             admin_port: previous.map_or(Some(ports.admin), |r| r.admin_port),
             role_generation,
             memory_change: previous.and_then(|record| record.memory_change),
+            last_renewal: previous.and_then(|record| record.last_renewal.clone()),
         };
+        Ok(PreparedSetup {
+            record,
+            account_iat: iat,
+            operator_jwt: operator.jwt,
+            server_conf: conf,
+        })
+    }
+
+    fn write_setup(&self, prepared: PreparedSetup) -> Result<(HubRecord, i64), KeyFailure> {
+        let files = &self.deps.files;
+        let PreparedSetup {
+            record,
+            account_iat,
+            operator_jwt,
+            server_conf,
+        } = prepared;
+        for dir in [&files.hub_dir, &files.jwt_dir(), &files.js_dir()] {
+            fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+        }
+        write_text(&files.operator_jwt(), &operator_jwt)?;
+        write_text(&files.server_conf(), &server_conf)?;
         record::write(&files.store_root, &record)?;
-        Ok((record, iat))
+        Ok((record, account_iat))
     }
 
     /// Once per hub role and after each setup: pushes the hub account JWT through the
@@ -1749,7 +1889,12 @@ impl HubArea {
                 .ports_changed
                 .is_some_and(|at| now < at + PORT_CHANGE_PAUSE);
             match &inner.record {
-                Some(record) if current && !paused && inner.renewal.is_none() => {
+                Some(record)
+                    if current
+                        && !paused
+                        && inner.renewal.is_none()
+                        && inner.requested.is_none() =>
+                {
                     let mut record = record.clone();
                     inner.note_role(&mut record);
                     record
@@ -1819,13 +1964,17 @@ impl HubArea {
     /// Callosum tells every other computer the first one it gets.
     pub fn identity_json(&self) -> Option<Value> {
         let inner = self.inner();
-        if !inner.view_known {
+        if !inner.view_known || inner.requested.is_some() {
             return None;
         }
         if !matches!(inner.view, HubView::SelfHub { .. }) {
             return Some(json!({ "hub": null }));
         }
-        if !inner.record_read || inner.renewal.is_some() || inner.is_another_hub() {
+        if !inner.request_read
+            || !inner.record_read
+            || inner.renewal.is_some()
+            || inner.is_another_hub()
+        {
             return None;
         }
         Some(match inner.record.as_ref() {
@@ -1844,7 +1993,7 @@ impl HubArea {
     /// `Ok(None)` while the hub is being made new.
     pub fn own_hub_json(&self) -> Result<Option<Value>, String> {
         let inner = self.inner();
-        if inner.renewal.is_some() {
+        if inner.renewal.is_some() || inner.requested.is_some() {
             return Ok(None);
         }
         let answer = |record: Option<&HubRecord>| {
@@ -1872,6 +2021,7 @@ impl HubArea {
         let inner = self.inner();
         if !matches!(inner.view, HubView::SelfHub { .. })
             || inner.renewal.is_some()
+            || inner.requested.is_some()
             || inner.is_another_hub()
         {
             return None;
@@ -1910,7 +2060,7 @@ impl HubArea {
         let tls_key_id = {
             let inner = self.inner();
             match (inner.serving_fingerprint(Instant::now()), &inner.record) {
-                (Some(_), Some(record)) if inner.renewal.is_none() => record.tls_key_id.clone(),
+                (Some(_), Some(record)) if !inner.blocks_login() => record.tls_key_id.clone(),
                 _ => {
                     return Err(Refusal::new(
                         tls_code::NOT_HUB,
@@ -2011,7 +2161,7 @@ impl HubArea {
                 "this computer is not the hub",
             ));
         }
-        if !inner.online || inner.renewal.is_some() {
+        if !inner.online || inner.blocks_login() {
             return Err(Refusal::new(
                 issue_code::HUB_NOT_READY,
                 format!(
@@ -2042,7 +2192,7 @@ impl HubArea {
         // Looked at again under the lock: the role can have come back since the request came.
         let mut record = {
             let inner = self.inner();
-            let record = inner.record.clone().filter(|_| inner.renewal.is_none());
+            let record = inner.record.clone().filter(|_| !inner.blocks_login());
             record
                 .ok_or_else(|| Refusal::new(issue_code::HUB_NOT_READY, "hub setup has not run"))?
         };

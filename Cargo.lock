@@ -634,7 +634,7 @@ dependencies = [
 
 [[package]]
 name = "ck-bus"
-version = "0.13.124"
+version = "0.13.125"
 dependencies = [
  "async-nats",
  "async-trait",
@@ -657,6 +657,7 @@ dependencies = [
  "nkeys",
  "rand_core 0.9.5",
  "rusqlite",
+ "serde",
  "serde_json",
  "sha2",
  "subc-client-rs",

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.13.125
+
+- After a restore or undo, the store module can ask a hub with no other computer logins to start with a new TLS key and empty shared streams.
+
 ## 0.13.124
 
 - Built with cortexkit-doctor 0.7.11.

@@ -4,12 +4,13 @@ use std::{
     collections::HashMap,
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
-        Mutex,
+        Arc, Mutex,
     },
 };
 
 use async_trait::async_trait;
 use nkeys::KeyPair;
+use tokio::sync::Notify;
 
 use crate::credentials::{
     roots::RootCredential,
@@ -28,6 +29,9 @@ pub struct KeyVault {
     /// Whether the vault can replace the hub's TLS key, and how often it did.
     pub can_rotate: AtomicBool,
     pub rotations: AtomicUsize,
+    pub next_tls: Mutex<Option<KeyPair>>,
+    /// Pause one key read: tell the test it began, then wait for the test to release it.
+    pub pause_public: Mutex<Option<(Arc<Notify>, Arc<Notify>)>>,
     pub calls: Mutex<Vec<String>>,
 }
 
@@ -109,6 +113,11 @@ impl VaultSigning for KeyVault {
             .lock()
             .unwrap()
             .push(format!("public_key {credential_id}"));
+        let pause = self.pause_public.lock().unwrap().take();
+        if let Some((began, release)) = pause {
+            began.notify_one();
+            release.notified().await;
+        }
         self.unavailable()?;
         let keys = self.keys.lock().unwrap();
         let pair = keys
@@ -134,7 +143,13 @@ impl VaultSigning for KeyVault {
         self.unavailable()?;
         self.refused()?;
         if self.raw_public(&id) == *expected {
-            self.mint(&id, KeyPair::new_user());
+            let pair = self
+                .next_tls
+                .lock()
+                .unwrap()
+                .take()
+                .unwrap_or_else(KeyPair::new_user);
+            self.mint(&id, pair);
             self.rotations.fetch_add(1, Ordering::SeqCst);
         }
         let public = self.raw_public(&id);

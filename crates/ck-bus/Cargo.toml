@@ -1,6 +1,6 @@
 [package]
 name = "ck-bus"
-version = "0.13.124"
+version = "0.13.125"
 edition = "2021"
 publish = false
 description = "Supervised owner of the CortexKit NATS message plane."
@@ -50,6 +50,7 @@ rand_core = { version = "0.9", features = ["os_rng"] }
 rusqlite = { version = "0.43", features = ["bundled"] }
 # Per-process user keys: generated and held in memory only, never persisted.
 nkeys = "=0.4.5"
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 subc-client-rs = { path = "../subc-client-rs", version = "0.52.51" }

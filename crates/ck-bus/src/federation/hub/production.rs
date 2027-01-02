@@ -761,6 +761,7 @@ mod tests {
                 admin_port: Some(self.port),
                 role_generation: None,
                 memory_change: None,
+                last_renewal: None,
             }
         }
     }

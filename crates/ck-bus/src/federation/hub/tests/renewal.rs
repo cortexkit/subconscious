@@ -14,6 +14,8 @@ use crate::{
     federation::hub::{area::HubListener, handler::send_states},
 };
 
+mod requested;
+
 const INBOX: &str = "HUB_INBOX_fedcba9876543210fedcba9876543210_0f1e2d3c4b5a6978";
 
 fn own_row(generation: Option<&str>) -> HubView {

@@ -38,6 +38,28 @@ const NATS_STREAMS: &str = "streams";
 /// Where NATS unpacks a restored snapshot, beside `streams`.
 const NATS_SNAPSHOTS: &str = "snapshots";
 
+/// A durable request uses the same archive after resuming, so start with an unused name.
+pub(super) fn unused_archive_time(hub_dir: &Path, mut at_ms: u64) -> Result<u64, String> {
+    loop {
+        let target = hub_dir.join(EARLIER_DIR).join(at_ms.to_string());
+        if !target.try_exists().map_err(at(&target))? {
+            return Ok(at_ms);
+        }
+        at_ms = at_ms
+            .checked_add(1)
+            .ok_or("no unused hub archive timestamp")?;
+    }
+}
+
+pub(super) fn archive_count(hub_dir: &Path, at_ms: u64) -> Result<usize, String> {
+    let target = hub_dir.join(EARLIER_DIR).join(at_ms.to_string());
+    if target.try_exists().map_err(at(&target))? {
+        folders(&target).map(|streams| streams.len())
+    } else {
+        Ok(0)
+    }
+}
+
 /// Moves every stream of `hub_account` except the inboxes out of the server's store at
 /// `js_dir`, and says how many it moved. No server may run on that store. A move that stopped
 /// halfway goes on with the next call.
@@ -54,14 +76,17 @@ pub fn set_aside_streams(
         .into_iter()
         .filter(|name| !is_inbox(name))
         .collect();
+    let earlier = hub_dir.join(EARLIER_DIR);
+    let target = earlier.join(now_ms.to_string());
     if !leaving.is_empty() {
-        let earlier = hub_dir.join(EARLIER_DIR);
-        let target = earlier.join(now_ms.to_string());
         fs::create_dir_all(&target).map_err(at(&target))?;
         for name in &leaving {
             let from = streams.join(name);
             fs::rename(&from, target.join(name)).map_err(at(&from))?;
         }
+    }
+    // A resumed move may have no files left but still need to flush its destination.
+    if target.try_exists().map_err(at(&target))? {
         for dir in [&target, &earlier, hub_dir] {
             sync_dir(dir).map_err(at(dir))?;
         }

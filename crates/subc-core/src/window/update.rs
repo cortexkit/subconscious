@@ -92,6 +92,11 @@ pub struct StoreAnchor {
     parent: PathBuf,
     volume: u64,
     id: [u8; 16],
+    /// The start of the computer that `volume` belongs to. macOS, and some Linux
+    /// file systems, number their volumes anew at every start, so the number
+    /// says nothing about another one. `ck` up to 0.25.83 didn't write this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    boot: Option<String>,
 }
 
 impl StoreAnchor {
@@ -106,15 +111,18 @@ impl StoreAnchor {
                 parent: parent.into(),
                 volume,
                 id,
+                boot: super::journal::owner::boot().ok().flatten(),
             });
         }
         Err(format!("{} has no existing parent", target.display()))
     }
 
     pub(crate) fn verify(&self, target: &Path) -> Result<(), String> {
+        let (volume, id) = directory_identity(&self.parent)?;
         if !super::journal::paths::same_path(&self.target, target)
             || !target.starts_with(&self.parent)
-            || directory_identity(&self.parent)? != (self.volume, self.id)
+            || id != self.id
+            || (volume != self.volume && !self.volume_was_renumbered())
         {
             return Err(format!(
                 "Store location changed since capture: {}",
@@ -122,6 +130,13 @@ impl StoreAnchor {
             ));
         }
         Ok(())
+    }
+
+    /// Whether the computer may have started since the capture, so that the
+    /// same volume can have another number now. Windows keeps its numbers.
+    fn volume_was_renumbered(&self) -> bool {
+        cfg!(unix)
+            && super::journal::owner::boot().is_ok_and(|now| now.is_some() && now != self.boot)
     }
 }
 
@@ -326,4 +341,45 @@ fn is_false(value: &bool) -> bool {
 
 fn is_zero(value: &u64) -> bool {
     *value == 0
+}
+
+#[cfg(test)]
+mod anchor_tests {
+    use super::StoreAnchor;
+
+    fn anchor() -> (tempfile::TempDir, std::path::PathBuf, StoreAnchor) {
+        let home = tempfile::tempdir().unwrap();
+        let target = home.path().canonicalize().unwrap().join("module/store.db");
+        std::fs::create_dir(target.parent().unwrap()).unwrap();
+        let anchor = StoreAnchor::capture(&target).unwrap();
+        (home, target, anchor)
+    }
+
+    /// A Mac that was restarted after an update gave its volume another number,
+    /// and the undo refused: "Store location changed since capture".
+    #[cfg(unix)]
+    #[test]
+    fn a_restart_that_renumbers_the_volume_does_not_move_a_store() {
+        let (_home, target, mut anchor) = anchor();
+        anchor.verify(&target).unwrap();
+        assert!(anchor.boot.is_some());
+        anchor.volume += 4;
+        // The same start of the computer: that's another volume.
+        assert!(anchor.verify(&target).is_err());
+        anchor.boot = Some("an earlier start".into());
+        anchor.verify(&target).unwrap();
+        // Written by an older ck, which didn't say which start it was.
+        anchor.boot = None;
+        anchor.verify(&target).unwrap();
+    }
+
+    #[test]
+    fn another_folder_at_the_same_path_is_refused_after_a_restart_too() {
+        let (_home, target, mut anchor) = anchor();
+        anchor.boot = Some("an earlier start".into());
+        let folder = target.parent().unwrap();
+        std::fs::rename(folder, folder.with_extension("old")).unwrap();
+        std::fs::create_dir(folder).unwrap();
+        assert!(anchor.verify(&target).is_err());
+    }
 }

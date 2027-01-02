@@ -862,7 +862,7 @@ impl<B> Reporting<'_, B> {
         let name = target.map_or("CortexKit", |part| part.component.person_name());
         let subject = match stage {
             "message-plane-grants" => "access to the message bus keys".into(),
-            "message-hub-entry" => "the message hub settings".into(),
+            "message-hub-entry" => "the settings for the connection between your computers".into(),
             "registration-channel-entry" => "the settings for connecting devices".into(),
             stages::MESSAGE_BUS_STAGE => "the message bus to start".into(),
             stages::LOCAL_MCP_STAGE => "local tools to start".into(),

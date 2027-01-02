@@ -72,8 +72,8 @@ usage:
   --dry-run shows the parts without changing anything. Interactive setup shows
   that list and asks before it changes anything; --yes (-y) skips that question.
   Then setup asks if this is your first computer. With --yes, in ckni, or
-  without a terminal, setup makes this computer its own hub if it has no hub and
-  has never linked to one. Pass --add-computer to join your other computers
+  without a terminal, setup makes this computer its own main computer if it has
+  none and never had one. Pass --add-computer to join your other computers
   instead.
   --safety-level picks a safety level; --yes picks Balanced if the safety
   question is still open. Neither skips a question about CortexKit's settings.

@@ -10,9 +10,9 @@
   ✓ Agent Coordination (prefrontal)        installed                                                                    
   ✓ Service Connections (plexus)           installed                                                                    
                                                                                                                         
-  ╭─ Choose the hub computer ────────────────────────────────────────────────────────────────────────────────────────╮  
+  ╭─ Choose your main computer ──────────────────────────────────────────────────────────────────────────────────────╮  
   │                                                                                                                  │  
-  │  Which paired computer holds your message hub?                                                                   │  
+  │  Which of your computers is the main computer?                                                                   │  
   │                                                                                                                  │  
   │  ❯ Build box                                                                                                     │  
   │    Studio PC                                                                                                     │  

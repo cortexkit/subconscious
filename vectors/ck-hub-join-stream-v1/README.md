@@ -1,7 +1,10 @@
 # Hub join stream v1 samples
 
 Sample set v1.1 adds split-list reconciliation, and v1.2 adds the parts and computers
-that are in the way of it. The event schema stays v1.
+that are in the way of it. v1.6 has new sentences: they say "main computer" and "in sync"
+instead of speaking of shared lists. v1.7 adds structured blocker details and
+computer identities, and shows a review of this computer's own earlier state.
+The event schema stays v1.
 
 These are stdout recordings of `ck hub join <computer> --stream`. See the
 [wire contract](../../docs/ck-json.md#ckhubjoineventv1). The real code writes them
@@ -40,7 +43,10 @@ against scripted replies of the modules. "Studio" is the other computer. The
 | `split-paused.jsonl` | Four invalid answers are refused. The accepted join ends with permissions paused. |
 | `split-paused-blocked-parts.jsonl` | The same end, found with `--resume`. A part on this computer hasn't paused its shared permissions yet either. |
 | `split-blocked.jsonl` | A hand-made unknown blocker stops the join before any question. |
-| `split-computers-too-old.jsonl` | Two other computers need a newer CortexKit first. |
+| `split-computers-too-old.jsonl` | Two other computers need a newer CortexKit first. Their names are known, but their fingerprints aren't. |
+| `split-remove-again.jsonl` | The computer to remove again has a name and a fingerprint. The comparison runs again after removing it. |
+| `split-blocker-details.jsonl` | The same computer reappears after removal, and two parts haven't paused their shared permissions. There is one detail for the computer and one for the parts. |
+| `split-earlier-state.jsonl` | This computer is the main computer and is out of sync with an earlier state of itself. The named join goes straight to the comparison. |
 | `split-changed.jsonl` | A changed row is shown again; the answer to an unchanged removal is kept. |
 | `split-stale-twice.jsonl` | Another change after confirmation ends the join. |
 | `split-permission-recovery-unavailable.jsonl` | Connected Devices cannot help recover permissions. |

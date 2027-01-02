@@ -1299,6 +1299,74 @@ mod tests {
         .unwrap();
     }
 
+    /// A module that only hears that its connection ended can't say why it
+    /// doesn't start, and neither can the person who reads its log.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn registration_channel_refusal_reaches_the_module_before_its_channel_closes() {
+        let (handle, _registry, control) = setup();
+        let router = Arc::new(crate::Router::with_control_handler(Arc::new(control)));
+        let info = subc_transport::ConnectionInfo {
+            schema: subc_transport::SCHEMA_VERSION,
+            wire_version: None,
+            endpoints: Vec::new(),
+            key: vec![0x42; 32],
+            daemon_id: [0x24; 16],
+            pid: std::process::id(),
+            daemon_ver: "test".into(),
+        };
+        router.install_registration_service(crate::server::ServerAuth::new(
+            info.key.clone(),
+            info.daemon_id,
+            "test",
+        ));
+        let accepted = hello("channel-module");
+        let mut body: serde_json::Value = serde_json::from_slice(&accepted.body).unwrap();
+        body["manifest"]["capabilities"] = serde_json::json!({"provides": ["with-hyphen.page/v1"], "requires": [], "must_never_reach": []});
+        // The answer and the closing race, so once isn't enough.
+        for _ in 0..30 {
+            let spawn = RegistrationSpawn::new(&handle, "channel-module", SpawnRole::Plain, None);
+            spawn.ready();
+            let (parent, child) = std::os::unix::net::UnixStream::pair().unwrap();
+            child.set_nonblocking(true).unwrap();
+            let mut child = tokio::net::UnixStream::from_std(child).unwrap();
+            handle.serve_registration(
+                parent,
+                spawn.clone(),
+                std::process::id(),
+                Instant::now() + Duration::from_secs(5),
+            );
+            subc_transport::authenticate_client(&mut child, &info, Duration::from_secs(5))
+                .await
+                .unwrap();
+            let refused = Frame::build(
+                FrameType::Hello,
+                accepted.header.flags,
+                0,
+                0,
+                accepted.header.corr,
+                serde_json::to_vec(&body).unwrap(),
+            )
+            .unwrap();
+            subc_transport::write_frame(&mut child, &refused)
+                .await
+                .unwrap();
+            let answer = tokio::time::timeout(
+                Duration::from_secs(5),
+                subc_transport::read_frame(&mut child),
+            )
+            .await
+            .expect("the service must answer or close")
+            .unwrap()
+            .expect("the refusal was lost");
+            assert_eq!(code(&[answer]), "invalid_capability_grammar");
+            assert!(!spawn.registered());
+            tokio::time::timeout(Duration::from_secs(5), spawn.wait_closed())
+                .await
+                .expect("a refused launch's channel must close");
+        }
+    }
+
     #[test]
     fn registration_channel_wrong_id_consumes_hello() {
         let (handle, registry, control) = setup();

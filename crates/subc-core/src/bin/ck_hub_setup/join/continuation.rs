@@ -42,7 +42,7 @@ pub(in super::super::super) async fn run(
     let later = Later::read(now_ms()).map_err(|_| {
         refusal(
             "retry_unavailable",
-            "Could not clear the message hub retry file. Check this installation and try again.",
+            "Could not remove the note to connect this computer later. Check this installation and try again.",
             4,
         )
     })?;
@@ -181,7 +181,7 @@ impl Join for Window<'_> {
         super::super::run_alone(self.subc, self.bus_is_configured(), working, false).await
     }
 
-    async fn follow_unasked(&mut self, to: &str, _: &str) -> Follow {
+    async fn follow_unasked(&mut self, to: &str, _: Option<&str>) -> Follow {
         working();
         match ck_hub::follow_unasked(&mut self.calls, to).await {
             ck_hub::FollowUnasked::Joined => Follow::Joined,

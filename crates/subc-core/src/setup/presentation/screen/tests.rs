@@ -473,7 +473,7 @@ fn notices_go_to_the_messages_and_log_lines_only_to_the_log() {
     let mut renderer = renderer(&scratch, false);
     started(&mut renderer, false);
     renderer.handle(SetupEvent::Notice {
-        line: "Message-bus hub: join your existing computers:".into(),
+        line: "Main computer: join your existing computers:".into(),
     });
     renderer.handle(SetupEvent::Log {
         line: "detailed engine output".into(),
@@ -481,7 +481,7 @@ fn notices_go_to_the_messages_and_log_lines_only_to_the_log() {
     let shown = view(&renderer);
     assert_eq!(
         shown.messages,
-        ["Message-bus hub: join your existing computers:"]
+        ["Main computer: join your existing computers:"]
     );
     assert_eq!(shown.rows.len(), 3);
     let log = std::fs::read_to_string(renderer.log_path()).unwrap();
@@ -631,7 +631,7 @@ fn the_summary_names_each_limited_and_failed_part_and_stays_in_the_terminal() {
     ] {
         renderer.handle(SetupEvent::Part { component, state });
     }
-    renderer.important("Message-bus hub: join your existing computers:");
+    renderer.important("Main computer: join your existing computers:");
     renderer.handle(SetupEvent::Summary {
         settings_path: PathBuf::from("/settings/subc.jsonc"),
     });
@@ -657,7 +657,7 @@ fn the_summary_names_each_limited_and_failed_part_and_stays_in_the_terminal() {
     assert_eq!(
         renderer.closing_lines(true),
         [
-            "Message-bus hub: join your existing computers:".to_string(),
+            "Main computer: join your existing computers:".to_string(),
             String::new(),
             "Not finished: 1 of 3 parts are installed and healthy.".into(),
             "  ✗  Model Runner (broca)                   The download failed. Check the network connection, then run ck setup again.".into(),

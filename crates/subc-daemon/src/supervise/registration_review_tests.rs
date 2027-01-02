@@ -353,6 +353,17 @@ async fn registration_channel_takes_no_handshake_slot() {
     spawn.retire();
 }
 
+/// A refused HELLO is answered once, and then its channel ends.
+async fn refused_and_closed(child: &mut tokio::net::UnixStream, why: &str) {
+    for answer in [Some(FrameType::Error), None] {
+        let frame = tokio::time::timeout(Duration::from_secs(5), subc_transport::read_frame(child))
+            .await
+            .expect(why)
+            .expect(why);
+        assert_eq!(frame.map(|frame| frame.header.ty), answer, "{why}");
+    }
+}
+
 #[tokio::test]
 async fn registration_channel_pre_hello_ping_closes_endpoint() {
     let handle = SupervisorHandle::new();
@@ -402,17 +413,11 @@ async fn registration_channel_refused_hello_closes_endpoint() {
     subc_transport::write_frame(&mut child, &hello("wrong-module"))
         .await
         .unwrap();
-    assert!(
-        tokio::time::timeout(
-            Duration::from_secs(1),
-            subc_transport::read_frame(&mut child)
-        )
-        .await
-        .unwrap()
-        .unwrap()
-        .is_none(),
-        "a refused one-shot HELLO ends the registration channel"
-    );
+    refused_and_closed(
+        &mut child,
+        "a refused one-shot HELLO ends the registration channel",
+    )
+    .await;
     assert!(!spawn.launch_ready());
 }
 
@@ -430,17 +435,11 @@ async fn registration_channel_own_id_still_obeys_reserved_prefix_owner() {
     subc_transport::write_frame(&mut child, &hello("channel:module"))
         .await
         .unwrap();
-    assert!(
-        tokio::time::timeout(
-            Duration::from_secs(1),
-            subc_transport::read_frame(&mut child)
-        )
-        .await
-        .unwrap()
-        .unwrap()
-        .is_none(),
-        "a spawn-bound module id does not own another module's reserved prefix"
-    );
+    refused_and_closed(
+        &mut child,
+        "a spawn-bound module id does not own another module's reserved prefix",
+    )
+    .await;
     assert!(!spawn.launch_ready());
 }
 
@@ -461,17 +460,11 @@ async fn registration_channel_candidate_cannot_register_after_swap_closes() {
     subc_transport::write_frame(&mut child, &hello("channel-module"))
         .await
         .unwrap();
-    assert!(
-        tokio::time::timeout(
-            Duration::from_secs(1),
-            subc_transport::read_frame(&mut child)
-        )
-        .await
-        .unwrap()
-        .unwrap()
-        .is_none(),
-        "a closed swap cannot admit a late candidate HELLO"
-    );
+    refused_and_closed(
+        &mut child,
+        "a closed swap cannot admit a late candidate HELLO",
+    )
+    .await;
     assert!(registry.get_candidate("channel-module").unwrap().is_none());
 }
 
@@ -494,17 +487,11 @@ async fn registration_channel_gated_without_binding_never_admits_hello() {
     subc_transport::write_frame(&mut child, &hello("channel-module"))
         .await
         .unwrap();
-    assert!(
-        tokio::time::timeout(
-            Duration::from_secs(1),
-            subc_transport::read_frame(&mut child)
-        )
-        .await
-        .unwrap()
-        .unwrap()
-        .is_none(),
-        "launch readiness alone cannot replace a gated program binding"
-    );
+    refused_and_closed(
+        &mut child,
+        "launch readiness alone cannot replace a gated program binding",
+    )
+    .await;
     assert!(!spawn.launch_ready());
 }
 

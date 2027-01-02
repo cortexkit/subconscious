@@ -948,7 +948,7 @@ impl HubArea {
         if !inner.is_another_hub() {
             return false;
         }
-        let reason = "The message hub that this computer had before isn't here any more.";
+        let reason = "What your computers shared through this one before isn't here any more.";
         if inner.last_error.as_deref() != Some(reason) {
             log_event(
                 "ckbus.federation.hub_setup_failed",
@@ -1082,7 +1082,8 @@ impl HubArea {
                     self.fail(
                         &mut inner,
                         now,
-                        "the pending hub renewal has no matching earlier record".into(),
+                        "the earlier record of this main computer doesn't match the one to renew"
+                            .into(),
                     );
                     return false;
                 }
@@ -1108,7 +1109,7 @@ impl HubArea {
                     if let Some(request) = &inner.requested {
                         let error = if request.saved.streams_at_ms.is_some() {
                             Err(vault_must_renew(
-                                "the vault no longer supports hub TLS rotation".into(),
+                                "the vault no longer supports replacing this key".into(),
                             ))
                         } else {
                             self.drop_request(&mut inner, RenewRefusal::VaultTooOld)
@@ -1153,11 +1154,9 @@ impl HubArea {
         // for certain, and what still answers there is another program.
         if !(engine_gone || (answered_before && !answers)) {
             let waiting = if told.is_some() || answers {
-                "The message hub on this computer starts again as soon as its earlier server \
-                 has ended."
+                "This computer is the main computer again as soon as its earlier server has ended."
             } else {
-                "The message hub on this computer starts again as soon as its server program, \
-                 the Message Bus Hub, runs and answers."
+                "This computer is the main computer again as soon as its server program runs and answers."
             };
             let mut inner = self.inner();
             if inner.last_error.as_deref() != Some(waiting) {
@@ -1314,7 +1313,7 @@ impl HubArea {
             .map_err(|error| KeyFailure::for_key(&self.tls_key, &error))?;
         let keys = self.read_keys().await?;
         if new.public == old || keys.tls.public == old {
-            return Err("the vault still has the hub's old key".into());
+            return Err("the vault still has the main computer's old key".into());
         }
         Ok(keys)
     }
@@ -1468,8 +1467,7 @@ impl HubArea {
         };
         if local_port == Some(ports.admin) {
             return Err(format!(
-                "the local server listens on {}, the hub's admin port; hub setup \
-                 writes nothing",
+                "the local message bus server listens on {}, a port that the main computer needs; nothing was written",
                 ports.admin
             )
             .into());
@@ -2316,8 +2314,7 @@ fn revoke_key(revocations: &mut BTreeMap<String, i64>, key: &str, cutoff: i64) {
 fn vault_must_renew(error: KeyFailure) -> KeyFailure {
     KeyFailure {
         message: format!(
-            "The message hub on this computer needs a new key before it starts again, and the \
-             vault can't make one now. If the vault is locked, unlock it. ({})",
+            "This computer needs a new key before it can be the main computer again, and the vault can't make one now. If the vault is locked, unlock it. ({})",
             error.message
         ),
         ..error

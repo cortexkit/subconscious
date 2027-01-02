@@ -1251,6 +1251,14 @@ pub struct OperatorConfirmRequest {
     pub route_channel: u16,
     /// The epoch of that route on the asking module's connection.
     pub route_epoch: u32,
+    /// Ask about the local program behind this route, as numbered on the
+    /// opener module's connection. Permission still comes from the asking route.
+    #[serde(
+        default,
+        deserialize_with = "operator_asked_over",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub asked_over: Option<OperatorConfirmAskedOver>,
     /// What the asking module says it is confirming. Absent (an older module)
     /// means the same as an unrecognised kind: no confirmation shortcut. Only
     /// [`OperatorConfirmKind::Operation`] can be approved without a prompt.
@@ -1321,6 +1329,7 @@ impl OperatorConfirmRequest {
             words: None,
             route_channel,
             route_epoch,
+            asked_over: None,
             kind: None,
             operation: None,
             review: None,
@@ -1329,6 +1338,16 @@ impl OperatorConfirmRequest {
             approver_list: None,
             answer_at: None,
         }
+    }
+
+    /// Use the caller route as numbered on the module that opened the asking route.
+    #[must_use]
+    pub fn with_asked_over(mut self, route_channel: u16, route_epoch: u32) -> Self {
+        self.asked_over = Some(OperatorConfirmAskedOver {
+            route_channel,
+            route_epoch,
+        });
+        self
     }
 
     /// Set or clear `kind`.
@@ -1360,6 +1379,67 @@ impl OperatorConfirmRequest {
     pub fn with_answer_at_this_computer(mut self) -> Self {
         self.answer_at = Some(OperatorConfirmAnswerAt::ThisComputer);
         self
+    }
+}
+
+/// A route address on the opener module's connection, not the asking module's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OperatorConfirmAskedOver {
+    pub route_channel: u16,
+    pub route_epoch: u32,
+}
+
+fn operator_asked_over<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<OperatorConfirmAskedOver>, D::Error> {
+    let raw = Box::<serde_json::value::RawValue>::deserialize(d)?;
+    // This address is a hint, not a requirement. Even a value outside JSON's
+    // representable numeric range must leave the rest of the request readable.
+    Ok(if raw.get().trim_start().starts_with('{') {
+        serde_json::from_str(raw.get()).ok()
+    } else {
+        None
+    })
+}
+
+#[test]
+fn asked_over_is_additive_and_ignores_malformed_addresses() {
+    let bare = OperatorConfirmRequest::new("Apply the workspace changes", 3, 1);
+    assert_eq!(
+        serde_json::to_string(&bare).unwrap(),
+        r#"{"op":"operator.confirm","summary":"Apply the workspace changes","route_channel":3,"route_epoch":1}"#,
+    );
+    let existing = bare.with_answer_at_this_computer();
+    let before = include_str!("../../../vectors/operator-confirm-answer-at-v1/request.json");
+    assert_eq!(serde_json::to_string(&existing).unwrap(), before.trim_end());
+    let named = existing.clone().with_asked_over(7, 2);
+    let sample =
+        include_str!("../../../vectors/operator-confirm-answer-at-v1/request-asked-over.json");
+    assert_eq!(serde_json::to_string(&named).unwrap(), sample.trim_end());
+    assert_eq!(
+        serde_json::from_str::<OperatorConfirmRequest>(sample).unwrap(),
+        named
+    );
+    for bad in [
+        "null",
+        "false",
+        "[7,2]",
+        "{}",
+        r#"{"route_channel":7}"#,
+        r#"{"route_channel":"7","route_epoch":2}"#,
+        r#"{"route_channel":65536,"route_epoch":2}"#,
+        r#"{"route_channel":7,"route_epoch":-1}"#,
+        r#"{"route_channel":7,"route_epoch":4294967296}"#,
+        r#"{"route_channel":7,"route_epoch":1e9999}"#,
+        r#"{"route_channel":7,"route_epoch":2,"module_id":"other"}"#,
+    ] {
+        let body = sample.replace(r#"{"route_channel":7,"route_epoch":2}"#, bad);
+        assert_eq!(
+            serde_json::from_str::<OperatorConfirmRequest>(&body).unwrap(),
+            existing,
+            "{bad}"
+        );
     }
 }
 

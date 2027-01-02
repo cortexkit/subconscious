@@ -30,9 +30,9 @@ pub fn hub(body: &Value) -> Result<Hub, &'static str> {
         Some(hub) => match hub.get("source").and_then(Value::as_str) {
             Some("self") => Ok(Hub::ThisComputer),
             Some(_) => Ok(Hub::Other),
-            None => Err("Connected Devices did not report where the hub is"),
+            None => Err("Connected Devices did not report which computer is the main computer"),
         },
-        None => Err("Connected Devices did not report whether a hub is set"),
+        None => Err("Connected Devices did not report whether there is a main computer"),
     }
 }
 
@@ -53,18 +53,39 @@ pub fn has_other_computer(body: &Value) -> Result<bool, &'static str> {
     Ok(false)
 }
 
+/// What `ck hub status` and the doctor say about a computer whose shared records and
+/// those of the main computer were changed separately. `name` is the main computer's.
 #[doc(hidden)]
-pub fn split_list_remedy(name: Option<&str>) -> String {
-    // The suggestion can be pasted into a shell. Only insert a name verbatim
-    // when it is safe in both Unix shells and Windows consoles.
-    let safe = name.filter(|name| {
+pub fn out_of_sync(name: Option<&str>) -> String {
+    format!(
+        "This computer is out of sync with {}. See the differences with: {}",
+        safe_name(name).unwrap_or("your main computer"),
+        split_list_remedy(name)
+    )
+}
+
+#[doc(hidden)]
+pub fn out_of_sync_with_earlier_state(fingerprint: &str) -> String {
+    format!(
+        "This computer is out of sync with an earlier state of this computer. See the differences with: {}",
+        split_list_remedy(Some(fingerprint))
+    )
+}
+
+/// The suggestion can be pasted into a shell. Only insert a name verbatim when it is
+/// safe in both Unix shells and Windows consoles.
+fn safe_name(name: Option<&str>) -> Option<&str> {
+    name.filter(|name| {
         !name.starts_with('-')
             && !name.trim().is_empty()
             && name
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || b" -_.".contains(&byte))
-    });
-    match safe {
+    })
+}
+
+pub(crate) fn split_list_remedy(name: Option<&str>) -> String {
+    match safe_name(name) {
         Some(name) if name.contains(' ') => format!("ck hub join \"{name}\""),
         Some(name) => format!("ck hub join {name}"),
         None => "ck hub join <main computer>".into(),

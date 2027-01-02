@@ -21,4 +21,4 @@ options:
 
 Use ck upgrade --stop <run id> before the update starts making changes.
 
-Applying an upgrade also sets up the local hub and registry on a lone computer, leaving paired computers alone.
+Applying an upgrade also makes a lone computer its own main computer, leaving paired computers alone.

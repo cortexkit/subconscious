@@ -509,7 +509,7 @@ async fn a_silent_server_counts_as_ended_only_after_its_wrapper_had_the_withdraw
     earlier.waits(&area, 120).await;
     let error = area.health_metrics()["fed.hub_setup_error"].to_string();
     assert!(
-        error.contains("Message Bus Hub, runs and answers"),
+        error.contains("its server program runs and answers"),
         "{error}"
     );
 

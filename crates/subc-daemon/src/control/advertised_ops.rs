@@ -83,6 +83,7 @@ pub(super) const SUBC_CONTROL_OPS: &[&str] = &[
     "config.safety_question",
     "config.safety_asked",
     ops::APP_CONFIRM,
+    ops::APP_SHOW_WATCH,
     ops::OPERATOR_REVIEW_WATCH,
     ops::OPERATOR_REVIEW_ANSWER,
     #[cfg(any(target_os = "macos", windows, target_os = "linux"))]

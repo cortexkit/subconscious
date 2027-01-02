@@ -40,9 +40,11 @@ const PEER_WAIT: Duration = Duration::from_secs(20);
 /// What Connected Devices declares when it can choose a hub without asking again,
 /// right after a person has confirmed a pairing.
 const AFTER_PAIRING: &str = "hub-set-after-pairing/v1";
-const STILL_CONNECTING: &str = "This computer is still connecting to the hub. Try again shortly.";
-const SAME_HUB: &str = "Not joined: already on the same hub.";
-const REPORT_TIMEOUT: &str = "A computer that's already in the fleet must be awake and connected. Run `ck hub join` again then.";
+const STILL_CONNECTING: &str =
+    "This computer is still connecting to your main computer. Try again shortly.";
+const SAME_HUB: &str = "Not joined: both computers already use the same main computer.";
+const REPORT_TIMEOUT: &str =
+    "One of your other computers must be awake and connected. Run `ck hub join` again then.";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -271,9 +273,10 @@ impl<O: Write, E: Write> Front for Terminal<'_, O, E> {
             Step::WaitingForHubClaim(name) => {
                 self.note(format_args!("Waiting for {}…", name.terminal))
             }
-            Step::StillConnecting(name) => {
-                self.note(format_args!("Connecting to the hub on {}…", name.terminal))
-            }
+            Step::StillConnecting(name) => self.note(format_args!(
+                "Connecting to your main computer, {}…",
+                name.terminal
+            )),
             Step::WaitingToBeJoined(name) => self.note(format_args!(
                 "Waiting for {} to join this computer…",
                 name.terminal
@@ -307,7 +310,10 @@ impl<O: Write, E: Write> Front for Terminal<'_, O, E> {
         self.print(|out| {
             let name = &name.terminal;
             let text = "The projects and Fonsos of your other computers are here now.";
-            output_line(out, format_args!("Joined the hub on {name}. {text}"))
+            output_line(
+                out,
+                format_args!("This computer is in sync with {name}. {text}"),
+            )
         })
     }
 
@@ -408,7 +414,9 @@ pub(super) async fn run(
             Err(Stop::Stays) if unasked => {
                 return output_line(
                     output.out,
-                    format_args!("The other computer joins this one, so this computer is the hub."),
+                    format_args!(
+                        "The other computer joins this one, so this one is the main computer."
+                    ),
                 );
             }
             _ => {}
@@ -418,7 +426,7 @@ pub(super) async fn run(
 }
 
 pub(in super::super) fn already_uses_hub(name: &str) -> String {
-    format!("This computer already uses {name}'s message hub.")
+    format!("This computer already uses {name} as its main computer.")
 }
 
 pub(in super::super) enum FollowUnasked {
@@ -515,7 +523,7 @@ impl super::split::Front for Unasked {
     ) -> Result<std::collections::BTreeMap<String, String>, Stop> {
         Err(Stop::NotNow)
     }
-    fn ask_remove_again(&mut self, _: &str) -> Result<(), Stop> {
+    fn ask_remove_again(&mut self, _: &str, _: &str) -> Result<(), Stop> {
         Err(Stop::NotNow)
     }
     fn split_phase(
@@ -570,7 +578,7 @@ pub(super) async fn follow(
         }
         let name = target(&roster, computer)?.name_for_output();
         return Err(refused(
-            message("Not joined: the other computer hasn't named its hub yet. Check that it's on and connected, then try again."),
+            message("Not joined: the other computer hasn't said yet which main computer it uses. Check that it's on and connected, then try again."),
             refusal::hub_not_named(&name.app).with_computer(&name),
         ));
     };
@@ -657,7 +665,7 @@ pub(super) async fn follow(
     });
     let old = report_slow_wait(status::old_hub_id_for_join(calls, LINK_WAIT), || {
         front.bus_takes_long(format_args!(
-            "Waiting for this computer's message bus to report its hub."
+            "Waiting for this computer to say which main computer it uses."
         ))
     })
     .await?
@@ -690,7 +698,7 @@ pub(super) async fn follow(
     let crossing = stays_first.then_some(fleet.as_str());
     let link = report_slow_wait(wait_for_link(calls, old.as_deref(), crossing), || {
         front.bus_takes_long(format_args!(
-            "Waiting for the message bus to connect to the hub on {}.",
+            "Waiting for this computer to connect to {}.",
             name.terminal
         ))
     })
@@ -725,7 +733,7 @@ pub(super) async fn follow(
 
 fn hub_changed(name: &Name) -> Stop {
     refused(
-        message("Not joined: the other computer uses another hub now."),
+        message("Not joined: the other computer uses another main computer now."),
         refusal::hub_changed(&name.app).with_computer(name),
     )
 }
@@ -910,7 +918,7 @@ pub(super) async fn cancel(
             let pending = can_leave && code == "hub_leave_pending";
             let (reason, definition, started) = match (can_leave, code) {
                 (_, "no_join_pending") => (
-                    "No confirmed hub join is waiting, so there is nothing to cancel.",
+                    "No join is waiting, so there is nothing to cancel.",
                     hub::NOTHING_TO_CANCEL, Started::NO,
                 ),
                 (_, "join_not_cancellable") => (
@@ -926,15 +934,15 @@ pub(super) async fn cancel(
                     hub::CANCEL_VERIFY_UNAVAILABLE, Started::NO,
                 ),
                 (false, "hub_unavailable") => (
-                    "The hub connection isn't ready yet; try again shortly.",
+                    "The connection to your main computer isn't ready yet; try again shortly.",
                     hub::CANCEL_HUB_UNAVAILABLE, Started::NO,
                 ),
                 (true, "hub_not_ready") => (
-                    "The message hub isn't ready yet. Wait a moment and try again.",
+                    "The connection to your main computer isn't ready yet. Wait a moment and try again.",
                     hub::CANCEL_HUB_UNAVAILABLE, Started::NO,
                 ),
                 (true, "hub_has_other_members") => (
-                    "This computer can't go back to its own message hub. Check which computers use it and whether this computer is still part of another fleet.",
+                    "This computer can't be its own main computer again. Check which computers use it and whether it still belongs to your other computers.",
                     hub::CANCEL_HUB_HAS_OTHER_MEMBERS, Started::NO,
                 ),
                 (true, "join_report_changed") => (
@@ -942,15 +950,15 @@ pub(super) async fn cancel(
                     hub::CANCEL_JOIN_CHANGED, Started::NO,
                 ),
                 (true, "hub_move_held") => (
-                    "The message hub is moving. Wait for the move to finish, then try again.",
+                    "The main computer is being changed. Wait for that to finish, then try again.",
                     hub::CANCEL_HUB_MOVE_HELD, Started::NO,
                 ),
                 (true, "hub_leave_pending") => (
-                    "This computer is going back to its own message hub. It continues on its own. Run `ck hub join --cancel` again to check the result.",
+                    "This computer is becoming its own main computer again. It continues on its own. Run `ck hub join --cancel` again to check the result.",
                     hub::CANCEL_PENDING, Started::YES,
                 ),
                 (true, "hub_leave_unavailable") => (
-                    "This version can't bring back this computer's own message hub. Update CortexKit.",
+                    "This version can't make this computer its own main computer again. Update CortexKit.",
                     hub::CANCEL_UNAVAILABLE, Started::NO,
                 ),
                 _ => (UNCONFIRMED, hub::CANCEL_UNCONFIRMED, Started::UNKNOWN),
@@ -1001,7 +1009,7 @@ pub(super) async fn cancel(
         }
         return output_line(
             output.out,
-            format_args!("Join cancelled. This computer's own message hub is serving again."),
+            format_args!("Join cancelled. This computer is its own main computer again."),
         );
     }
     let hub_id = result["hub_id"]
@@ -1016,7 +1024,7 @@ pub(super) async fn cancel(
             .value(&json!({"cancelled": true, "hub_id": hub_id}));
         output_line(output.out, format_args!("{}", format_json_output(&value)?))
     } else {
-        output_line(output.out, format_args!("The pending join was forgotten. If `ck hub status` still shows no message hub connected, update CortexKit to get back to this computer's own message hub."))
+        output_line(output.out, format_args!("The pending join was forgotten. If `ck hub status` still shows no main computer, update CortexKit to make this computer its own main computer again."))
     }
 }
 
@@ -1215,7 +1223,7 @@ async fn await_report(
                 // The report of the last join stays there until there is a new one.
                 if !matches!(report.state, ReportState::Done) {
                     return Err(refused(
-                        message("The join report is for a different hub. Check `ck hub status` before retrying."),
+                        message("The join report is for another main computer. Check `ck hub status` before retrying."),
                         refusal::report_of_another_hub(),
                     ));
                 }
@@ -1231,7 +1239,10 @@ async fn await_report(
                 "pending_writes" => return Err(pending_writes(&refusal, previous)),
                 "hub_unavailable" => {
                     return Err(refused(
-                        message("The fleet's hub did not answer. Try again when it reconnects."),
+                        message(format!(
+                            "{} did not answer. Try again when it reconnects.",
+                            name.terminal
+                        )),
                         refusal::hub_unavailable(&name.app)
                             .with_computer(name)
                             .with_origin(hub::relayed(refusal.detail.as_ref(), REGISTRY)),
@@ -1280,7 +1291,11 @@ async fn join(
                 return front.arrived(name);
             }
             Awaited::TimedOut => {
-                front.timed_out(&[REPORT_TIMEOUT, "This computer stays on the fleet's hub."])?;
+                let stays = format!(
+                    "This computer keeps {} as its main computer.",
+                    name.terminal
+                );
+                front.timed_out(&[REPORT_TIMEOUT, &stays])?;
                 return Err(refused(
                     CkError::RenderedExit {
                         exit_code: TIMEOUT_EXIT_CODE,
@@ -1337,7 +1352,7 @@ async fn join(
 }
 
 fn write_report(out: &mut impl Write, name: &str, report: &Report) -> Result<(), CkError> {
-    output_line(out, format_args!("Joining the hub on {name}:"))?;
+    output_line(out, format_args!("Syncing this computer with {name}:"))?;
     for line in &report.summary {
         output_line(out, format_args!("{line}"))?;
     }
@@ -1358,7 +1373,7 @@ fn write_report(out: &mut impl Write, name: &str, report: &Report) -> Result<(),
         }
     }
     if !report.staying.is_empty() {
-        output_line(out, format_args!("These Fonsos stay in the old fleet:"))?;
+        output_line(out, format_args!("These Fonsos stay behind:"))?;
         for agent in &report.staying {
             let name = terminal_safe_string(&agent.name);
             let holder =

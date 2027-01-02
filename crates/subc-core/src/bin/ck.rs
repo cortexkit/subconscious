@@ -24,6 +24,7 @@ macro_rules! println {
 #[path = "activity/mod.rs"]
 mod activity;
 mod app_cli;
+mod backup_cli;
 mod ck_dashboard_alerts;
 mod ck_external;
 mod ck_help;
@@ -179,7 +180,7 @@ const MODULE_HELP: &str = "ck module — inspect and control supervised modules\
 
   ck module stderr <id>     retained stderr for a module (-n <count> to limit)\n  ck module terminals <id>  retained terminal exits for a module\n  ck module restart <id>    drain-restart a module\n    --now                   restart without waiting for in-flight requests\n    --drain-ms <n>          wait up to <n> ms for in-flight requests (this restart only)\n    --drain-timeout-ms <n>  same as --drain-ms\n    --wait                  follow to healthy or stopped, even when piped\n    --no-wait               return at the acknowledgement\n    --swap                  blue/green: start the replacement beside the running process,\n                            cut over when it is ready, then drain the old one (needs\n                            overlap: \"safe\" in the module's config)\n    --ready-ms <n>          with --swap: how long the replacement may take to be ready\n  ck module stop <id>       disable and stop a module; start re-enables it\n    --for-update            tell callers it is coming back while its program is replaced\n    --end-helpers           with --for-update: end the programs the module carries and verify that none remain\n    --within <dur>          with --for-update: how long, such as 10m (default 10m, at most 30m)\n    A service restart or rescan re-applies the configured enabled value\n  ck module start <id>      enable and spawn a module\n  ck module rescan          re-read subc.jsonc and reconcile the module set\n  ck module rescan --dry-run  show what a rescan would change, without changing it\n  ck module release <id>    forget a removed module's reserved id so another module may use it\n\nexit codes:\n  1  operation refused or failed (including read-only timeout)\n  4  mutating operation timed out; outcome unknown, verify before retrying";
 
-const CATALOG_HELP: &str = "ck catalog — what is registered with the CortexKit service right now\n\nusage: ck [--json] catalog [<module-id>]\n\n  ck catalog         every module registered on the wire\n  ck catalog <id>    one module and what it declares that it does in chats,\n                     exit 1 if it is not registered\n\nThis is the REGISTRY, not the supervisor roster: a module that connected and\nregistered itself appears here even though the service did not spawn it, so\n'ck module list' will not show it. Harnesses waiting for a module to come up\nshould poll this.";
+const CATALOG_HELP: &str = "ck catalog — what is registered with the CortexKit service right now\n\nusage: ck [--json] catalog [<module-id>]\n\n  ck catalog         every module registered on the wire\n  ck catalog <id>    one module and what it declares that it does in chats,\n                     exit 1 if it is not registered\n\nThis is what has registered, not the supervisor roster: a module that connected\nand registered itself appears here even though the service did not spawn it, so\n'ck module list' will not show it. Harnesses waiting for a module to come up\nshould poll this.";
 
 const ROUTES_HELP: &str = "ck routes — inspect live route consumers and openers\n\nusage: ck [--json] routes [<module-id>]\n\n  ck routes          live routes for every connected module\n  ck routes <id>     live routes for one connected module";
 
@@ -187,7 +188,7 @@ const PROVENANCE_HELP: &str = "ck provenance — inspect source-tagged module pr
 
 const HEALTH_HELP: &str = "ck health — module health\n\nusage: ck [--json] [--verbose] health [<module-id>]\n\n  ck health            one-line health for every supervised module (cached)\n  ck health <id>       fresh health.check probe with headline metrics\n  ck health <id> --verbose  fresh probe with the complete metrics tree";
 
-const UPGRADE_HELP: &str = "ck upgrade — upgrade managed components\n\nusage:\n  ck upgrade [--check | --dry-run] [--verbose] [--backup | --no-backup]\n  ck upgrade --check --changes\n  ck upgrade --last [--verbose]\n  ck upgrade --follow <run>\n  ck upgrade --stop <run id> [--json]\n  ck upgrade --stream --plan <digest> (--backup | --no-backup)\n             [--parent-window <handle>]\n\n  --check reports available updates without changing anything. --dry-run prints\n  the complete plan without changing anything. --verbose includes plan outcomes\n  and execution evidence. --backup and --no-backup answer the backup question.\n  --check exits 0 for current binaries or available updates, and 1 when\n  ownership is missing or an unowned destination is found.\n  --changes shows all available changes in the terminal (requires --check).\n\n  --last says how the newest update went, whoever started it. Add --verbose\n  to see its run ID. --stream and --follow are for programs: they print one\n  JSON line per event. An update started with --stream goes on when the program\n  that started it ends. --stop can stop a running update before it changes anything.\n\n  Applying an upgrade also sets up the message-bus hub and shared registry\n  on a lone computer, leaving paired computers alone.";
+const UPGRADE_HELP: &str = "ck upgrade — upgrade managed components\n\nusage:\n  ck upgrade [--check | --dry-run] [--verbose] [--backup | --no-backup]\n  ck upgrade --check --changes\n  ck upgrade --last [--verbose]\n  ck upgrade --follow <run>\n  ck upgrade --stop <run id> [--json]\n  ck upgrade --stream --plan <digest> (--backup | --no-backup)\n             [--parent-window <handle>]\n\n  --check reports available updates without changing anything. --dry-run prints\n  the complete plan without changing anything. --verbose includes plan outcomes\n  and execution evidence. --backup and --no-backup answer the backup question.\n  --check exits 0 for current binaries or available updates, and 1 when\n  ownership is missing or an unowned destination is found.\n  --changes shows all available changes in the terminal (requires --check).\n\n  --last says how the newest update went, whoever started it. Add --verbose\n  to see its run ID. --stream and --follow are for programs: they print one\n  JSON line per event. An update started with --stream goes on when the program\n  that started it ends. --stop can stop a running update before it changes anything.\n\n  Applying an upgrade also makes a lone computer its own main computer,\n  leaving paired computers alone.";
 
 pub(crate) fn main() {
     ck_startup::before_runtime();
@@ -370,6 +371,9 @@ async fn run_command(args: CkArgs, ckni: bool) -> Result<(), CkError> {
     }
     if let Command::Machine(action) = args.command {
         return machine_cli::run(action, args.subc.as_deref(), json_output, ckni).await;
+    }
+    if let Command::Backup(action) = args.command {
+        return backup_cli::run(action, args.subc.as_deref(), json_output, ckni).await;
     }
     if let Command::Stack(action) = args.command {
         ck_startup::require_installation(args.json, args.subc.as_deref())?;
@@ -577,6 +581,7 @@ async fn run_command(args: CkArgs, ckni: bool) -> Result<(), CkError> {
         | Command::Setup(..)
         | Command::Safety(_)
         | Command::SetupExtra(_)
+        | Command::Backup(_)
         | Command::Hub(_)
         | Command::Upgrade { .. }
         | Command::UpgradeRecord(_)
@@ -1123,6 +1128,7 @@ enum Command {
     DaemonTriage,
     Doctor(doctor_cli::Options),
     Machine(machine_cli::Action),
+    Backup(backup_cli::Action),
     Quota {
         provider_id: Option<String>,
         verbose: bool,
@@ -4505,10 +4511,10 @@ fn parse_args(argv: impl IntoIterator<Item = OsString>) -> Result<CkArgs, CkErro
     let raw_tail: Vec<OsString> = args.collect();
     verbose |= raw_tail.iter().any(|arg| arg == "--verbose");
 
-    // Built-in domains accept the dispatcher flags anywhere (`ck module list
-    // --subc <file>` is long-standing usage); an external domain's tail is
-    // forwarded verbatim so the ck-<domain> tool parses its own flags.
+    // Built-ins usually accept dispatcher flags anywhere. Forward external
+    // commands and the opaque Catalog link tail verbatim to their parsers.
     let tail = if is_builtin_domain(&domain)
+        && !(domain == "app" && app_cli::has_catalog_link_tail(&raw_tail))
         && !matches!(
             domain.as_str(),
             "doctor" | "window" | "policy-root" | "uninstall"
@@ -4794,6 +4800,7 @@ fn parse_command(domain: &str, tail: &[OsString]) -> Result<Command, CkError> {
         },
         "daemon" => ck_upgrade_in_place::parse_daemon(tail),
         "machine" => machine_cli::parse(tail),
+        "backup" => backup_cli::parse(tail),
         "quota" => quota_cli::parse(tail),
         _ => unreachable!("every built-in domain has a parse_command arm"),
     }

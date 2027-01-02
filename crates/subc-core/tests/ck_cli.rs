@@ -695,7 +695,7 @@ fn windows_roaming_help_works_without_a_daemon() {
     assert_exit(&output, 0);
     assert!(output.stderr.is_empty());
     let stdout = text(&output.stdout);
-    assert!(stdout.starts_with("Windows: message hub still in the Roaming folder\n"));
+    assert!(stdout.starts_with("Windows: message bus data still in the Roaming folder\n"));
     for (number, fragment) in [
         "1. If your Credential Vault also needs to move",
         "2. Run `ck module stop nats-hub --wait`",
@@ -1879,6 +1879,7 @@ fn hidden_cli_face_reserved_names_list_every_builtin_domain() {
         [
             "activity",
             "app",
+            "backup",
             "catalog",
             "config",
             "daemon",
@@ -2592,7 +2593,7 @@ fn assert_setup_maintenance_summary(output: &Output) {
         "Credential Vault",
         "CortexKit account",
         "Done. 2 of 3 parts are installed and healthy.",
-        "the message hub isn't ready yet: Connected Devices did not answer. Run `ck callosum hub set self` later.",
+        "the main computer isn't ready yet: Connected Devices did not answer. Run `ck callosum hub set self` later.",
         if cfg!(windows) {
             r"Your settings file is at ~\.config\cortexkit\subc.jsonc."
         } else {
@@ -2609,7 +2610,7 @@ fn assert_setup_maintenance_summary(output: &Output) {
         .is_some_and(|line| line.starts_with("Details: ")));
 }
 
-const UPGRADE_MAINTENANCE_PREFIX: &str = "Message hub: nothing changed\nChecking access to the message bus keys.\nMessage bus keys: nothing changed\n";
+const UPGRADE_MAINTENANCE_PREFIX: &str = "Connection between your computers: nothing changed\nChecking access to the message bus keys.\nMessage bus keys: nothing changed\n";
 
 /// Default setup leaves key-store selection to the vault on every platform.
 fn installed_entry(bin: &Path, program: &str) -> Value {
@@ -3914,7 +3915,7 @@ fn setup_live_daemon_uses_core_release_not_connection_library_version() {
             let stdout = text(&output.stdout);
             for line in [
                 "  1. would Allow the message bus to use its keys",
-                "  2. would Prepare the message hub",
+                "  2. would Prepare the connection between your computers",
                 "  3. message bus: checked after the vault is live",
             ] {
                 assert!(stdout.contains(line), "missing {line:?}:\n{stdout}");
@@ -4162,7 +4163,7 @@ fn setup_without_a_terminal_or_with_yes_does_not_ask_for_a_hub_choice() {
         assert!(stdout.contains("Done. 3 of 3 parts are installed and healthy."));
         assert!(!stdout.contains("Let the message module use"));
         assert!(!stdout.contains("Is this your first CortexKit computer"));
-        assert!(!stdout.contains("Message-bus hub:"));
+        assert!(!stdout.contains("Main computer:"));
         assert!(stdout
             .lines()
             .last()
@@ -4221,7 +4222,7 @@ async fn setup_noninteractive_leaves_a_previously_linked_computer_alone() {
         .output()
         .unwrap();
     assert_exit(&output, 0);
-    assert!(!text(&output.stdout).contains("Message-bus hub:"));
+    assert!(!text(&output.stdout).contains("Main computer:"));
     daemon.assert_complete().await;
 }
 
@@ -4261,7 +4262,7 @@ async fn setup_noninteractive_skips_the_hub_when_connected_devices_is_missing() 
     assert_exit(&output, 0);
     let stdout = text(&output.stdout);
     assert!(
-        stdout.contains("Message-bus hub: skipped — Connected Devices did not answer."),
+        stdout.contains("Main computer: skipped — Connected Devices did not answer."),
         "{stdout}"
     );
     daemon.assert_complete().await;
@@ -4320,7 +4321,7 @@ async fn a_computer_that_joins_others_gets_no_hub_from_a_later_setup() {
             .unwrap();
         assert_exit(&output, 0);
         let stdout = text(&output.stdout);
-        assert!(!stdout.contains("Message-bus hub:"), "{stdout}");
+        assert!(!stdout.contains("Main computer:"), "{stdout}");
         daemon.assert_complete().await;
         assert_eq!(remembered(), still);
     }
@@ -4348,7 +4349,7 @@ fn setup_adding_a_computer_without_a_terminal_prints_only_the_join_reminder() {
     assert!(!stdout.contains("ck callosum pair --computer"));
     assert!(!stdout.contains("ck hub join"));
     assert!(!stdout.contains("hub set self"));
-    assert!(!stdout.contains("Message-bus hub:"));
+    assert!(!stdout.contains("Main computer:"));
 }
 
 #[test]
@@ -4442,8 +4443,8 @@ async fn setup_first_computer_finishes_after_hub_approval_is_declined() {
     assert!(output.stderr.is_empty());
     let stdout = text(&output.stdout);
     assert!(!stdout.contains("Waiting for your approval"));
-    assert!(!stdout.contains("approve this computer as the message hub"));
-    assert!(stdout.contains("the message hub isn't ready yet: hub approval was declined or unavailable. Run `ck callosum hub set self` later."));
+    assert!(!stdout.contains("approve this computer as the main computer"));
+    assert!(stdout.contains("the main computer isn't ready yet: the question about the main computer was declined or couldn't be shown. Run `ck callosum hub set self` later."));
     assert!(stdout.contains("Done. 2 of 3 parts are installed and healthy."));
 }
 
@@ -4472,7 +4473,7 @@ fn setup_hub_call(
 }
 
 const HUB_COMPLETED: &str =
-    "Message-bus hub: this computer is the hub; the shared registry is enabled.";
+    "Main computer: this one. Your other computers stay in sync through it.";
 
 fn no_hub_roster() -> Value {
     json!({"hub":null,"self":{"fingerprint":"local"},"devices":[]})
@@ -4628,7 +4629,7 @@ async fn setup_first_computer_puts_the_registry_refusal_in_the_log_not_the_summa
     assert!(!stdout.contains("Waiting for your approval"));
     assert!(!stdout.contains("epoch_key_unavailable"));
     assert!(!stdout.contains("the vault has no fleet epoch key"));
-    assert!(stdout.contains("the shared Fonsos and projects registry isn't on yet: this computer is missing a key needed for the shared registry. Run `ck projects log enable` later."));
+    assert!(stdout.contains("Fonsos and projects aren't kept in sync yet: this computer is missing a key that syncing needs. Run `ck projects log enable` later."));
     let log_dir = if cfg!(windows) {
         fixture.data_home.join("cortexkit/setup")
     } else {
@@ -4964,8 +4965,8 @@ fn setup_mc_verbose_apply_leaves_the_standalone_plugin_store_untouched() {
     assert!(output.stderr.is_empty(), "stderr: {}", text(&output.stderr));
     let stdout = text(&output.stdout);
     for expected in [
-        "Prepare the message hub".to_string(),
-        "  Message hub: nothing changed".to_string(),
+        "Prepare the connection between your computers".to_string(),
+        "  Connection between your computers: nothing changed".to_string(),
         format!(
             "Installing magic-context (ck-mc-alpha.22464bf2, {})",
             host_target()
@@ -5348,7 +5349,7 @@ fn setup_mc_dry_run_has_future_steps_and_the_config_diff() {
         "  5. would register magic-context with the service and check its health".to_string(),
         "  6. would ensure mc vault grants".to_string(),
         "  7. would Allow the message bus to use its keys".to_string(),
-        "  8. would Prepare the message hub".to_string(),
+        "  8. would Prepare the connection between your computers".to_string(),
         "proposed configuration diff:".to_string(),
         "+    \"magic-context\": {".to_string(),
         "+      \"registration_channel\": true".to_string(),
@@ -7050,7 +7051,7 @@ fn upgrade_without_a_vault_prints_the_handoff_and_does_not_install_one() {
 
     let output = fixture.command(&index, &["upgrade"]).output().unwrap();
     assert_exit(&output, 0);
-    assert_eq!(text(&output.stdout), "the vault and message bus are not installed yet; run ck setup\nMessage hub: nothing changed\nNothing changed.\nMessage-bus hub: skipped — the message bus is not installed.\nBackup size: 0 bytes.\n");
+    assert_eq!(text(&output.stdout), "the vault and message bus are not installed yet; run ck setup\nConnection between your computers: nothing changed\nNothing changed.\nMain computer: skipped — the message bus is not installed.\nBackup size: 0 bytes.\n");
     assert!(vault.iter().all(|binary| !binary.exists()));
     assert_eq!(fs::read(&manifest).unwrap(), before);
 
@@ -7064,7 +7065,7 @@ fn upgrade_without_a_vault_prints_the_handoff_and_does_not_install_one() {
         report["hub_step"],
         json!({
             "status": "skipped",
-            "message": "Message-bus hub: skipped — the message bus is not installed."
+            "message": "Main computer: skipped — the message bus is not installed."
         })
     );
 }
@@ -7138,12 +7139,12 @@ fn upgrade_adds_the_missing_hub_once_and_then_reports_no_changes() {
         .output()
         .unwrap();
     assert_exit(&preview, 0);
-    assert!(text(&preview.stdout).contains("Prepare the message hub"));
+    assert!(text(&preview.stdout).contains("Prepare the connection between your computers"));
     assert!(text(&preview.stdout).contains("Allow the message bus to use its keys"));
     assert_eq!(fs::read_to_string(&config).unwrap(), "{\"modules\":{}}\n");
     let first = fixture.command(&index, &["upgrade"]).output().unwrap();
     assert_exit(&first, 0);
-    assert!(text(&first.stdout).contains("Prepared the message hub"));
+    assert!(text(&first.stdout).contains("Prepared the connection between your computers"));
     assert!(text(&first.stdout).ends_with("Done.\n"));
     let saved = fs::read(&config).unwrap();
     let entry = subc_jsonc::read_document(&config).unwrap().1["modules"]["nats-hub"].clone();

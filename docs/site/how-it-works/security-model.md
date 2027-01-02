@@ -3,7 +3,7 @@ title: The security model
 description: CortexKit's protections, their limits, and how to report a security problem.
 ---
 
-CortexKit runs as an ordinary program in your user account and serves your own computer. Your computers share data only through the message bus hub. This page explains what it protects, what it doesn't, and where the real boundary is.
+CortexKit runs as an ordinary program in your user account and serves your own computer. Your computers share data only through your main computer. This page explains what it protects, what it doesn't, and where the real boundary is.
 
 ## What CortexKit protects
 
@@ -22,7 +22,7 @@ CortexKit runs as an ordinary program in your user account and serves your own c
 
 **Downloads.** `ck setup` and `ck upgrade` check every download against its published SHA-256 checksum. Both also check the signature on the list of releases, and refuse a list that is unsigned or wrongly signed. The install script itself relies on its HTTPS connection to `cortexkit.io`.
 
-**Traffic between your computers.** The [message bus](./message-bus.md) listens only on your computer, also on the computer that is the hub. The others reach it through Connected Devices. The link to the hub uses TLS, and messages for another computer are encrypted for that computer and signed by the sender.
+**Traffic between your computers.** The [message bus](./message-bus.md) listens only on your computer, also on the main computer. The others reach it through Connected Devices. The link to the main computer uses TLS, and messages for another computer are encrypted for that computer and signed by the sender.
 
 ## What it does not protect
 

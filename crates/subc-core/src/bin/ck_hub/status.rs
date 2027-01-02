@@ -183,7 +183,7 @@ impl Computer {
                 conflict["their_hub_fingerprint"]
                     .as_str()
                     .filter(|fp| is_hex(fp, 32))
-                    .ok_or_else(|| message("Not joined: the other computer's hub is unknown."))
+                    .ok_or_else(|| message("Not joined: the other computer didn't say clearly which main computer it uses."))
             })
             .transpose()
     }
@@ -224,10 +224,9 @@ impl Roster {
     }
 
     pub(super) fn hub_fingerprint(&self) -> Result<Option<&str>, CkError> {
-        let hub = self
-            .hub
-            .as_ref()
-            .ok_or_else(|| message("Connected Devices did not report a readable current hub."))?;
+        let hub = self.hub.as_ref().ok_or_else(|| {
+            message("Connected Devices did not say clearly which computer is the main computer.")
+        })?;
         Ok(match hub {
             Hub::ThisComputer => Some(&self.computers[0].fingerprint),
             Hub::Peer(fingerprint) => Some(fingerprint),
@@ -309,7 +308,7 @@ pub(super) async fn read_roster_with_causes(
         .call(callosum::MODULE, callosum::DEVICES_READ, json!({}))
         .await
         .map_err(|error| {
-            (message("Connected Devices did not answer the request for paired computers and the current hub."), error.causes(callosum::MODULE))
+            (message("Connected Devices did not say which computers are paired and which one is the main computer."), error.causes(callosum::MODULE))
         })?;
     parse_roster(&reply).map_err(|error| (error, Vec::new()))
 }
@@ -721,7 +720,7 @@ fn old_hub_id_from(
     let status = status.map_err(|error| {
         (
             message(format!(
-                "{action}: ck-bus did not report the old hub ID. Try again shortly."
+                "{action}: the Message Bus did not say which main computer this one uses now. Try again shortly."
             )),
             error.causes(BUS),
         )
@@ -800,11 +799,11 @@ impl State {
     fn text(self) -> &'static str {
         match self {
             Self::Connecting => "connecting",
-            Self::WaitingForNewHub => "waiting for the new hub",
-            Self::NoHub => "has no message hub yet",
-            Self::OnHub => "on the hub",
-            Self::IsTheHub => "is the hub",
-            Self::Unknown => "can't tell which hub it uses",
+            Self::WaitingForNewHub => "waiting for the new main computer",
+            Self::NoHub => "has no main computer yet",
+            Self::OnHub => "connected to the main computer",
+            Self::IsTheHub => "is the main computer",
+            Self::Unknown => "can't tell which main computer it uses",
             Self::SendingData => "linked, sending its data",
             Self::JoinPending => "waiting for join confirmation",
             Self::Done => "done",
@@ -980,7 +979,7 @@ impl Progress {
                 let role = if self.hub_fingerprint.as_deref() == Some(&row.fingerprint)
                     && row.state != State::IsTheHub
                 {
-                    "is the hub, "
+                    "is the main computer, "
                 } else {
                     ""
                 };
@@ -1115,10 +1114,21 @@ pub(super) async fn read_progress(
         if context == ProgressContext::Status
             && row.this_computer
             && row.state == State::NeedsAttention
-            && row.causes.is_none()
-            && super::split::needs_review(calls).await
         {
-            show_split(row, hub_name);
+            if roster.hub == Some(Hub::ThisComputer) {
+                // Fonsos and Projects can stop accepting changes for other reasons too.
+                if super::split::needs_review(calls).await {
+                    show_split(
+                        row,
+                        callosum::out_of_sync_with_earlier_state(&row.fingerprint),
+                    );
+                } else if row.causes.is_some() {
+                    row.message = None;
+                    row.causes = None;
+                }
+            } else if row.causes.is_none() && super::split::needs_review(calls).await {
+                show_split(row, callosum::out_of_sync(hub_name));
+            }
         }
         if context == ProgressContext::Status
             && row.this_computer
@@ -1127,7 +1137,7 @@ pub(super) async fn read_progress(
         {
             let reason = row.message.as_deref().unwrap_or(row.state.text());
             row.message = Some(format!(
-                "{}. To go back to this computer's own message hub, run `ck hub join --cancel`.",
+                "{}. To make this computer its own main computer again, run `ck hub join --cancel`.",
                 reason.trim_end_matches('.')
             ));
         }
@@ -1135,11 +1145,8 @@ pub(super) async fn read_progress(
     progress
 }
 
-fn show_split(row: &mut ComputerProgress, hub_name: Option<&str>) {
-    let remedy = callosum::split_list_remedy(hub_name);
-    row.message = Some(format!(
-        "Its shared list split from the main computer's. Look at it with: {remedy}"
-    ));
+fn show_split(row: &mut ComputerProgress, sentence: String) {
+    row.message = Some(sentence);
     row.causes = Some(vec![hub::computer(
         hub::LISTS_PARTED,
         &row.fingerprint,
@@ -1177,7 +1184,7 @@ fn apply_sample(
                     hub_name
                 }
             };
-            show_split(row, hub_name);
+            show_split(row, callosum::out_of_sync(hub_name));
         }
         return;
     }

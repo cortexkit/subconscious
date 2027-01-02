@@ -930,12 +930,34 @@ impl ControlHandler {
         let request = match serde_json::from_slice::<subc_control::AppOpenRequest>(&frame.body) {
             Ok(request) => request,
             Err(_) => {
+                let (code, message) = app_show_decode_error(&frame.body);
                 return Ok(vec![crate::control::control_error_frame(
-                    &frame,
-                    "invalid_control_body",
-                    "malformed app.open body",
+                    &frame, code, message,
                 )?]);
             }
+        };
+        let show_order = if request.show.is_some() {
+            let refusal = if request.app != "alfonso-desktop" {
+                Some((
+                    subc_control::APP_SHOW_WRONG_APP,
+                    "Only Alfonso Desktop can show a page.",
+                ))
+            } else if request.after_exit {
+                Some((
+                    subc_control::APP_SHOW_AFTER_EXIT,
+                    "A page request cannot be combined with after_exit.",
+                ))
+            } else {
+                None
+            };
+            if let Some((code, message)) = refusal {
+                return Ok(vec![crate::control::control_error_frame(
+                    &frame, code, message,
+                )?]);
+            }
+            Some(self.app_show_order())
+        } else {
+            None
         };
         let request = &request;
         let on_running = |_pid| async move {
@@ -951,7 +973,12 @@ impl ControlHandler {
             .open_app(ctx, &frame, &request.app, false, on_running)
             .await
         {
-            Ok(reply) => crate::control::control_response_body_frame(&frame, &reply, "app.open")?,
+            Ok(mut reply) => {
+                if let Some((order, show)) = show_order.zip(request.show.clone()) {
+                    reply.show = Some(self.offer_app_show(order, show).await);
+                }
+                crate::control::control_response_body_frame(&frame, &reply, "app.open")?
+            }
             Err(error) => crate::control::control_error_body_frame(&frame, error)?,
         }])
     }
@@ -1127,6 +1154,34 @@ impl ControlHandler {
         }
         answer.wait().await
     }
+}
+
+fn app_show_decode_error(body: &[u8]) -> (&'static str, &'static str) {
+    // The typed decoder is the only path to a launch. Inspect the rejected
+    // body only to distinguish a new page kind from a broken package name.
+    if let Ok(value) = serde_json::from_slice::<serde_json::Value>(body) {
+        match value["show"]["kind"].as_str() {
+            Some("catalog_package") => {
+                if value["show"]["name"]
+                    .as_str()
+                    .is_some_and(|name| !subc_control::CatalogPackageName::is_valid(name))
+                {
+                    return (
+                        subc_control::APP_SHOW_INVALID_NAME,
+                        "The catalog package name is invalid.",
+                    );
+                }
+            }
+            Some(_) => {
+                return (
+                    subc_control::APP_SHOW_UNKNOWN_KIND,
+                    "The page kind is not supported.",
+                )
+            }
+            None => {}
+        }
+    }
+    ("invalid_control_body", "malformed app.open body")
 }
 
 /// Whether a trusted test build may act as the app. Only its path is shown,

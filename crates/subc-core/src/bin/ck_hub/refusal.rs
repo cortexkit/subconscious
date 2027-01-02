@@ -27,6 +27,7 @@ pub(super) struct Refusal {
     pub(super) retry: bool,
     /// The refusing module's own code, where `code` stands for more than one.
     pub(super) refused_with: Option<String>,
+    pub(super) blocked_parts: Option<(&'static str, Vec<super::split::details::Part>)>,
     cause: Cause,
     origin: Vec<Value>,
     use_origin: bool,
@@ -78,6 +79,7 @@ fn later(code: &'static str, sentence: impl Into<String>, next: impl Into<String
         next: next.into(),
         retry: true,
         refused_with: None,
+        blocked_parts: None,
         cause: causes::new(*definition),
         origin: Vec::new(),
         use_origin: false,
@@ -152,6 +154,14 @@ pub(super) fn not_paired() -> Refusal {
         "That computer isn't paired with this one.",
         "Pair the two computers first, then join.",
     )
+}
+
+pub(super) fn already_main() -> Stop {
+    let sentence = "This computer is your main computer already.";
+    let mut app = not_paired();
+    app.sentence = sentence.into();
+    app.next = "Choose another computer only if you want it to be your main computer.".into();
+    refused(message(sentence), app)
 }
 
 pub(super) fn several_computers() -> Refusal {
@@ -401,45 +411,44 @@ pub(super) fn report_timeout(name: &str) -> Refusal {
 /// both wrote to it while they were apart. A new start comes to the same end. The version
 /// that can put them together may not be out yet, so nobody is told that one is waiting.
 pub(super) fn lists_parted() -> Stop {
+    const OUT_OF_SYNC: &str = "This computer is out of sync with your other computers, because Fonsos and projects were changed on both sides. Nothing is lost.";
     refused(
-        message(format!("Not joined: this computer and your other computers changed their lists of Fonsos and projects separately. Nothing is lost. {NEWER_VERSION}")),
-        later(
-            "lists_parted",
-            "This computer and your other computers changed their lists of Fonsos and projects separately. Nothing is lost.",
-            NEWER_VERSION,
-        ),
+        message(format!("{OUT_OF_SYNC} {NEWER_VERSION}")),
+        later("lists_parted", OUT_OF_SYNC, NEWER_VERSION),
     )
 }
 
 pub(super) fn split_unread() -> Stop {
     refused(
-        message("Could not check the shared lists. Wait a moment, then try again."),
+        message(
+            "Could not check whether your computers are in sync. Wait a moment, then try again.",
+        ),
         report_unreadable(),
     )
 }
 
 pub(super) fn split_needs_terminal() -> Stop {
     refused(
-        message("Joining split lists needs a terminal. Nothing was changed."),
+        message("Syncing again needs a terminal. Nothing was changed."),
         report_unreadable(),
     )
 }
 
 pub(super) fn split_retry() -> Stop {
     refused(
-        message("The shared lists need to be reviewed. Run `ck hub join` with the name of your main computer."),
-        later("split_blocked", "The shared lists need to be reviewed.", "Try again with your main computer."),
+        message("This computer is out of sync with your main computer. To see the differences, run `ck hub join` with its name."),
+        later("split_blocked", "This computer is out of sync with your main computer.", "Try again with your main computer."),
     )
 }
 
 pub(super) fn split_report_changed() -> Stop {
-    let sentence = "The lists changed again. Look at the new lists before joining.";
+    let sentence = "Something changed again. Look at the new differences before syncing.";
     refused(
         message(sentence),
         later(
             "split_report_changed",
             sentence,
-            "Try again and review the new lists.",
+            "Try again and look at the new differences.",
         ),
     )
 }
@@ -491,8 +500,12 @@ pub(super) fn split_remove_failed(error: CkError) -> Stop {
 
 pub(super) fn split_failed() -> Stop {
     refused(
-        message("The lists could not be joined. Ask for help with: ck doctor --issue"),
-        never("split_blocked", "The lists could not be joined.", REPORT_IT),
+        message("Your computers could not be synced again. Ask for help with: ck doctor --issue"),
+        never(
+            "split_blocked",
+            "Your computers could not be synced again.",
+            REPORT_IT,
+        ),
     )
 }
 
@@ -516,20 +529,21 @@ pub(super) fn permission_recovery_unavailable() -> Stop {
 }
 
 /// A join waits until every part that gives out shared permissions has paused
-/// them. An older version of such a part can't do that. `parts` are names for
-/// people, and it is empty when the service didn't say which parts they are.
-pub(super) fn guards_pending(parts: &[String]) -> Stop {
-    let sentence = format!("Not joined yet: {}.", super::split::parts_not_paused(parts));
+/// them. An older version of such a part can't do that.
+pub(super) fn guards_pending(kind: &'static str, parts: Vec<super::split::details::Part>) -> Stop {
+    let sentence = super::split::details::parts_sentence(&parts);
+    let mut app = later(
+        "guards_pending",
+        &sentence,
+        "Update CortexKit on this computer, then try again.",
+    );
+    app.blocked_parts = Some((kind, parts));
     refused(
         message(format!(
             "{} Update CortexKit here with `ck upgrade`, then try again.",
             super::super::terminal_safe_string(&sentence)
         )),
-        later(
-            "guards_pending",
-            sentence,
-            "Update CortexKit on this computer, then try again.",
-        ),
+        app,
     )
 }
 
@@ -582,7 +596,7 @@ pub(super) fn split_apply_failure(error: CallFailure) -> Stop {
         CallFailure::RouteRefused(error) => {
             let app = later(
                 "split_blocked",
-                "Not joined: a part of CortexKit on this computer didn't answer.",
+                "Not synced: a part of CortexKit on this computer didn't answer.",
                 TRY_AGAIN,
             );
             return split_not_joined(app, error.map(|error| error.code), origin);
@@ -595,14 +609,14 @@ pub(super) fn split_apply_failure(error: CallFailure) -> Stop {
         "fed_not_ready" => {
             let app = later(
                 "devices_unavailable",
-                "Not joined: Connected Devices on this computer isn't ready yet.",
+                "Not synced: Connected Devices on this computer isn't ready yet.",
                 "Wait a minute, then try again.",
             );
             return split_not_joined(app, None, origin);
         }
         "operator_confirmation_busy" => {
             let mut app = cannot_verify(Some("busy"));
-            app.sentence = "Not joined: this computer is asking another question right now.".into();
+            app.sentence = "Not synced: this computer is asking another question right now.".into();
             return split_not_joined(app, None, origin);
         }
         _ => {}
@@ -611,9 +625,9 @@ pub(super) fn split_apply_failure(error: CallFailure) -> Stop {
         return stop;
     }
     let sentence = match said_by(&refusal).map(|said| plain(&said, 400)) {
-        Some(said) if said.ends_with(['.', '!', '?', '…']) => format!("Not joined: {said}"),
-        Some(said) => format!("Not joined: {said}."),
-        None => "Not joined: Fonsos and Projects on this computer refused it.".into(),
+        Some(said) if said.ends_with(['.', '!', '?', '…']) => format!("Not synced: {said}"),
+        Some(said) => format!("Not synced: {said}."),
+        None => "Not synced: Fonsos and Projects on this computer refused it.".into(),
     };
     let app = later("split_blocked", sentence, TRY_AGAIN);
     split_not_joined(app, Some(refusal.code), origin)
@@ -638,7 +652,7 @@ fn known_apply_refusal(
     let (terminal, app) = match refusal.code.as_str() {
         "pending_writes" => return Some(pending_writes(refusal, previous)),
         "no_join_pending" => (
-            "No join is waiting for confirmation. Run `ck hub status` to check the hub.".into(),
+            "No join is waiting for confirmation. Run `ck hub status` to see your main computer.".into(),
             later(
                 "no_join_pending",
                 "No join is waiting for you any more.",
@@ -654,7 +668,7 @@ fn known_apply_refusal(
             ),
         ),
         "operator_declined" => (
-            "Not joined. This computer is on the fleet's hub, but its shared records wait until you run `ck hub join` again.".into(),
+            "Not joined. This computer uses the other main computer already, but its own projects and Fonsos wait until you run `ck hub join` again.".into(),
             declined(),
         ),
         "operator_presence_unavailable" => (
@@ -675,7 +689,58 @@ fn known_apply_refusal(
     Some(refused(message(terminal), app.with_origin(origin)))
 }
 
+/// How many names one sentence has at most.
+const NAMES_SHOWN: usize = 5;
+
+/// Which Fonsos have no known place. Only the former main computer could still say where
+/// they run, so waiting doesn't help. `None` where Fonsos and Projects named none: an older
+/// version may only need a moment then.
+fn fonsos_without_a_place(detail: Option<&Value>) -> Option<Stop> {
+    let fonsos = detail?["fonsos"].as_array()?;
+    let mut shown: Vec<_> = fonsos
+        .iter()
+        .filter_map(|fonso| fonso["name"].as_str())
+        .map(|name| plain(name, 160))
+        .filter(|name| !name.is_empty())
+        .take(NAMES_SHOWN)
+        .collect();
+    if shown.is_empty() {
+        return None;
+    }
+    if fonsos.len() > shown.len() {
+        shown.push(format!("and {} more", fonsos.len() - shown.len()));
+    }
+    let which = if fonsos.len() == 1 {
+        "This Fonso has"
+    } else {
+        "These Fonsos have"
+    };
+    let sentence = format!(
+        "{which} no known place, and the computer that was your main one before can't be reached: {}.",
+        shown.join(", ")
+    );
+    let next = "Turn that computer on and try again.";
+    Some(refused(
+        message(format!(
+            "{} {next}",
+            super::super::terminal_safe_string(&sentence)
+        )),
+        later("join_residence_unknown", sentence, next),
+    ))
+}
+
 pub(super) fn join_refusal(refusal: &ErrorBody) -> Option<Stop> {
+    if refusal.code == "join_residence_unknown" {
+        if let Some(mut stop) = fonsos_without_a_place(refusal.detail.as_ref()) {
+            if let Stop::Refused { app, .. } = &mut stop {
+                app.use_origin = true;
+            }
+            return Some(with_origin(
+                stop,
+                hub::relayed(refusal.detail.as_ref(), REGISTRY),
+            ));
+        }
+    }
     let (terminal, mut app) = match refusal.code.as_str() {
         "join_residence_unknown" => (
             "This computer hasn't confirmed where its Fonsos run yet, so run `ck hub join` again shortly.",
@@ -686,7 +751,7 @@ pub(super) fn join_refusal(refusal: &ErrorBody) -> Option<Stop> {
             ),
         ),
         "join_agent_retired_in_fleet" => (
-            "A Fonso that's live on this computer is already retired in the selected fleet.",
+            "A Fonso that's live on this computer is already retired on your other computers.",
             later(
                 "join_agent_retired_in_fleet",
                 "A Fonso that is active on this computer is retired on your other computers.",
@@ -710,7 +775,7 @@ pub(super) fn join_refusal(refusal: &ErrorBody) -> Option<Stop> {
             ),
         ),
         "join_agent_conflict" => (
-            "A Fonso's role or relationships conflict with the selected fleet's records.",
+            "A Fonso has another role or other relationships here than on your other computers.",
             never(
                 "join_agent_conflict",
                 "A Fonso has another role or other relationships here than on your other computers.",
@@ -718,7 +783,7 @@ pub(super) fn join_refusal(refusal: &ErrorBody) -> Option<Stop> {
             ),
         ),
         "join_agent_held_in_fleet" => (
-            "Another computer in the selected fleet already holds a Fonso this computer would carry.",
+            "A Fonso that would come along runs on another of your computers already.",
             never(
                 "join_agent_held_in_fleet",
                 "A Fonso that would come along runs on another of your computers already.",
@@ -726,7 +791,7 @@ pub(super) fn join_refusal(refusal: &ErrorBody) -> Option<Stop> {
             ),
         ),
         "join_agent_name_unavailable" => (
-            "There is no available name for one of the Fonsos in the selected fleet.",
+            "One of this computer's Fonsos has a name that your other computers use too, and no free one was found.",
             later(
                 "join_agent_name_unavailable",
                 "One of this computer's Fonsos has a name that your other computers use too, and no free one was found.",
@@ -734,7 +799,7 @@ pub(super) fn join_refusal(refusal: &ErrorBody) -> Option<Stop> {
             ),
         ),
         "join_record_refused" => (
-            "The selected fleet would not accept one of this computer's records.",
+            "Your other computers wouldn't accept something that this computer brings along.",
             never(
                 "join_record_refused",
                 "Your other computers wouldn't accept something that this computer brings along.",
@@ -742,7 +807,7 @@ pub(super) fn join_refusal(refusal: &ErrorBody) -> Option<Stop> {
             ),
         ),
         "join_hub_replaced" => (
-            "The hub has changed, so switch back to the hub this join was for before trying again.",
+            "This computer uses another main computer now than the one that this join was for. Choose the earlier one again, then try once more.",
             later(
                 "join_hub_replaced",
                 "This computer uses another main computer now than the one that this join was for.",
@@ -758,7 +823,7 @@ pub(super) fn join_refusal(refusal: &ErrorBody) -> Option<Stop> {
             ),
         ),
         "join_member_removed" => (
-            "This computer was removed from that fleet and must be readmitted there before it can join.",
+            "This computer was removed from your other computers earlier. Let it in again on one of them, then try again.",
             later(
                 "join_member_removed",
                 "This computer was removed from your other computers earlier.",
@@ -789,10 +854,10 @@ pub(super) fn pending_writes(refusal: &ErrorBody, previous: Option<&Name>) -> St
             "Switch back to it with `ck callosum hub set {}`",
             previous.terminal
         ),
-        None => "Switch back to the computer that was its hub before with `ck callosum hub set`"
+        None => "Switch back to the computer that was its main computer before with `ck callosum hub set`"
             .to_owned(),
     };
-    let terminal = message(format!("This computer has {shown} its previous hub hasn't confirmed yet. {switch_back}, wait a moment, then run `ck hub join` again."));
+    let terminal = message(format!("This computer has {shown} that its previous main computer hasn't confirmed yet. {switch_back}, wait a moment, then run `ck hub join` again."));
 
     let changes = match count {
         Some(1) => "1 change that isn't".to_owned(),

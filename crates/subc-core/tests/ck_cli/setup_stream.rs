@@ -1629,7 +1629,7 @@ async fn full_install(pick: speech_models::Pick, timed_out: bool, newer: bool) {
     assert!(lines.iter().any(|value| value["state"] == "limited"
         && value["text"]
             .as_str()
-            .is_some_and(|text| text.ends_with("Try setting up the message hub again later."))));
+            .is_some_and(|text| text.ends_with("Try setting up the main computer again later."))));
     assert!(lines
         .iter()
         .any(|value| value["state"] == "model_download" && value["done_bytes"] == 600000000));

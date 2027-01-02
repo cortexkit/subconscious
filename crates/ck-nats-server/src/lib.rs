@@ -45,7 +45,7 @@ impl Snapshot {
         if hub && !self.hub_listener_requested {
             return HealthReport {
                 status: HealthStatus::Ok,
-                detail: Some("Not this computer's hub; idle".into()),
+                detail: Some("Idle: this isn't the main computer.".into()),
                 metrics: None,
                 summary: None,
             };
@@ -55,7 +55,11 @@ impl Snapshot {
                 .checking
                 .is_some_and(|at| at.elapsed() < CHECKING_FRESH)
         {
-            let server = if hub { "hub" } else { "server" };
+            let server = if hub {
+                "server for your other computers"
+            } else {
+                "server"
+            };
             return HealthReport {
                 status: HealthStatus::Degraded,
                 detail: Some(format!(
@@ -68,8 +72,7 @@ impl Snapshot {
         }
         let waiting = match self.taken_port.get() {
             Some(port) => format!(
-                "Another program uses port {port}, which the message hub needs. \
-                 The hub moves to another port."
+                "Another program uses port {port}, which your other computers connect to. This computer moves to another port."
             ),
             None => "Waiting for engine ready and status.".into(),
         };
@@ -101,11 +104,11 @@ impl Snapshot {
         };
         report.detail = Some(
             if failing {
-                "Engine is not ready, JetStream is unavailable, or the hub listener is unbound."
+                "Engine is not ready, JetStream is unavailable, or the port for your other computers isn't open."
             } else if degraded {
                 "Engine state was refused."
             } else if unlinked {
-                "Engine is ready. The link to another computer's message hub is not connected."
+                "Engine is ready. This computer is not connected to your main computer."
             } else {
                 "Engine is ready."
             }
@@ -410,7 +413,7 @@ mod tests {
         assert_eq!(report.status, HealthStatus::Ok);
         assert_eq!(
             report.detail.as_deref(),
-            Some("Not this computer's hub; idle")
+            Some("Idle: this isn't the main computer.")
         );
         snapshot.hub_listener_requested = true;
         assert_eq!(snapshot.health(true).status, HealthStatus::Failing);
@@ -420,8 +423,8 @@ mod tests {
         assert_eq!(
             report.detail.as_deref(),
             Some(
-                "Another program uses port 17852, which the message hub needs. The hub moves \
-                 to another port."
+                "Another program uses port 17852, which your other computers connect to. This \
+                 computer moves to another port."
             )
         );
     }
@@ -446,7 +449,10 @@ mod tests {
             )
         );
         let hub = checking(true).detail.unwrap();
-        assert!(hub.starts_with("The message hub checks"), "{hub}");
+        assert!(
+            hub.starts_with("The message server for your other computers checks"),
+            "{hub}"
+        );
 
         // An engine that has gone silent, and one that is ready, are judged as always.
         let mut snapshot = Snapshot {
@@ -494,7 +500,10 @@ mod tests {
             snapshot.status.as_mut().unwrap().1[0].state = state;
             let report = snapshot.health(false);
             assert_eq!(report.status, HealthStatus::Ok);
-            assert!(report.detail.unwrap().contains("hub is not connected"));
+            assert!(report
+                .detail
+                .unwrap()
+                .contains("is not connected to your main computer"));
         }
         snapshot.status.as_mut().unwrap().1[0].state = LeafState::Connected;
         let report = snapshot.health(false);

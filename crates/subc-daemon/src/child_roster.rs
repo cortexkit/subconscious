@@ -489,6 +489,40 @@ impl RetainedView {
             })
     }
 
+    /// The file that exactly this process started from, to show which version
+    /// runs. Nothing that decides about rights may use it.
+    ///
+    /// A program can hide its file before the daemon sees it. Only a start by
+    /// an open file tells then for certain which one ran, and the daemon
+    /// starts programs that way only with Settings protection on. Otherwise
+    /// this is `at_path`, the file that the path named right after the start,
+    /// which is also what macOS goes by.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn image_to_show(
+        &self,
+        module_id: &str,
+        pid: u32,
+        start_time: u64,
+        at_path: Option<subc_os::FileIdentity>,
+    ) -> Option<subc_os::FileIdentity> {
+        let seen = lock(&self.0.upgrade()?.live)
+            .values()
+            .find(|entry| {
+                entry.module_id == module_id
+                    && entry.pid == pid
+                    && entry.recorded.start_time == Some(start_time)
+            })?
+            .recorded
+            .executable;
+        match seen {
+            Some(image) => Some(subc_os::FileIdentity {
+                device: image.device,
+                inode: image.inode,
+            }),
+            None => at_path,
+        }
+    }
+
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(crate) fn blocks_upgrade(&self) -> bool {
         self.0.upgrade().is_none_or(|inner| {

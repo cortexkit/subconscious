@@ -3,15 +3,13 @@ use serde_json::json;
 use subc_core::setup::presentation::{MapChoices, StreamQuestion};
 
 use super::super::{join::Stop, stream::Events};
-use super::{app_text, parts_not_paused, Choices, Front, Paused, Phase, Preview, Report};
+use super::{
+    app_text, parts_not_paused, Choices, ComputerDetail, Front, Paused, Phase, Preview, Report,
+};
 
 impl Front for Events<'_> {
     fn preview_split(&mut self, view: Preview<'_>) -> Result<(), Stop> {
-        self.stream.send(
-            "split",
-            view.report
-                .event(view.previous, view.blockers, view.offline),
-        );
+        self.stream.send("split", view.report.event(view));
         Ok(())
     }
 
@@ -45,10 +43,10 @@ impl Front for Events<'_> {
             .confirm_map(
                 json!({
                     "kind": "confirm_split",
-                    "title": "Join these lists?",
-                    "body": ["A copy of this computer's list is kept."],
+                    "title": "Sync this computer again?",
+                    "body": ["A copy of what this computer has now is kept."],
                     "choices": [
-                        {"label":"Join", "detail":[], "tone":null},
+                        {"label":"Sync again", "detail":[], "tone":null},
                         {"label":"Not now", "detail":[], "tone":null}
                     ],
                     "selected": 1,
@@ -62,14 +60,16 @@ impl Front for Events<'_> {
         Ok(retained)
     }
 
-    fn ask_remove_again(&mut self, name: &str) -> Result<(), Stop> {
+    fn ask_remove_again(&mut self, name: &str, fingerprint: &str) -> Result<(), Stop> {
         let title = format!("Remove \"{}\" again now?", app_text(name));
         let mut question = Question::new(&title, &[], &["Remove", "Not now"]);
         question.selected = 1;
-        match self
-            .stream
-            .ask(question, StreamQuestion::new("remove_again", "Not now"))
-        {
+        let computer = ComputerDetail::identified(name, fingerprint).map(|row| json!(row));
+        match self.stream.ask_with_computer(
+            question,
+            StreamQuestion::new("remove_again", "Not now"),
+            computer,
+        ) {
             Some(0) => Ok(()),
             _ => Err(Stop::NotNow),
         }
@@ -94,7 +94,9 @@ impl Front for Events<'_> {
 
     fn split_started(&mut self) {
         self.split_started = true;
-        self.stream.set_stop_fields(json!({"changed": self.changed, "text": "Stopped looking. The join goes on by itself."}));
+        self.stream.set_stop_fields(
+            json!({"changed": self.changed, "text": "Stopped looking. Syncing goes on by itself."}),
+        );
     }
 
     fn split_verified(&mut self) {
@@ -103,7 +105,7 @@ impl Front for Events<'_> {
 
     fn split_done(&mut self, backup: &str, paused: Option<Paused<'_>>) -> Result<(), Stop> {
         let mut fields = json!({"result": "joined_again", "backup_path": backup, "permissions": "on",
-            "text": "Joined again. A copy of the list from before is kept."});
+            "text": "In sync again. A copy of what this computer had before is kept."});
         if let Some(Paused {
             offline,
             only_here,
@@ -116,9 +118,9 @@ impl Front for Events<'_> {
                 .map(|name| app_text(name))
                 .collect::<Vec<_>>());
             let mut text = if only_here {
-                "Joined. Permissions stay paused until this computer has reported too."
+                "In sync again. Permissions stay paused until this computer has reported too."
             } else {
-                "Joined. Permissions stay paused until the other computers have reported."
+                "In sync again. Permissions stay paused until the other computers have reported."
             }
             .to_owned();
             if !blocked_parts.is_empty() {

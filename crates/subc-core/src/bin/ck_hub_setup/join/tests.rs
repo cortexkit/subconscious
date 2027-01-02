@@ -55,7 +55,7 @@ impl<'a> Fake<'a> {
         devices.push(json!({"fingerprint":"deb0e38ced1e41de6f92e70e80c418d2","name":"Old laptop","platform":"windows","state":"unavailable"}));
         Self {
             state,
-            candidates: json!({"registry":"synced","devices":devices,"automatic_shares":[{"module":"ckbus","share":"hub","label":"Join this message hub"}]}),
+            candidates: json!({"registry":"synced","devices":devices,"automatic_shares":[{"module":"ckbus","share":"hub","label":"Use this computer as the main computer"}]}),
             hub: None,
             questions: Vec::new(),
             answers: answers.iter().copied().collect(),
@@ -154,7 +154,7 @@ impl Join for Fake<'_> {
 async fn signed_in_alone_can_become_first() {
     let mut flow = Fake::alone(&[0]);
     flow.own_hub = Some(HubStep::Completed {
-        message: "Started the hub.",
+        message: "Started the main computer.",
     });
     assert_eq!(join(&mut flow).await, IS_THE_HUB);
     assert_eq!(flow.questions.len(), 1);
@@ -232,7 +232,7 @@ async fn setup_does_not_offer_or_start_a_join_without_a_configured_bus() {
     assert_eq!(flow.questions.len(), 1, "only the pairing question");
     assert_eq!(flow.commands, [["callosum", "pair", "--computer", BOX]]);
     assert_eq!(flow.notices, [NO_BUS]);
-    assert!(line.contains("join the hub"), "{line}");
+    assert!(line.contains("choose the main computer"), "{line}");
 }
 
 #[tokio::test]
@@ -311,12 +311,12 @@ async fn join_pair_exit_codes_leave_only_the_unfinished_steps() {
             assert_eq!(flow.commands[1], ["hub", "join", BOX]);
             assert_eq!(
                 line,
-                "Joined your other computers. This computer is on Build box's message hub."
+                "Joined your other computers. This computer is in sync with Build box."
             );
         } else {
             assert_eq!(flow.questions.len(), 1);
             assert_eq!(flow.commands.len(), 1);
-            assert_eq!(line, "Join your other computers: pair with Build box / join the hub. Run `ck setup join` to finish.");
+            assert_eq!(line, "Join your other computers: pair with Build box / choose the main computer. Run `ck setup join` to finish.");
         }
     }
 }
@@ -356,12 +356,12 @@ async fn join_after_a_scan_asks_nothing_more_on_a_computer_that_has_nothing() {
     let works_with = [("Build box", true), ("Studio PC", false)];
     let on = format!("{IN_ACCOUNT} Works with Build box. Studio PC connects when it's on.");
     for (target, asked_for, said) in [
-        (Some(PC), PC, "This computer is on Studio PC's message hub."),
+        (Some(PC), PC, "This computer is in sync with Studio PC."),
         // Nobody has said yet which hub they use. The connected one leads to it.
         (
             None,
             BOX,
-            "This computer is on your other computers' message hub.",
+            "This computer is in sync with your other computers.",
         ),
     ] {
         let mut flow = Fake::new("connected", 2, &[], &[0]);
@@ -383,11 +383,11 @@ async fn join_after_a_scan_asks_nothing_more_on_a_computer_that_has_nothing() {
     flow.hub = Some(hub(Some(PC)));
     let line = after(&mut flow, Outcome::Added(added(&works_with))).await;
     assert_eq!(flow.questions.len(), 1);
-    assert_eq!(flow.questions[0].title, "Join the message hub");
+    assert_eq!(flow.questions[0].title, "Keep your computers in sync");
     assert!(flow.commands.is_empty());
     assert!(
         line.ends_with(
-            "isn't on your other computers' message hub yet. Run `ck setup join` to finish."
+            "isn't in sync with your other computers yet. Run `ck setup join` to finish."
         ),
         "{line}"
     );
@@ -407,12 +407,12 @@ async fn join_after_a_scan_leaves_the_hub_while_nobody_can_be_reached() {
         (
             true,
             waits.clone(),
-            "After that, run `ck setup join` to use your other computers' message hub here, too.",
+            "After that, run `ck setup join` to keep this computer in sync with them.",
         ),
         (
             false,
             waits,
-            "After that, run `ck setup join` to use your other computers' message hub here, too.",
+            "After that, run `ck setup join` to keep this computer in sync with them.",
         ),
         (true, added(&[("Build box", false)]), &off),
         (true, waits_alone, "It goes on by itself then."),
@@ -533,7 +533,7 @@ async fn join_for_the_window_lists_all_candidates_when_no_hub_is_known() {
 #[tokio::test]
 async fn join_after_a_scan_makes_a_computer_that_is_alone_its_own_hub() {
     let done = super::super::HUB_COMPLETED;
-    let not_done = "Message-bus hub: not done — the message bus did not answer.";
+    let not_done = "Main computer: not done — the message bus did not answer.";
     for (step, end) in [
         (
             Some(HubStep::Completed { message: done }),
@@ -599,11 +599,11 @@ async fn join_right_after_a_pairing_asks_nothing_more_on_a_computer_that_has_not
     for (source, line) in [
         (
             "peer",
-            "Joined your other computers. This computer is on Build box's message hub.",
+            "Joined your other computers. This computer is in sync with Build box.",
         ),
         (
             "self",
-            "Joined your other computers. Build box joins this computer's message hub.",
+            "Joined your other computers. Build box uses this computer as its main computer.",
         ),
     ] {
         let mut flow = Fake::new("connected", 1, &[0], &[0, 0]);
@@ -657,7 +657,7 @@ async fn join_offers_one_list_and_ends_when_the_person_goes_on() {
     assert_eq!(flow.questions[2].selected, 1);
     assert_eq!(
         flow.questions[3].body[0],
-        "Use Studio PC's message hub for this computer?"
+        "Use Studio PC as the main computer of this one?"
     );
     assert_eq!(flow.questions.len(), 4);
     assert_eq!(
@@ -670,7 +670,7 @@ async fn join_offers_one_list_and_ends_when_the_person_goes_on() {
     // A computer that the person didn't choose isn't unfinished.
     assert_eq!(
         line,
-        "Join your other computers: join the hub. Run `ck setup join` to finish."
+        "Join your other computers: choose the main computer. Run `ck setup join` to finish."
     );
 }
 
@@ -681,7 +681,7 @@ async fn join_with_none_chosen_leaves_one_line_and_not_one_for_each_computer() {
         let line = join(&mut flow).await;
         assert_eq!(flow.questions.len(), 1);
         assert!(flow.commands.is_empty());
-        assert_eq!(line, "Join your other computers: pair with your other computers / join the hub. Run `ck setup join` to finish.");
+        assert_eq!(line, "Join your other computers: pair with your other computers / choose the main computer. Run `ck setup join` to finish.");
     }
 }
 
@@ -836,10 +836,10 @@ async fn join_names_computers_with_the_same_name_by_their_fingerprint() {
     let line = join(&mut flow).await;
     assert_eq!(
         flow.questions[1].body,
-        ["Use New Mac · 02d449a3's message hub for this computer?"]
+        ["Use New Mac · 02d449a3 as the main computer of this one?"]
     );
     assert!(
-        line.ends_with("This computer is on New Mac · 02d449a3's message hub."),
+        line.ends_with("This computer is in sync with New Mac · 02d449a3."),
         "{line}"
     );
 }
@@ -861,7 +861,8 @@ async fn join_skips_completed_steps_and_can_choose_an_unknown_hub() {
         ..Default::default()
     };
     flow.hub = Some(on_hub(&paired));
-    let done = "Joined your other computers. This computer already uses Studio PC's message hub.";
+    let done =
+        "Joined your other computers. This computer already uses Studio PC as its main computer.";
     assert_eq!(join(&mut flow).await, done);
     assert!(flow.questions.is_empty());
     assert!(flow.commands.is_empty());
@@ -871,7 +872,7 @@ async fn join_skips_completed_steps_and_can_choose_an_unknown_hub() {
     flow.hub = Some(on_hub(&paired));
     assert_eq!(
         join(&mut flow).await,
-        "This computer already uses Studio PC's message hub. Join your other computers: pair with Build box. Run `ck setup join` to finish."
+        "This computer already uses Studio PC as its main computer. Join your other computers: pair with Build box. Run `ck setup join` to finish."
     );
 
     let mut flow = Fake::new("connected", 0, &[1, 0], &[0]);
@@ -881,7 +882,7 @@ async fn join_skips_completed_steps_and_can_choose_an_unknown_hub() {
     });
     assert_eq!(
         join(&mut flow).await,
-        "Joined your other computers. This computer is on Studio PC's message hub."
+        "Joined your other computers. This computer is in sync with Studio PC."
     );
     assert_eq!(
         flow.questions[0].choices,
@@ -919,8 +920,8 @@ fn join_plain_questions_match_the_terminal_prompts() {
     for (question, expected) in [
         (sign_in_question(), "Sign in to your CortexKit account now to join your other computers?\n  1. Sign in now\n  2. Skip for now\nChoose an answer [1]: "),
         (pair_question("Build box", "Linux", None, "\"New Mac\"", "Skip"), "Pair with Build box (Linux) now?\nOn Build box, open the Alfonso app's Computers screen or run `ck callosum pair --computer \"New Mac\"`, then confirm the same 6-digit code on both computers.\n  1. Pair now\n  2. Skip\nChoose an answer [1]: "),
-        (choose_hub_question(&BTreeMap::from([(BOX.into(), "Build box".into()), (PC.into(), "Studio PC".into())])), "Which paired computer holds your message hub?\n  1. Build box\n  2. Studio PC\n  3. Skip\nChoose an answer [1]: "),
-        (hub_question("Build box"), "Use Build box's message hub for this computer?\n  1. Join the hub\n  2. Skip\nChoose an answer [1]: "),
+        (choose_hub_question(&BTreeMap::from([(BOX.into(), "Build box".into()), (PC.into(), "Studio PC".into())])), "Which of your computers is the main computer?\n  1. Build box\n  2. Studio PC\n  3. Skip\nChoose an answer [1]: "),
+        (hub_question("Build box"), "Use Build box as the main computer of this one?\n  1. Use it\n  2. Skip\nChoose an answer [1]: "),
     ] {
         let mut out = Vec::new();
         assert_eq!(ask_plain(&question, &mut b"\n".as_slice(), &mut out).unwrap(), Some(0));

@@ -1509,7 +1509,89 @@ impl ControlHandler {
     }
 }
 
+struct NamedProgramCandidate {
+    flow: Arc<crate::forwarding::ChannelFlow>,
+    connection: ConnectionId,
+    unnamed: bool,
+}
+
+impl NamedProgramCandidate {
+    fn from_binding(binding: &crate::forwarding::RouteBinding) -> Self {
+        Self {
+            flow: Arc::clone(&binding.flow),
+            connection: binding.client_connection_id,
+            unnamed: binding.operator_app.is_none(),
+        }
+    }
+}
+
+struct NamedProgramEvidence {
+    candidate: NamedProgramCandidate,
+    stamp: Option<OperatorAppStamp>,
+    opened_by_alfonso: bool,
+}
+
+impl NamedProgramEvidence {
+    fn recheck(
+        &self,
+        binding: &crate::forwarding::RouteBinding,
+        restrict: bool,
+    ) -> Option<crate::operator_confirm::AskedOverPrompt> {
+        if !Arc::ptr_eq(&self.candidate.flow, &binding.flow) {
+            return None;
+        }
+        let trusted = self.stamp.as_ref().is_some_and(|stamp| {
+            binding
+                .operator_app
+                .as_ref()
+                .map_or(stamp.launch_incarnation.is_none(), |bound| {
+                    bound.same_generation(stamp)
+                })
+        });
+        Some(crate::operator_confirm::AskedOverPrompt {
+            route: crate::forwarding::ModuleRouteKey {
+                endpoint: binding.module_endpoint,
+                channel: binding.module_channel,
+            },
+            program: binding.client_connection_id,
+            opened_by_alfonso: binding
+                .operator_app
+                .as_ref()
+                .map_or(self.opened_by_alfonso, OperatorAppStamp::is_alfonso),
+            terminal_refused: restrict && !trusted,
+        })
+    }
+}
+
 impl ControlHandler {
+    async fn named_program_evidence(
+        &self,
+        candidate: Option<NamedProgramCandidate>,
+        restrict: bool,
+    ) -> Option<NamedProgramEvidence> {
+        let candidate = candidate?;
+        // Peer recognition can await the OS. Recheck the route after it returns
+        // so neither the name nor the terminal decision carries onto a new bind.
+        let stamp = if restrict {
+            self.operator_shortcut_stamp(candidate.connection).await
+        } else {
+            None
+        };
+        let opened_by_alfonso = if !candidate.unnamed {
+            false
+        } else if let Some(stamp) = &stamp {
+            stamp.is_alfonso()
+        } else {
+            self.is_alfonso(candidate.connection).await
+                || self.started_by_alfonso(candidate.connection).await
+        };
+        Some(NamedProgramEvidence {
+            candidate,
+            stamp,
+            opened_by_alfonso,
+        })
+    }
+
     pub(super) async fn handle_operator_confirm(
         &self,
         ctx: &RouteCtx,
@@ -1523,6 +1605,7 @@ impl ControlHandler {
             control::approver_ops,
         };
         use subc_protocol::{approver::ApproverListChange, session::OperatorConfirmAnswerAt};
+        let connection = ctx.connection_id;
         let review = crate::operator_confirm::review::SensitiveReview::classify(&frame.body);
         let registration = self
             .registry
@@ -1579,7 +1662,7 @@ impl ControlHandler {
                         .frame(&frame),
                 ]
             };
-            let Some((channel, epoch)) = review.route() else {
+            let Some(route) = review.route() else {
                 return Ok(not_permitted());
             };
             let module_id = &registration.manifest.module_id;
@@ -1611,10 +1694,11 @@ impl ControlHandler {
                 && self
                     .active_daemon_settings()
                     .is_some_and(|settings| settings.refuse_dangerous_from_terminal);
-            let route_facts = self
+            let asked_over = review.asked_over();
+            let (route_facts, named) = self
                 .forwarding
-                .with_operator_route(ctx.connection_id, channel, epoch, |binding| {
-                    binding
+                .with_operator_routes(connection, route, asked_over, |binding, named| {
+                    let asking = binding
                         .filter(|b| !matches!(b.principal, Principal::Unverified))
                         .map(|binding| {
                             let opener_module = match &binding.principal {
@@ -1632,7 +1716,8 @@ impl ControlHandler {
                                 device,
                                 unnamed,
                             )
-                        })
+                        });
+                    (asking, named.map(NamedProgramCandidate::from_binding))
                 })
                 .map_err(RouterError::Forwarding)?;
             let Some((flow, opener, opener_module, device, unnamed)) = route_facts else {
@@ -1651,11 +1736,15 @@ impl ControlHandler {
             } else {
                 None
             };
+            let evidence = self.named_program_evidence(named, restrict).await;
             let confirms = self.forwarding.operator_confirms();
             return self
                 .forwarding
-                .with_operator_route(ctx.connection_id, channel, epoch, |binding| {
+                .with_operator_routes(connection, route, asked_over, |binding, named| {
                     let binding = binding.filter(|binding| Arc::ptr_eq(&flow, &binding.flow));
+                    let named = binding
+                        .and(named)
+                        .and_then(|binding| evidence.as_ref()?.recheck(binding, restrict));
                     let trusted = device
                         || stamp.as_ref().is_some_and(|stamp| {
                             binding.is_some_and(|binding| {
@@ -1674,7 +1763,7 @@ impl ControlHandler {
                         module_id,
                         nonce_proven,
                         binding,
-                        restrict && !trusted,
+                        (restrict && !trusted) || named.is_some_and(|named| named.terminal_refused),
                         PromptNames::new(
                             module_id,
                             registration.manifest.display_name.as_deref(),
@@ -1684,7 +1773,8 @@ impl ControlHandler {
                             unnamed
                                 && binding.is_some()
                                 && stamp.as_ref().is_some_and(OperatorAppStamp::is_alfonso),
-                        ),
+                        )
+                        .asked_over(named),
                         &self.forwarding,
                         &self.registry,
                         self.activity.as_ref(),
@@ -1779,11 +1869,12 @@ impl ControlHandler {
                 })
             });
         let route = (request.route_channel, request.route_epoch);
-        let route_facts =
+        let asked_over = request.asked_over;
+        let (route_facts, named) =
             if nonce_proven && crate::operator_confirm::valid_summary(&request.summary) {
                 self.forwarding
-                    .with_operator_route(ctx.connection_id, route.0, route.1, |binding| {
-                        binding.map(|binding| {
+                    .with_operator_routes(connection, route, asked_over, |binding, named| {
+                        let asking = binding.map(|binding| {
                             let opener_module = match &binding.principal {
                                 Principal::Reserved { module_id } => Some(module_id.clone()),
                                 _ => None,
@@ -1806,11 +1897,12 @@ impl ControlHandler {
                                 && PhoneContext::fingerprint(binding).is_none())
                             .then_some(binding.client_connection_id);
                             (binding.flow.clone(), opener_module, opener, unnamed)
-                        })
+                        });
+                        (asking, named.map(NamedProgramCandidate::from_binding))
                     })
                     .map_err(RouterError::Forwarding)?
             } else {
-                None
+                (None, None)
             };
         // Keep registry lookups outside the forwarding lock used for admission.
         let (flow, opener_display_name, opener, opened_by_alfonso) =
@@ -1847,9 +1939,12 @@ impl ControlHandler {
             };
         // Registry publication takes the forwarding lock, so sample relay readiness first.
         let relay_ready = flow.is_some() && AnyDeviceContext::relay_ready(&self.registry);
+        let evidence = self
+            .named_program_evidence(named, restrict_undeclared)
+            .await;
         let confirms = self.forwarding.operator_confirms();
         self.forwarding
-            .with_operator_route(ctx.connection_id, route.0, route.1, |binding| {
+            .with_operator_routes(connection, route, asked_over, |binding, named| {
                 let same_binding = binding.filter(|current| {
                     flow.as_ref()
                         .is_some_and(|flow| Arc::ptr_eq(&current.flow, flow))
@@ -1870,14 +1965,18 @@ impl ControlHandler {
                         && (trusted_opener || (routine_direct && direct && stamp.is_none())))
                     .then(|| self.shortcut_context(stamp, phone, Some(route), opener))
                 });
-                let names = PromptNames::new(
-                    &module_id,
-                    registration.manifest.display_name.as_deref(),
-                    opener_display_name
-                        .as_deref()
-                        .filter(|_| same_binding.is_some()),
-                )
-                .opened_by_alfonso(opened_by_alfonso && same_binding.is_some());
+                let names =
+                    PromptNames::new(
+                        &module_id,
+                        registration.manifest.display_name.as_deref(),
+                        opener_display_name
+                            .as_deref()
+                            .filter(|_| same_binding.is_some()),
+                    )
+                    .opened_by_alfonso(opened_by_alfonso && same_binding.is_some())
+                    .asked_over(same_binding.and(named).and_then(|binding| {
+                        evidence.as_ref()?.recheck(binding, restrict_undeclared)
+                    }));
                 let asked_by = names.asked_by();
                 let phone = binding.and_then(|binding| {
                     PhoneContext::from_route(binding, asked_by, &self.forwarding, &self.registry)

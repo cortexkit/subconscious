@@ -741,7 +741,7 @@ async fn a_hidden_program_stays_unknown_by_the_record_of_another_process() {
         ("an earlier start", pid, Some(own_start - 1), Some(own_file)),
         ("no known start", pid, None, Some(own_file)),
         ("another pid", pid + 1, Some(own_start), Some(own_file)),
-        ("no file seen", pid, Some(own_start), None),
+        ("no file seen, by an earlier start", pid, Some(own_start - 1), None),
         ("an interpreter", pid, Some(own_start), Some(other_file)),
     ] {
         roster.edit_record_for_test(hidden.module.module_id(), |pid, recorded| {
@@ -755,12 +755,20 @@ async fn a_hidden_program_stays_unknown_by_the_record_of_another_process() {
             "{what}"
         );
     }
-    roster.edit_record_for_test(hidden.module.module_id(), |record_pid, recorded| {
-        *record_pid = pid;
-        recorded.start_time = Some(own_start);
-        recorded.executable = Some(own_file.into());
-    });
-    assert_eq!(hidden.reported().await["status"], "match");
+    // A program that hid its file before the daemon saw it is known by the
+    // file that its path named at the start.
+    for file in [Some(own_file), None] {
+        roster.edit_record_for_test(hidden.module.module_id(), |record_pid, recorded| {
+            *record_pid = pid;
+            recorded.start_time = Some(own_start);
+            recorded.executable = file.map(Into::into);
+        });
+        assert_eq!(hidden.reported().await["status"], "match", "{file:?}");
+    }
+    let replacement = hidden.home.path().join("replacement");
+    copy_program(&hidden.program, &replacement);
+    std::fs::rename(&replacement, &hidden.program).unwrap();
+    assert_eq!(hidden.reported().await["status"], "mismatch");
     hidden.module.stop().await.unwrap();
 }
 

@@ -666,8 +666,8 @@ Credentials (design D; foundation amendment `48c83a68e`, `0eb12229f`, `b9e827c69
     have it.
   - `ckbus.hub_renew {"request_key":"…","expected_hub_id":"<64 lowercase hex>","reason":"restored"}`
     is only for `reserved:entorhinal`. ck-bus advertises `bus-hub-renew/v1`.
-    The key must be 1–128 printable ASCII characters. The reason is `restored` or
-    `restore_undone` and is only logged. The pin must be the one from
+    The key must be 1–128 printable ASCII characters. The reason is `restored`,
+    `restore_undone` or, from ck-bus 0.13.126, `unpaired`, and is only logged. The pin must be the one from
     `ckbus.hub_identity_read`. The answer is `{"state":"renewing"}` once the
     request is saved. Retry with the same key: the last finished request returns
     `{"state":"renewed","hub_id":"…"}` even after a restart. Another key while
@@ -1425,7 +1425,7 @@ eligible `peer_classes`. ck-bus declares:
   "shares": [
     {
       "id": "hub",
-      "label": "Join this message hub",
+      "label": "Use this computer as the main computer",
       "operations": ["ckbus.hub_leaf_issue", "ckbus.hub_status"],
       "peer_classes": ["computer"]
     }

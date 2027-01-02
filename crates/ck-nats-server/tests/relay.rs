@@ -493,7 +493,9 @@ async fn wrapper_hub_idle_health_before_listener() {
                 .any(|e| e["type"] == "state" && e["generation"] == 0)
         })
         .await;
-    fixture.wait_health("Not this computer's hub; idle").await;
+    fixture
+        .wait_health("Idle: this isn't the main computer.")
+        .await;
     fixture.commands.send(BusCommand::Enable).await.unwrap();
     let events = fixture
         .lifecycle_events(|events| {
@@ -507,7 +509,9 @@ async fn wrapper_hub_idle_health_before_listener() {
         .iter()
         .filter(|e| e["type"] == "state")
         .all(|e| e.get("hub_listener").is_none()));
-    fixture.wait_health("Not this computer's hub; idle").await;
+    fixture
+        .wait_health("Idle: this isn't the main computer.")
+        .await;
     fixture.finish().await;
 }
 
@@ -577,7 +581,9 @@ async fn wrapper_hub_withdrawal_restarts_back_to_idle() {
         fixture.child.try_wait().unwrap().is_none(),
         "wrapper must survive listener withdrawal"
     );
-    fixture.wait_health("Not this computer's hub; idle").await;
+    fixture
+        .wait_health("Idle: this isn't the main computer.")
+        .await;
     assert_eq!(fixture.opens.load(Ordering::SeqCst), 1);
     fixture.finish().await;
 }
@@ -596,7 +602,9 @@ async fn wrapper_applies_the_states_of_a_restarted_bus_with_lower_numbers() {
         .await
         .unwrap();
     // It withdraws the listener that the engine has under number 8.
-    fixture.wait_health("Not this computer's hub; idle").await;
+    fixture
+        .wait_health("Idle: this isn't the main computer.")
+        .await;
     let events = fixture
         .lifecycle_events(|events| {
             events
@@ -628,7 +636,7 @@ async fn wrapper_waits_for_an_engine_that_checks_its_messages() {
         .send(BusCommand::HubState(8, Some(listener.clone())))
         .await
         .unwrap();
-    let checking = "The message hub checks its messages after an unexpected stop. This can take \
+    let checking = "The message server for your other computers checks its messages after an unexpected stop. This can take \
                     a few minutes.";
     fixture.wait_health_as(checking, "degraded").await;
     // The next state lets this engine finish.
@@ -762,7 +770,9 @@ impl PortRig {
         fs::write(fixture.root.path().join("server.conf"), rig_config).unwrap();
         fixture.commands.send(BusCommand::Enable).await.unwrap();
         fixture.lifecycle_events(|events| got(events, 7)).await;
-        fixture.wait_health("Not this computer's hub; idle").await;
+        fixture
+            .wait_health("Idle: this isn't the main computer.")
+            .await;
         let mut held = Vec::new();
         held.extend(hold_leaf.then_some(leaf_held));
         held.extend(hold_admin.then_some(admin_held));
@@ -805,8 +815,8 @@ impl PortRig {
 
     async fn says_it_waits_for(&mut self, port: u16) {
         let expected = format!(
-            "Another program uses port {port}, which the message hub needs. The hub moves to \
-             another port."
+            "Another program uses port {port}, which your other computers connect to. This \
+                 computer moves to another port."
         );
         timeout(LIMIT, async {
             while self.fixture.health().await["detail"] != expected.as_str() {
@@ -999,7 +1009,7 @@ async fn wrapper_hub_stops_waiting_when_its_listener_is_withdrawn() {
     rig.send_state(9, None).await;
     rig.fixture.lifecycle_events(|events| got(events, 9)).await;
     rig.fixture
-        .wait_health("Not this computer's hub; idle")
+        .wait_health("Idle: this isn't the main computer.")
         .await;
     rig.held.clear();
     // Three looks of a wait that went on would have found the port free.

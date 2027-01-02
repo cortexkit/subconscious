@@ -10,11 +10,11 @@
   ✓ Agent Coordination (prefrontal)        installed                                                                    
   ✓ Service Connections (plexus)           installed                                                                    
                                                                                                                         
-  ╭─ Join the message hub ───────────────────────────────────────────────────────────────────────────────────────────╮  
+  ╭─ Keep your computers in sync ────────────────────────────────────────────────────────────────────────────────────╮  
   │                                                                                                                  │  
-  │  Use Build box's message hub for this computer?                                                                  │  
+  │  Use Build box as the main computer of this one?                                                                 │  
   │                                                                                                                  │  
-  │  ❯ Join the hub                                                                                                  │  
+  │  ❯ Use it                                                                                                        │  
   │    Skip                                                                                                          │  
   │                                                                                                                  │  
   ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯  

@@ -100,42 +100,67 @@ fn assert_stream_refusal(output: Output, code: &str, retry: bool, args: &[&str])
     assert_eq!(events[2]["exit_code"], 2, "{args:?}: {stdout}");
 }
 
-#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+#[cfg(target_os = "macos")]
 #[test]
-fn intel_setup_refuses_before_writing_files() {
-    assert_eq!(
-        host_target(),
-        "darwin-x64",
-        "run this test on Intel, not under Rosetta"
+fn macos_setup_explains_the_unpublished_intel_local_ai_engine() {
+    let target = host_target();
+    let intel = target == "darwin-x64"; // A translated ck still uses the Apple silicon release.
+    let root = TempDir::new("macos-setup-local-ai");
+    let index = serve_signed_index(|base| {
+        let (mut index, assets) = setup_stack_index(base);
+        let listed = fixture_asset(format!("{base}/unused.zip"), "01".repeat(32), 1, None);
+        let core = &mut index["components"]["core"]["assets"][&target];
+        for name in ["ck-menu", "ck-sandbox-launch", "ck-mcp-stdio-adapter"] {
+            core[name] = listed.clone();
+        }
+        if intel {
+            index["components"]["cerebellum"]["assets"][&target]["ck-cerebellum-extension"] =
+                listed;
+            index["components"]["synapse"]["assets"] = json!({});
+        }
+        (index, assets)
+    });
+    let mut command = Command::new(env!("CARGO_BIN_EXE_ck-under-test"));
+    configure(&mut command, root.path(), &index);
+    let output = command
+        // Ordinary Setup uses the system curl to fetch its release list.
+        .env("PATH", "/usr/bin:/bin")
+        .args(["setup", "--stream", "--dry-run"])
+        .output()
+        .unwrap();
+    assert_exit(&output, 0);
+    let stdout = text(&output.stdout);
+    let events = stdout
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .collect::<Vec<_>>();
+    let plan = events
+        .iter()
+        .find(|event| event["type"] == "plan")
+        .unwrap_or_else(|| panic!("no plan for {target}: {stdout}"));
+    let parts = plan["parts"].as_array().unwrap();
+    assert!(
+        parts.iter().any(|part| part["component"] == "claustrum"),
+        "{plan}"
     );
-    let fixture = EntryFixture {
-        root: TempDir::new("intel-setup-no-changes"),
-        index: serve_signed_index(|base| {
-            let (mut index, assets) = setup_index(base, None);
-            index["components"]["claustrum"]["assets"] = json!({
-                "darwin-arm64": index["components"]["claustrum"]["assets"]["darwin-x64"].clone()
-            });
-            (index, assets)
-        }),
-    };
-    for (args, retry) in [(&["setup", "--stream"][..], false), (&ENTRY[..], true)] {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_ck-under-test"));
-        configure(&mut command, fixture.root.path(), &fixture.index);
-        let output = command.args(args).output().unwrap();
-        let stdout = text(&output.stdout);
-        assert_stream_refusal(output, "intel_packages_pending", retry, args);
-        assert!(
-            stdout.contains("CortexKit for Intel Macs is coming"),
-            "{stdout}"
-        );
-        assert!(stdout.contains("Credential Vault"), "{stdout}");
-        assert!(!stdout.contains("Local AI Engine"), "{stdout}");
-        fixture.assert_no_files(args);
+    assert_eq!(
+        parts.iter().any(|part| part["component"] == "synapse"),
+        !intel,
+        "{plan}"
+    );
+    let note = events.iter().find(|event| {
+        event["type"] == "summary_note"
+            && event["text"].as_str().is_some_and(|text| {
+                text.starts_with("The Local AI Engine needs a Mac with Apple silicon")
+            })
+    });
+    if intel {
+        assert_eq!(note.unwrap_or_else(|| panic!("missing Intel omission note: {stdout}"))["text"],
+            "The Local AI Engine needs a Mac with Apple silicon. Search finds words here, and speech goes to a provider.");
+    } else {
+        assert!(note.is_none(), "{stdout}");
     }
-    assert_eq!(
-        *fixture.index.requests.lock().unwrap(),
-        ["/index.json", "/index.json"]
-    );
+    assert_eq!(*index.requests.lock().unwrap(), ["/index.json"]);
 }
 
 #[test]

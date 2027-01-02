@@ -203,11 +203,14 @@ fn the_audit_names_no_mail_address() {
         true,
         None,
         PresenceAudit::default(),
+        None,
     );
     let logs = crate::router::test_log::captured_logs(&logs);
     assert!(logs.contains("read mail from [mail address]?"), "{logs}");
     assert!(!logs.contains("example.com"), "{logs}");
 }
+#[path = "asked_over_tests.rs"]
+mod asked_over_tests;
 #[cfg(target_os = "linux")]
 #[path = "program_tests.rs"]
 mod program_tests;

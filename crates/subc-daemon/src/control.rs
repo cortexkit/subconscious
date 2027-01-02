@@ -163,6 +163,7 @@ use module_operations::MODULE_TO_SUBC_UNADVERTISED_OPS;
 mod advertised_ops;
 use advertised_ops::*;
 mod app_confirm;
+mod app_show;
 #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 #[path = "operator_apps/trust_ops.rs"]
 mod app_trust_ops;
@@ -354,6 +355,7 @@ pub struct ControlHandler {
     pub(crate) operator_apps:
         Arc<Mutex<HashMap<ConnectionId, crate::operator_apps::OperatorAppStamp>>>,
     review_connections: Arc<Mutex<operator_review::ReviewConnections>>,
+    app_shows: Arc<Mutex<app_show::AppShows>>,
     #[cfg(any(test, target_os = "macos"))]
     setup: Option<Arc<permission_setup::Service>>,
     /// One launch entry per app, behind a leaf lock: no other lock is taken
@@ -622,6 +624,7 @@ impl ControlHandler {
             test_operator_app_harness: None,
             operator_apps: Arc::new(Mutex::new(HashMap::new())),
             review_connections: Arc::default(),
+            app_shows: Arc::default(),
             #[cfg(any(test, target_os = "macos"))]
             setup: permission_setup::Service::native(),
             launch_table: std::sync::Arc::new(crate::app_open::LaunchTable::new()),
@@ -1256,6 +1259,7 @@ impl ControlHandler {
                             | "supervisor.live_roots"
                             | "activity.record"
                             | ops::OPERATOR_REVIEW_WATCH
+                            | ops::APP_SHOW_WATCH
                             | ops::OPERATOR_REVIEW_ANSWER
                             | ops::RESTORE_RUN
                             | ops::RESTORE_ACTIVE
@@ -1374,6 +1378,9 @@ impl ControlHandler {
                 let dispatcher = tracing::dispatcher::get_default(|dispatcher| dispatcher.clone());
                 let span = tracing::Span::current();
                 let hello_binding = claim_binding.clone();
+                // The refusal of a launch's own channel is logged before the
+                // channel closes, because nobody may be left to do it here.
+                let logged = channel_spawn.is_some();
                 let replies = tokio::task::spawn_blocking(move || {
                     tracing::dispatcher::with_default(&dispatcher, || {
                         span.in_scope(|| {
@@ -1390,7 +1397,9 @@ impl ControlHandler {
                 })
                 .await
                 .map_err(|error| RouterError::backend(0, correlation, error.to_string()))??;
-                log_hello_refusals(hello_module.as_deref(), connection.get(), &replies);
+                if !logged {
+                    log_hello_refusals(hello_module.as_deref(), connection.get(), &replies);
+                }
                 #[cfg(test)]
                 if prefix_attempt.is_some() {
                     self.claims.pause_prefix_commit_for_test(false).await;
@@ -1442,6 +1451,7 @@ impl ControlHandler {
                         .cancel_config_settings_subscription(ctx.connection_id, frame.header.corr)
                     || self.cancel_scope_subscription(ctx.connection_id, frame.header.corr)
                     || self.cancel_review_control(ctx.connection_id, frame.header.corr)
+                    || self.cancel_app_show(ctx.connection_id, Some(frame.header.corr))
                 {
                     Ok(Vec::new())
                 } else {
@@ -1460,6 +1470,9 @@ impl ControlHandler {
                     self.record_control_usage(ctx.connection_id, &probe.op);
                 }
                 match op.as_ref().map(|probe| probe.op.as_str()) {
+                    Some(ops::APP_SHOW_WATCH) => {
+                        return self.handle_app_show_watch(ctx, frame).await
+                    }
                     Some(ops::OPERATOR_REVIEW_WATCH) => {
                         return self.handle_review_watch(ctx, frame).await
                     }
@@ -1935,6 +1948,7 @@ impl ControlHandler {
         self.close_config_settings_subscriptions(connection_id);
         self.close_scope_subscriptions(connection_id);
         self.close_review_control(connection_id);
+        self.cancel_app_show(connection_id, None);
         #[cfg(any(test, target_os = "macos"))]
         self.close_setup_connection(connection_id);
         #[cfg(test)]

@@ -144,8 +144,8 @@ impl ExecutableIdentityProbe {
     }
 
     /// Like [`Self::observe`], for a process this daemon started.
-    /// `seen_at_start` is the file the daemon recorded for exactly this process
-    /// at its start. It counts only while the process hides its file.
+    /// `seen_at_start` is the file that exactly this process started from, as
+    /// the daemon knows it. It counts only while the process hides its file.
     ///
     /// That comparison hashes nothing, so it neither waits for the hashes of
     /// other programs nor gives up when they used the time of a module list:

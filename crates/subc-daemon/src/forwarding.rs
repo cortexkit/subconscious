@@ -1261,6 +1261,41 @@ impl ForwardingTable {
         })
     }
 
+    /// Resolve both routes under the lock that excludes route withdrawal.
+    pub(crate) fn with_operator_routes<T>(
+        &self,
+        connection: ConnectionId,
+        route: (u16, u32),
+        asked_over: Option<subc_protocol::session::OperatorConfirmAskedOver>,
+        decide: impl FnOnce(Option<&RouteBinding>, Option<&RouteBinding>) -> T,
+    ) -> Result<T, ForwardingError> {
+        let inner = self.read_inner()?;
+        let on_endpoint = |endpoint, channel, epoch| {
+            inner
+                .module_to_client
+                .get(&ModuleRouteKey { endpoint, channel })
+                .map(Arc::as_ref)
+                .filter(|binding| binding.module_epoch == epoch)
+        };
+        let asking = inner
+            .endpoint_by_connection
+            .get(&connection)
+            .and_then(|endpoint| on_endpoint(*endpoint, route.0, route.1));
+        let named = asked_over.and_then(|address| {
+            // Only the route's daemon-stamped opener selects a channel space.
+            // A module's outgoing connection is not its registration connection.
+            let Principal::Reserved { module_id } = &asking?.principal else {
+                return None;
+            };
+            let endpoint = inner.modules_by_id.get(module_id)?.endpoint;
+            let binding = on_endpoint(endpoint, address.route_channel, address.route_epoch)?;
+            // Paired devices are reserved callers too, not direct programs.
+            (matches!(binding.principal, Principal::Direct) && binding.scope.is_none())
+                .then_some(binding)
+        });
+        Ok(decide(asking, named))
+    }
+
     /// Like admission, but retains a mismatched epoch so a shortcut can audit
     /// a stale channel separately from a closed one, under the same read lock.
     pub(crate) fn with_operator_route_epoch<T>(

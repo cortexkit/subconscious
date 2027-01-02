@@ -10,7 +10,7 @@
 {"component":"core","schema":"ck.setup.event/v1","seq":10,"state":"done","text":"already current","type":"part"}
 {"component":"claustrum","schema":"ck.setup.event/v1","seq":11,"state":"done","text":"already current","type":"part"}
 {"component":"account","schema":"ck.setup.event/v1","seq":12,"state":"done","text":"already current","type":"part"}
-{"causes":[{"code":"setup_part_limited","group":"other","module":"ck"}],"component":"core","schema":"ck.setup.event/v1","seq":13,"state":"limited","text":"installed; the message hub isn't ready yet: Connected Devices did not answer. Try setting up the message hub again later.","type":"part"}
+{"causes":[{"code":"setup_part_limited","group":"other","module":"ck"}],"component":"core","schema":"ck.setup.event/v1","seq":13,"state":"limited","text":"installed; the main computer isn't ready yet: Connected Devices did not answer. Try setting up the main computer again later.","type":"part"}
 {"kind":"text","schema":"ck.setup.event/v1","seq":14,"text":"Context and Memory Manager isn't installed. The download didn't match the release list. Run Setup again to try again.","type":"summary_note"}
 {"log_path":"/example/state/cortexkit/setup/setup.log","schema":"ck.setup.event/v1","seq":15,"settings_path":"/example/config/cortexkit/subc.jsonc","type":"summary"}
 {"exit_code":0,"failed_parts":[{"component":"mc","kept":false,"sentence":"Context and Memory Manager isn't installed. The download didn't match the release list. Run Setup again to try again."}],"schema":"ck.setup.event/v1","seq":16,"type":"end"}

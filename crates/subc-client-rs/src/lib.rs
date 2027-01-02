@@ -38,8 +38,8 @@ mod operator_review_test_support;
 mod presence_review;
 pub use consumer::PermissionSetupSubscription;
 pub use consumer::{
-    OperatorReviewAnswerOutcome, OperatorReviewDecision, OperatorReviewEndReason,
-    OperatorReviewSubscription, ReviewWatchEvent, VerifiedOperatorReview,
+    AppShowSubscription, AppShowWatchEvent, OperatorReviewAnswerOutcome, OperatorReviewDecision,
+    OperatorReviewEndReason, OperatorReviewSubscription, ReviewWatchEvent, VerifiedOperatorReview,
 };
 pub use operator_review::*;
 pub use presence_review::PresenceReviewRequest;

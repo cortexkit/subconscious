@@ -1682,10 +1682,14 @@ impl SupervisedModule {
         {
             // The record goes away when its process is reaped, so one that
             // has this pid and start time belongs to this spawn.
+            let at_path = identity.as_ref().map(|file| subc_os::FileIdentity {
+                device: file.device,
+                inode: file.inode,
+            });
             let seen_at_start = pid.zip(start_time).and_then(|(pid, start_time)| {
                 self.inner
                     .retained
-                    .image_at_start(&self.inner.module_id, pid, start_time)
+                    .image_to_show(&self.inner.module_id, pid, start_time, at_path)
             });
             probe
                 .observe_child(pid, spawned_from, identity, start_time, seen_at_start)
@@ -1724,6 +1728,14 @@ impl SupervisedModule {
         let path = snapshot.spawned_from.clone()?;
         #[cfg(any(target_os = "macos", windows))]
         let identity = snapshot.spawned_file_identity.clone();
+        #[cfg(target_os = "linux")]
+        let at_path = snapshot
+            .spawned_file_identity
+            .as_ref()
+            .map(|file| subc_os::FileIdentity {
+                device: file.device,
+                inode: file.inode,
+            });
         drop(snapshot);
         Some(crate::module_versions::Process {
             generation,
@@ -1733,10 +1745,12 @@ impl SupervisedModule {
             #[cfg(any(target_os = "macos", windows))]
             identity,
             #[cfg(target_os = "linux")]
-            image_at_start: self
-                .inner
-                .retained
-                .image_at_start(&self.inner.module_id, pid, start),
+            image_at_start: self.inner.retained.image_to_show(
+                &self.inner.module_id,
+                pid,
+                start,
+                at_path,
+            ),
         })
     }
 

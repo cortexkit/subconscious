@@ -1,0 +1,91 @@
+{
+  "contract": "engram-backup-enable-v1",
+  "replies": {
+    "service_reports_departure": {
+      "frame": "response",
+      "method": "backup.overview",
+      "reply": {
+        "result": {
+          "causes": [{"code": "account_changed", "group": "permission"}],
+          "code": "account_changed",
+          "sentence": "This computer isn't in the account of its backups any more, so it stopped backing up. The backups made before stay in that account.",
+          "setup": {"invitation": "unknown", "state": "off"},
+          "state": "failing"
+        }
+      },
+      "when": "Only the backup service says this computer left the backup account."
+    },
+    "service_has_not_confirmed_return": {
+      "frame": "response",
+      "method": "backup.overview",
+      "reply": {
+        "result": {
+          "causes": [{"code": "account_not_confirmed", "group": "permission"}],
+          "code": "account_not_confirmed",
+          "sentence": "This computer is back in its account, but the account doesn't let it back up yet. If it waits for approval, approve it on another computer or phone of the account.",
+          "setup": {"state": "on"},
+          "state": "failing"
+        }
+      },
+      "when": "Connected Devices says the computer is back, but the backup service has not let it back up."
+    },
+    "another_account_with_backup": {
+      "frame": "response",
+      "method": "backup.overview",
+      "reply": {
+        "result": {
+          "causes": [{"code": "account_changed", "group": "permission"}],
+          "code": "account_changed",
+          "sentence": "This computer isn't in the account of its backups any more, so it stopped backing up. The backups made before stay in that account. You can turn on backup in the account it's in now.",
+          "setup": {
+            "firstComputer": {"name": "Study computer", "sinceMs": 1797930000000},
+            "state": "needs_approval"
+          },
+          "state": "failing"
+        }
+      },
+      "when": "Another computer started backup in the account the computer is in now."
+    },
+    "another_account_without_backup": {
+      "frame": "response",
+      "method": "backup.overview",
+      "reply": {
+        "result": {
+          "causes": [{"code": "account_changed", "group": "permission"}],
+          "code": "account_changed",
+          "sentence": "This computer isn't in the account of its backups any more, so it stopped backing up. The backups made before stay in that account. You can turn on backup in the account it's in now.",
+          "setup": {"invitation": "unknown", "state": "off"},
+          "state": "failing"
+        }
+      },
+      "when": "The computer is in another account that has no backup."
+    },
+    "back_in_backup_account": {
+      "frame": "response",
+      "method": "backup.overview",
+      "reply": {
+        "result": {
+          "nextBackupAt": 1797930000000,
+          "recoveryKey": {"id": "04040404040404040404040404040404", "set": true},
+          "setup": {"state": "on"},
+          "state": "behind"
+        }
+      },
+      "when": "The computer is back in the backup account and does not have to set up again."
+    },
+    "left_in_no_account": {
+      "frame": "response",
+      "method": "backup.overview",
+      "reply": {
+        "result": {
+          "causes": [{"code": "account_changed", "group": "permission"}],
+          "code": "account_changed",
+          "sentence": "This computer isn't in the account of its backups any more, so it stopped backing up. The backups made before stay in that account. To back it up again, add it to an account first.",
+          "setup": {"invitation": "unknown", "state": "needs_account"},
+          "state": "failing"
+        }
+      },
+      "when": "The computer left the backup account and is in no account."
+    }
+  }
+}

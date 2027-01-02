@@ -7,6 +7,7 @@ runs. The names and the summary are invented.
 | File | Body |
 | --- | --- |
 | `request.json` | The request as compact JSON in wire order, followed by a newline that is not part of the body. |
+| `request-asked-over.json` | The same request, naming a local program's route in the opener module's channel space. |
 | `confirmed-by-a-person.json` | A person confirmed in a prompt that this computer showed: `interactive` is `true`. |
 | `confirmed-without-a-prompt.json` | The yes came from something else, here a provider that approves without a prompt: `interactive` is `false`. |
 | `refused-unknown-answer-at.json` | An unknown value of `answer_at`. The service refuses it before it asks anybody. |

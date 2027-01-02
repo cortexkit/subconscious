@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.42
+
+- Its state in `ck health` says "main computer" instead of "message hub", for example "Idle: this isn't the main computer."
+
 ## 0.1.41
 
 - Built with cortexkit-doctor 0.7.11.

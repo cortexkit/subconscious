@@ -81,6 +81,7 @@ pub(crate) fn json_form(command: &Command) -> JsonForm {
         Command::Doctor(options) if options.agent => JsonForm::None("doctor --agent"),
         Command::Doctor(_) => JsonForm::Schema("ck.doctor.report/v1"),
         Command::Machine(action) => action.json_form(),
+        Command::Backup(action) => action.json_form(),
         Command::Hub(action) => match action {
             ck_hub::Action::Status => JsonForm::Schema("ck.hub.status/v1"),
             ck_hub::Action::Move { .. } => JsonForm::Schema("ck.hub.move/v1"),
@@ -147,6 +148,7 @@ impl JsonOutput {
                         | Command::Safety(_)
                         | Command::Mcp(_)
                         | Command::Connect(_)
+                        | Command::Backup(_)
                 )) {
             match json_form(command) {
                 JsonForm::Schema(schema) => Some(schema),
@@ -346,6 +348,26 @@ mod tests {
                 "health alpha",
                 PlainOutput::PipedText,
                 JsonForm::Schema("ck.health.detail/v1"),
+            ),
+            (
+                "backup",
+                PlainOutput::PipedText,
+                JsonForm::Schema("ck.backup/v1"),
+            ),
+            (
+                "backup on",
+                PlainOutput::PipedText,
+                JsonForm::None("backup on"),
+            ),
+            (
+                "backup off",
+                PlainOutput::PipedText,
+                JsonForm::None("backup off"),
+            ),
+            (
+                "backup now",
+                PlainOutput::PipedText,
+                JsonForm::None("backup now"),
             ),
             (
                 "module status alpha",

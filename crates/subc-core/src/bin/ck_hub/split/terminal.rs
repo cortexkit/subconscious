@@ -118,12 +118,13 @@ pub(in super::super) fn preview(out: &mut impl Write, view: Preview<'_>) -> Resu
         report,
         previous,
         blockers,
+        earlier,
         ..
     } = view;
     let introduction = if previous.is_some() {
         super::CHANGED
     } else {
-        report.cause.sentence()
+        report.cause.sentence(earlier)
     };
     output_line(out, format_args!("{introduction}"))?;
     for (category, title) in [
@@ -148,7 +149,11 @@ pub(in super::super) fn preview(out: &mut impl Write, view: Preview<'_>) -> Resu
     }
     group(
         out,
-        "Added from your main computer",
+        if earlier {
+            "Added from an earlier state of this computer"
+        } else {
+            "Added from your main computer"
+        },
         &report.origin,
         report.added(previous),
         report.added_more(previous),
@@ -284,7 +289,7 @@ pub(in super::super) fn ask_split(
     yes(
         input,
         out,
-        "Join these lists? A copy of this computer's list is kept. [y/N]",
+        "Sync this computer again? A copy of what it has now is kept. [y/N]",
     )?;
     Ok(answers)
 }
@@ -292,9 +297,7 @@ pub(in super::super) fn ask_split(
 impl<O: Write, E: Write> Front for Terminal<'_, O, E> {
     fn preview_split(&mut self, view: Preview<'_>) -> Result<(), Stop> {
         if self.output.json_output.enabled || self.output.json_output.ckni {
-            let split = view
-                .report
-                .event(view.previous, view.blockers, view.offline);
+            let split = view.report.event(view);
             return output_json(&mut self.output, json!({"split": split})).map_err(Stop::Output);
         }
         let read_only = self.split_read_only();
@@ -322,7 +325,7 @@ impl<O: Write, E: Write> Front for Terminal<'_, O, E> {
         )
     }
 
-    fn ask_remove_again(&mut self, name: &str) -> Result<(), Stop> {
+    fn ask_remove_again(&mut self, name: &str, _: &str) -> Result<(), Stop> {
         yes(
             &mut io::stdin().lock(),
             self.output.out,
@@ -362,16 +365,16 @@ impl<O: Write, E: Write> Front for Terminal<'_, O, E> {
                 else { format!("until {} {} reported", escaped_names(offline), if offline.len() == 1 { "has" } else { "have" }) };
             let blocked = blocked_sentence(blocked_parts)
                 .map_or_else(String::new, |sentence| format!("{sentence} "));
-            output_line(out, format_args!("Joined. Permissions stay paused {until}. {blocked}Resume now: ck hub join --resume-permissions"))
+            output_line(out, format_args!("In sync again. Permissions stay paused {until}. {blocked}Resume now: ck hub join --resume-permissions"))
         } else {
-            output_line(out, format_args!("Joined again. The list from before is kept at {}.", terminal_safe_string(backup)))
+            output_line(out, format_args!("In sync again. What this computer had before is kept at {}.", terminal_safe_string(backup)))
         }.map_err(Stop::Output)
     }
 
     fn split_interrupted(&mut self) -> Result<(), Stop> {
         output_line(
             self.output.err,
-            format_args!("Stopped looking. The join goes on without this command."),
+            format_args!("Stopped looking. Syncing goes on without this command."),
         )
         .map_err(Stop::Output)
     }

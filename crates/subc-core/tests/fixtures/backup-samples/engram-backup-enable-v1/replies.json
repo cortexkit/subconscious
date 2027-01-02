@@ -1,0 +1,642 @@
+{
+  "contract": "engram-backup-enable-v1",
+  "replies": {
+    "cancel_idle": {
+      "frame": "response",
+      "method": "engram.backup_enable_cancel",
+      "reply": {
+        "result": {
+          "setup": {
+            "quotaBytes": 50000000000,
+            "reason": "cancelled",
+            "requestKey": "example-setup",
+            "state": "off"
+          }
+        }
+      }
+    },
+    "cancel_invalid_request": {
+      "frame": "error",
+      "method": "engram.backup_enable_cancel",
+      "reply": {
+        "code": "invalid_request",
+        "detail": {
+          "message": "requestKey must be 1–128 characters"
+        },
+        "message": "requestKey must be 1–128 characters"
+      }
+    },
+    "cancel_other_key": {
+      "frame": "response",
+      "method": "engram.backup_enable_cancel",
+      "reply": {
+        "result": {
+          "setup": {
+            "confirmByMs": 1797930290000,
+            "quotaBytes": 50000000000,
+            "requestKey": "example-setup",
+            "state": "waiting_for_person"
+          }
+        }
+      }
+    },
+    "cancel_too_late": {
+      "frame": "error",
+      "method": "engram.backup_enable_cancel",
+      "reply": {
+        "code": "too_late",
+        "detail": {
+          "message": "The first upload has already started",
+          "setup": {
+            "quotaBytes": 50000000000,
+            "requestKey": "not-cancellable",
+            "state": "setting_up"
+          }
+        },
+        "message": "The first upload has already started"
+      }
+    },
+    "cancel_untrusted": {
+      "frame": "error",
+      "method": "engram.backup_enable_cancel",
+      "reply": {
+        "code": "operator_carrier_required",
+        "message": "This operation requires a trusted local or paired desktop app."
+      }
+    },
+    "cancel_valid": {
+      "frame": "response",
+      "method": "engram.backup_enable_cancel",
+      "reply": {
+        "result": {
+          "setup": {
+            "quotaBytes": 50000000000,
+            "reason": "cancelled",
+            "requestKey": "example-setup",
+            "state": "off"
+          }
+        }
+      }
+    },
+    "enable_already_on": {
+      "frame": "response",
+      "method": "engram.backup_enable",
+      "reply": {
+        "result": {
+          "setup": {
+            "state": "on"
+          }
+        }
+      }
+    },
+    "enable_already_running": {
+      "frame": "error",
+      "method": "engram.backup_enable",
+      "reply": {
+        "code": "already_running",
+        "detail": {
+          "message": "Backup setup is already running",
+          "setup": {
+            "quotaBytes": 50000000000,
+            "requestKey": "example-setup",
+            "state": "setting_up"
+          }
+        },
+        "message": "Backup setup is already running"
+      }
+    },
+    "enable_busy": {
+      "frame": "error",
+      "method": "engram.backup_enable",
+      "reply": {
+        "code": "busy",
+        "detail": {
+          "message": "Recovery or enrollment is running on this computer"
+        },
+        "message": "Recovery or enrollment is running on this computer"
+      }
+    },
+    "enable_invalid_limit": {
+      "frame": "error",
+      "method": "engram.backup_enable",
+      "reply": {
+        "code": "invalid_request",
+        "detail": {
+          "message": "quotaBytes must be from 1000000000 to 50000000000"
+        },
+        "message": "quotaBytes must be from 1000000000 to 50000000000"
+      }
+    },
+    "enable_local_only": {
+      "frame": "error",
+      "method": "engram.backup_enable",
+      "reply": {
+        "code": "local_only_enrollment",
+        "detail": {
+          "message": "This computer has a local-only enrollment"
+        },
+        "message": "This computer has a local-only enrollment"
+      }
+    },
+    "enable_module_forbidden": {
+      "frame": "error",
+      "method": "engram.backup_enable",
+      "reply": {
+        "code": "caller_forbidden",
+        "message": "management operation requires an operator connection"
+      }
+    },
+    "enable_no_identity": {
+      "frame": "error",
+      "method": "engram.backup_enable",
+      "reply": {
+        "code": "internal",
+        "detail": {
+          "message": "This computer's identity is not available"
+        },
+        "message": "This computer's identity is not available"
+      }
+    },
+    "enable_no_storage": {
+      "frame": "error",
+      "method": "engram.backup_enable",
+      "reply": {
+        "code": "no_storage",
+        "detail": {
+          "message": "No managed storage"
+        },
+        "message": "No managed storage"
+      }
+    },
+    "enable_reused_key_different_limit": {
+      "frame": "error",
+      "method": "engram.backup_enable",
+      "reply": {
+        "code": "invalid_request",
+        "detail": {
+          "message": "requestKey was already used with a different quotaBytes"
+        },
+        "message": "requestKey was already used with a different quotaBytes"
+      }
+    },
+    "enable_setting_up": {
+      "frame": "response",
+      "method": "engram.backup_enable",
+      "reply": {
+        "result": {
+          "setup": {
+            "quotaBytes": 50000000000,
+            "requestKey": "example-setup",
+            "state": "setting_up"
+          }
+        }
+      }
+    },
+    "enable_untrusted": {
+      "frame": "error",
+      "method": "engram.backup_enable",
+      "reply": {
+        "code": "operator_carrier_required",
+        "message": "This operation requires a trusted local or paired desktop app."
+      }
+    },
+    "enable_waiting_for_person": {
+      "frame": "response",
+      "method": "engram.backup_enable",
+      "reply": {
+        "result": {
+          "setup": {
+            "confirmByMs": 1797930290000,
+            "quotaBytes": 50000000000,
+            "requestKey": "example-setup",
+            "state": "waiting_for_person"
+          }
+        }
+      }
+    },
+    "failed_account_not_active": {
+      "frame": "response",
+      "method": "backup.overview",
+      "reply": {
+        "result": {
+          "sentence": "Backup is off on this computer.",
+          "setup": {
+            "quotaBytes": 50000000000,
+            "reason": "account_not_active",
+            "requestKey": "example-setup",
+            "state": "failed"
+          },
+          "state": "off"
+        }
+      }
+    },
+    "failed_cloud_proxy_refused": {
+      "frame": "response",
+      "method": "backup.overview",
+      "reply": {
+        "result": {
+          "sentence": "Backup is off on this computer.",
+          "setup": {
+            "quotaBytes": 50000000000,
+            "reason": "cloud_proxy_refused",
+            "requestKey": "example-setup",
+            "state": "failed"
+          },
+          "state": "off"
+        }
+      }
+    },
+    "failed_cloud_proxy_sign_in": {
+      "frame": "response",
+      "method": "backup.overview",
+      "reply": {
+        "result": {
+          "sentence": "Backup is off on this computer.",
+          "setup": {
+            "quotaBytes": 50000000000,
+            "reason": "cloud_proxy_sign_in",
+            "requestKey": "example-setup",
+            "state": "failed"
+          },
+          "state": "off"
+        }
+      }
+    },
+    "failed_cloud_proxy_unreachable": {
+      "frame": "response",
+      "method": "backup.overview",
+      "reply": {
+        "result": {
+          "sentence": "Backup is off on this computer.",
+          "setup": {
+            "quotaBytes": 50000000000,
+            "reason": "cloud_proxy_unreachable",
+            "requestKey": "example-setup",
+            "state": "failed"
+          },
+          "state": "off"
+        }
+      }
+    },
+    "failed_cloud_unavailable": {
+      "frame": "response",
+      "method": "backup.overview",
+      "reply": {
+        "result": {
+          "sentence": "Backup is off on this computer.",
+          "setup": {
+            "quotaBytes": 50000000000,
+            "reason": "cloud_unavailable",
+            "requestKey": "example-setup",
+            "state": "failed"
+          },
+          "state": "off"
+        }
+      }
+    },
+    "failed_internal": {
+      "frame": "response",
+      "method": "backup.overview",
+      "reply": {
+        "result": {
+          "sentence": "Backup is off on this computer.",
+          "setup": {
+            "quotaBytes": 50000000000,
+            "reason": "internal",
+            "requestKey": "example-setup",
+            "state": "failed"
+          },
+          "state": "off"
+        }
+      }
+    },
+    "failed_old_backup_cleanup": {
+      "frame": "response",
+      "method": "backup.overview",
+      "reply": {
+        "result": {
+          "sentence": "Backup is off on this computer.",
+          "setup": {
+            "cleanupUntilMs": 1798100000000,
+            "quotaBytes": 50000000000,
+            "reason": "old_backup_cleanup",
+            "requestKey": "example-setup",
+            "state": "failed"
+          },
+          "state": "off"
+        }
+      }
+    },
+    "failed_update_required": {
+      "frame": "response",
+      "method": "backup.overview",
+      "reply": {
+        "result": {
+          "sentence": "Backup is off on this computer.",
+          "setup": {
+            "quotaBytes": 50000000000,
+            "reason": "update_required",
+            "requestKey": "example-setup",
+            "state": "failed"
+          },
+          "state": "off"
+        }
+      }
+    },
+    "failed_vault_unavailable": {
+      "frame": "response",
+      "method": "backup.overview",
+      "reply": {
+        "result": {
+          "sentence": "Backup is off on this computer.",
+          "setup": {
+            "quotaBytes": 50000000000,
+            "reason": "vault_unavailable",
+            "requestKey": "example-setup",
+            "state": "failed"
+          },
+          "state": "off"
+        }
+      }
+    },
+    "needs_account": {
+      "frame": "response",
+      "method": "backup.overview",
+      "reply": {
+        "result": {
+          "sentence": "Backup is off on this computer.",
+          "setup": {
+            "quotaBytes": 50000000000,
+            "requestKey": "example-setup",
+            "state": "needs_account"
+          },
+          "state": "off"
+        }
+      }
+    },
+    "needs_approval": {
+      "frame": "response",
+      "method": "backup.overview",
+      "reply": {
+        "result": {
+          "sentence": "Backup is off on this computer.",
+          "setup": {
+            "firstComputer": {
+              "name": "Study computer",
+              "sinceMs": 1797930000000
+            },
+            "quotaBytes": 50000000000,
+            "requestKey": "example-setup",
+            "state": "needs_approval"
+          },
+          "state": "off"
+        }
+      }
+    },
+    "needs_approval_unknown": {
+      "frame": "response",
+      "method": "backup.overview",
+      "reply": {
+        "result": {
+          "sentence": "Backup is off on this computer.",
+          "setup": {
+            "quotaBytes": 50000000000,
+            "requestKey": "example-setup",
+            "state": "needs_approval"
+          },
+          "state": "off"
+        }
+      }
+    },
+    "needs_approval_with_fingerprint": {
+      "frame": "response",
+      "method": "backup.overview",
+      "reply": {
+        "result": {
+          "sentence": "Backup is off on this computer.",
+          "setup": {
+            "firstComputer": {
+              "fingerprint": "28dd3344abcdef000000000000000000",
+              "name": "Studio",
+              "sinceMs": 1797930000000
+            },
+            "quotaBytes": 50000000000,
+            "requestKey": "example-setup",
+            "state": "needs_approval"
+          },
+          "state": "off"
+        }
+      }
+    },
+    "needs_credit": {
+      "frame": "response",
+      "method": "backup.overview",
+      "reply": {
+        "result": {
+          "sentence": "Backup is off on this computer.",
+          "setup": {
+            "quotaBytes": 50000000000,
+            "requestKey": "example-setup",
+            "state": "needs_credit"
+          },
+          "state": "off"
+        }
+      }
+    },
+    "needs_recovery_key": {
+      "frame": "response",
+      "method": "backup.overview",
+      "reply": {
+        "result": {
+          "sentence": "Backup is off on this computer.",
+          "setup": {
+            "quotaBytes": 50000000000,
+            "requestKey": "example-setup",
+            "state": "needs_recovery_key"
+          },
+          "state": "off"
+        }
+      }
+    },
+    "off_cancelled": {
+      "frame": "response",
+      "method": "backup.overview",
+      "reply": {
+        "result": {
+          "sentence": "Backup is off on this computer.",
+          "setup": {
+            "quotaBytes": 50000000000,
+            "reason": "cancelled",
+            "requestKey": "example-setup",
+            "state": "off"
+          },
+          "state": "off"
+        }
+      }
+    },
+    "off_declined": {
+      "frame": "response",
+      "method": "backup.overview",
+      "reply": {
+        "result": {
+          "sentence": "Backup is off on this computer.",
+          "setup": {
+            "quotaBytes": 50000000000,
+            "reason": "declined",
+            "requestKey": "example-setup",
+            "state": "off"
+          },
+          "state": "off"
+        }
+      }
+    },
+    "off_interrupted": {
+      "frame": "response",
+      "method": "backup.overview",
+      "reply": {
+        "result": {
+          "sentence": "Backup is off on this computer.",
+          "setup": {
+            "quotaBytes": 50000000000,
+            "reason": "interrupted",
+            "requestKey": "example-setup",
+            "state": "off"
+          },
+          "state": "off"
+        }
+      }
+    },
+    "off_nobody_can_confirm": {
+      "frame": "response",
+      "method": "backup.overview",
+      "reply": {
+        "result": {
+          "sentence": "Backup is off on this computer.",
+          "setup": {
+            "quotaBytes": 50000000000,
+            "reason": "nobody_can_confirm",
+            "requestKey": "example-setup",
+            "state": "off"
+          },
+          "state": "off"
+        }
+      }
+    },
+    "off_timed_out": {
+      "frame": "response",
+      "method": "backup.overview",
+      "reply": {
+        "result": {
+          "sentence": "Backup is off on this computer.",
+          "setup": {
+            "quotaBytes": 50000000000,
+            "reason": "timed_out",
+            "requestKey": "example-setup",
+            "state": "off"
+          },
+          "state": "off"
+        }
+      }
+    },
+    "overview_checking": {
+      "frame": "response",
+      "method": "backup.overview",
+      "reply": {
+        "result": {
+          "sentence": "Backup is off on this computer.",
+          "setup": {
+            "checking": true,
+            "state": "off"
+          },
+          "state": "off"
+        }
+      }
+    },
+    "overview_off": {
+      "frame": "response",
+      "method": "backup.overview",
+      "reply": {
+        "result": {
+          "sentence": "Backup is off on this computer.",
+          "setup": {
+            "state": "off"
+          },
+          "state": "off"
+        }
+      }
+    },
+    "overview_offer": {
+      "frame": "response",
+      "method": "backup.overview",
+      "reply": {
+        "result": {
+          "sentence": "Backup is off on this computer.",
+          "setup": {
+            "offer": {
+              "currency": "USD",
+              "storagePerGbMonthNanos": "15000000"
+            },
+            "quotaBytes": 50000000000,
+            "requestKey": "price-check",
+            "state": "off"
+          },
+          "state": "off"
+        }
+      }
+    },
+    "overview_on": {
+      "frame": "response",
+      "method": "backup.overview",
+      "reply": {
+        "result": {
+          "nextBackupAt": 1797930000000,
+          "recoveryKey": {
+            "id": "04040404040404040404040404040404",
+            "set": true
+          },
+          "setup": {
+            "state": "on"
+          },
+          "state": "behind"
+        }
+      }
+    },
+    "watch_needs_recovery_key": {
+      "frame": "stream_data",
+      "method": "backup.overview_watch",
+      "reply": {
+        "sentence": "Backup is off on this computer.",
+        "setup": {
+          "quotaBytes": 50000000000,
+          "requestKey": "watch-setup",
+          "state": "needs_recovery_key"
+        },
+        "state": "off"
+      }
+    },
+    "watch_off": {
+      "frame": "stream_data",
+      "method": "backup.overview_watch",
+      "reply": {
+        "sentence": "Backup is off on this computer.",
+        "setup": {
+          "state": "off"
+        },
+        "state": "off"
+      }
+    },
+    "watch_setting_up": {
+      "frame": "stream_data",
+      "method": "backup.overview_watch",
+      "reply": {
+        "sentence": "Backup is off on this computer.",
+        "setup": {
+          "quotaBytes": 50000000000,
+          "requestKey": "watch-setup",
+          "state": "setting_up"
+        },
+        "state": "off"
+      }
+    }
+  }
+}

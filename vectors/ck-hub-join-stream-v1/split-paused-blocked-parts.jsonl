@@ -1,4 +1,4 @@
 {"computer":"Studio","schema":"ck.hub.join.event/v1","seq":1,"type":"start","version":"0.25.33"}
 {"done":4,"phase":"waiting_permissions","schema":"ck.hub.join.event/v1","seq":2,"text":"Waiting for permissions.","total":4,"type":"phase"}
-{"backup_path":"/example/registry/store.db.pre-reconcile-123456-0adfa591","blocked_parts":["Credential Vault"],"offline":["Work Desk"],"permissions":"paused","result":"joined_again","schema":"ck.hub.join.event/v1","seq":3,"text":"Joined. Permissions stay paused until the other computers have reported. Credential Vault on this computer hasn't paused its shared permissions yet, so update CortexKit here.","type":"done"}
+{"backup_path":"/example/registry/store.db.pre-reconcile-123456-0adfa591","blocked_parts":["Credential Vault"],"offline":["Work Desk"],"permissions":"paused","result":"joined_again","schema":"ck.hub.join.event/v1","seq":3,"text":"In sync again. Permissions stay paused until the other computers have reported. Credential Vault on this computer hasn't paused its shared permissions yet, so update CortexKit here.","type":"done"}
 {"exit_code":0,"schema":"ck.hub.join.event/v1","seq":4,"type":"end"}

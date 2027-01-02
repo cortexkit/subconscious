@@ -25,7 +25,7 @@ use cortexkit_release_index::{
 use cortexkit_test_support::ScratchDir;
 use ed25519_dalek::{Signer, SigningKey};
 use serde_json::json;
-use sha2::{Digest as _, Sha256};
+use sha2::Sha256;
 use std::{
     io::{Read, Write},
     net::TcpListener,
@@ -425,6 +425,58 @@ fn commit_menu(place: &Place, inventory: &mut Inventory, candidate: &Path) -> St
 }
 
 #[test]
+fn catalog_link_desktop_entry_uses_only_the_installed_release_opener() {
+    let root = ScratchDir::new("desktop-catalog-link");
+    let (place, mut inventory, candidate) = menu_fixture(root.path());
+    let scheme = "\nMimeType=x-scheme-handler/alfonso;\n";
+    fs::create_dir(place.app.parent().unwrap()).unwrap();
+    fs::write(&place.app, b"installed Alfonso").unwrap();
+    let unowned = commit_menu(&place, &mut inventory, &candidate);
+    assert!(!unowned.contains(scheme));
+    inventory.record(
+        "managed-binary",
+        &place.app,
+        Map::from_iter([
+            (
+                "sha256".into(),
+                files::digest(&place.app).unwrap().unwrap().into(),
+            ),
+            ("archive_sha256".into(), "a".repeat(64).into()),
+        ]),
+    );
+    let ck_entry = commit_menu(&place, &mut inventory, &candidate);
+    assert!(ck_entry.contains(&format!(
+        "\nExec=\"{}\" app open alfonso-desktop %u\n",
+        place.ck.display()
+    )));
+    assert!(ck_entry.contains(scheme));
+
+    let launcher = place.app.with_file_name(LINUX_LAUNCHER);
+    fs::write(&launcher, b"release launcher").unwrap();
+    inventory.record(
+        "managed-binary",
+        &launcher,
+        Map::from_iter([
+            (
+                "sha256".into(),
+                files::digest(&launcher).unwrap().unwrap().into(),
+            ),
+            ("component".into(), APP_ID.into()),
+        ]),
+    );
+    let launcher_entry = commit_menu(&place, &mut inventory, &candidate);
+    assert!(launcher_entry.contains(&format!("\nExec=\"{}\" %u\n", launcher.display())));
+    assert!(launcher_entry.contains(scheme));
+    assert!(place.recognizes_entry(launcher_entry.as_bytes()).unwrap());
+
+    let foreign = launcher_entry.replace(&*launcher.to_string_lossy(), "/usr/bin/other-opener");
+    fs::write(&place.entry, &foreign).unwrap();
+    fs::remove_file(&place.icon).unwrap();
+    assert_eq!(commit_menu(&place, &mut inventory, &candidate), foreign);
+    assert!(place.icon.is_file());
+}
+
+#[test]
 fn desktop_icon_updates_stock_but_preserves_a_theme_pick() {
     let root = ScratchDir::new("desktop-theme-icon");
     let (place, mut inventory, candidate) = menu_fixture(root.path());
@@ -780,7 +832,7 @@ fn desktop_transactions_keep_signed_bytes_and_never_probe_the_app() {
         launcher.lines().find(|line| line.starts_with("Exec=")),
         Some(
             format!(
-                "Exec=\"{}\" app open alfonso-desktop",
+                "Exec=\"{}\" app open alfonso-desktop %u",
                 paths.ck_path().display()
             )
             .as_str()
@@ -875,6 +927,8 @@ fn desktop_transactions_keep_signed_bytes_and_never_probe_the_app() {
     assert_restored(Some(legacy_pick));
     fs::remove_file(&icon).unwrap();
     assert!(!waiting.exists());
+    // An entry that somebody changed would stay as it is.
+    fs::remove_file(paths.launcher_path()).unwrap();
     update_app(&paths, v2.clone()).unwrap();
     assert_pair(&paths, &v2);
     assert_helper(&manifest, &page_view, b"helper for 2.0.0");

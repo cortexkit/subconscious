@@ -12,12 +12,16 @@ mod macos {
     use serde_json::{json, Value};
     use std::{
         fs,
+        io::{Read, Write},
+        net::TcpListener,
         os::unix::process::CommandExt,
-        path::PathBuf,
+        path::{Path, PathBuf},
         process::{Child, Command, Stdio},
         thread,
         time::{Duration, Instant},
     };
+
+    const MODULE: &str = env!("CARGO_BIN_EXE_privacy-aft-stub");
 
     pub struct Fixture {
         pub root: ScratchDir,
@@ -51,7 +55,7 @@ mod macos {
                 .unwrap()
                 .extend(extra_env.as_object().unwrap().clone());
             let config = json!({"version":1, "modules":{"privacy-stub":{
-                "program":env!("CARGO_BIN_EXE_privacy-aft-stub"),
+                "program":MODULE,
                 "reserved":wire,
                 "protocol":if wire { "subc" } else { "none" }, "overlap":"safe",
                 "restart":{"max_restarts":0}, "env":env
@@ -76,7 +80,7 @@ mod macos {
                 .env_remove("CK_LOG")
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
-                .stderr(Stdio::null())
+                .stderr(fs::File::create(root.join("daemon.stderr")).unwrap())
                 .process_group(0)
                 .spawn()
                 .unwrap();
@@ -100,8 +104,8 @@ mod macos {
             while !predicate() {
                 assert!(
                     Instant::now() < deadline,
-                    "privacy fixture timed out; daemon log: {}",
-                    self.log()
+                    "privacy fixture timed out; {}",
+                    self.diagnostics()
                 );
                 thread::sleep(Duration::from_millis(10));
             }
@@ -109,11 +113,33 @@ mod macos {
 
         pub fn log(&self) -> String {
             fs::read_dir(self.root.join("data/cortexkit/run/logs"))
-                .unwrap()
+                .into_iter()
+                .flatten()
                 .filter_map(Result::ok)
                 .filter(|entry| entry.file_name().to_string_lossy().starts_with("subc."))
                 .map(|entry| fs::read_to_string(entry.path()).unwrap_or_default())
                 .collect()
+        }
+
+        fn diagnostics(&self) -> String {
+            let roster =
+                fs::read_to_string(self.root.join("data/cortexkit/run/live-children.json"));
+            let current_image = roster
+                .as_ref()
+                .ok()
+                .and_then(|text| serde_json::from_str::<Value>(text).ok())
+                .and_then(|value| value["children"][0]["pid"].as_u64())
+                .and_then(|pid| u32::try_from(pid).ok())
+                .and_then(|pid| subc_os::Process::open(pid).ok().flatten())
+                .and_then(|process| process.observe());
+            let stderr = fs::read_to_string(self.root.join("daemon.stderr")).unwrap_or_default();
+            format!(
+                "arch: {}; roster: {roster:?}; current image: {current_image:?}\n{}\n{}\ndaemon stderr:\n{stderr}\ndaemon log:\n{}",
+                std::env::consts::ARCH,
+                image_diagnostic(&self.daemon_program),
+                image_diagnostic(Path::new(MODULE)),
+                self.log()
+            )
         }
 
         pub fn observation(&self) -> Value {
@@ -168,6 +194,22 @@ mod macos {
         }
     }
 
+    fn image_diagnostic(path: &Path) -> String {
+        let signature = Command::new("/usr/bin/codesign")
+            .args(["--display", "--verbose=4"])
+            .arg(path)
+            .output();
+        let verification = Command::new("/usr/bin/codesign")
+            .args(["--verify", "--verbose=4"])
+            .arg(path)
+            .output();
+        format!(
+            "{} identity={:?}; signature: {signature:?}; codesign verify: {verification:?}",
+            path.display(),
+            subc_os::file_identity(path)
+        )
+    }
+
     impl Drop for Fixture {
         fn drop(&mut self) {
             let pid = rustix::process::Pid::from_raw(self.child.id() as i32).unwrap();
@@ -184,13 +226,19 @@ mod macos {
     pub fn own_identity() {
         let fixture = Fixture::boot(true, false, json!({}));
         let report = fixture.observation();
-        assert_eq!(report["responsible_pid"], report["pid"]);
-        assert_eq!(report["parent_pid"], fixture.daemon_pid());
-        fixture.wait(|| {
-            fixture
-                .log()
-                .contains("module spawned with own privacy identity (responsibility disclaimed)")
-        });
+        assert_eq!(
+            report["responsible_pid"],
+            report["pid"],
+            "{report}; {}",
+            fixture.diagnostics()
+        );
+        assert_eq!(
+            report["parent_pid"],
+            fixture.daemon_pid(),
+            "{report}; {}",
+            fixture.diagnostics()
+        );
+        fixture.wait(|| fixture.provenance()["pid"] == report["pid"]);
     }
 
     fn direct_observation() -> Value {
@@ -375,11 +423,30 @@ mod macos {
             json!({"SUBC_TEST_PRIVACY_CLOSE_ACK_WITHOUT_EXEC":"1"}),
         );
         fixture.wait(|| fixture.status()["module"]["state"] == "failed");
-        assert!(!fixture.root.join("observation.json").exists());
-        assert!(fixture
-            .log()
-            .contains("privacy identity trampoline executable mismatch"));
-        assert!(fixture.roster()["children"].as_array().unwrap().is_empty());
+        let log = fixture.log();
+        // Settings approval is off. This path requires the trampoline image
+        // to be gone, not an approved executable waiting in suspension.
+        assert!(
+            log.contains("privacy identity trampoline did not exec the module"),
+            "{}",
+            fixture.diagnostics()
+        );
+        assert!(
+            !fixture.root.join("observation.json").exists(),
+            "{}",
+            fixture.diagnostics()
+        );
+        let observed = fixture.provenance();
+        assert!(
+            observed.get("pid").is_none(),
+            "{observed}; {}",
+            fixture.diagnostics()
+        );
+        assert!(
+            fixture.roster()["children"].as_array().unwrap().is_empty(),
+            "{}",
+            fixture.diagnostics()
+        );
     }
 
     pub fn module_exit_121() {
@@ -405,48 +472,99 @@ mod macos {
     }
 
     pub fn confirmed_reporting() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
         let fixture = Fixture::boot(
             true,
             true,
-            json!({"SUBC_TEST_PRIVACY_EXEC_DELAY_MS":"2500"}),
+            json!({"SUBC_TEST_PRIVACY_EXEC_BARRIER":listener.local_addr().unwrap().to_string()}),
         );
+        let mut barrier = None;
+        fixture.wait(|| match listener.accept() {
+            Ok((socket, _)) => {
+                barrier = Some(socket);
+                true
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => false,
+            Err(error) => panic!("privacy barrier accept failed: {error}"),
+        });
+        let mut barrier = barrier.unwrap();
+        barrier.set_nonblocking(false).unwrap();
+        barrier
+            .set_read_timeout(Some(Duration::from_secs(20)))
+            .unwrap();
+        let mut pid = [0; 4];
+        barrier.read_exact(&mut pid).unwrap_or_else(|error| {
+            panic!("privacy barrier PID: {error}; {}", fixture.diagnostics())
+        });
+        let physical = u32::from_ne_bytes(pid);
         fixture.wait(|| {
             fixture
                 .root
                 .join("data/cortexkit/run/live-children.json")
                 .exists()
-                && fixture.roster()["children"][0]["pid"].as_u64().is_some()
+                && fixture.roster()["children"][0]["pid"] == physical
         });
-        let physical = fixture.roster()["children"][0]["pid"].as_u64().unwrap() as u32;
-        let image = subc_os::Process::open(physical)
-            .unwrap()
-            .unwrap()
-            .observe()
-            .unwrap();
+        let trampoline = subc_os::file_identity(&fixture.daemon_program).unwrap();
+        let module = subc_os::file_identity(Path::new(MODULE)).unwrap();
+        assert_ne!(
+            trampoline, module,
+            "trampoline and module use distinct files"
+        );
         assert_eq!(
-            image.executable,
-            subc_os::file_identity(&fixture.daemon_program)
+            image_at(physical),
+            Some(trampoline),
+            "pid {physical} must still be the trampoline; {}",
+            fixture.diagnostics()
         );
         let pending = fixture.provenance();
         assert!(
             pending.get("pid").is_none(),
-            "the trampoline must not be published as the module: {pending}"
+            "the trampoline must not be published as the module: {pending}; {}",
+            fixture.diagnostics()
         );
-        assert_eq!(pending["running_image"]["reason"], "not_running");
-        assert!(pending["spawned_at_ms"].as_u64().unwrap() > 0);
+        assert_eq!(
+            pending["running_image"]["reason"], "not_running",
+            "{pending}"
+        );
+        assert!(pending["spawned_at_ms"].as_u64().unwrap() > 0, "{pending}");
+        assert_eq!(
+            image_at(physical),
+            Some(trampoline),
+            "pid {physical} must remain at the barrier until released; {}",
+            fixture.diagnostics()
+        );
+        barrier.write_all(b"X").unwrap_or_else(|error| {
+            panic!(
+                "releasing privacy barrier: {error}; {}",
+                fixture.diagnostics()
+            )
+        });
         fixture.wait(|| fixture.provenance()["pid"].as_u64() == Some(u64::from(physical)));
         let confirmed = fixture.provenance();
         assert_eq!(confirmed["spawned_at_ms"], pending["spawned_at_ms"]);
-        assert_eq!(confirmed["running_image"]["status"], "match");
-        let image = subc_os::Process::open(physical)
-            .unwrap()
-            .unwrap()
-            .observe()
-            .unwrap();
         assert_eq!(
-            image.executable,
-            subc_os::file_identity(std::path::Path::new(env!("CARGO_BIN_EXE_privacy-aft-stub")))
+            confirmed["running_image"],
+            json!({"status":"match", "evidence":{
+                "method":"macos_spawn_inode", "device":module.device, "inode":module.inode,
+            }}),
+            "{confirmed}; {}",
+            fixture.diagnostics()
         );
+        assert_eq!(
+            image_at(physical),
+            Some(module),
+            "confirmed pid {physical} must be the module; {confirmed}; {}",
+            fixture.diagnostics()
+        );
+    }
+
+    fn image_at(pid: u32) -> Option<subc_os::FileIdentity> {
+        subc_os::Process::open(pid)
+            .ok()
+            .flatten()?
+            .observe()?
+            .executable
     }
 }
 

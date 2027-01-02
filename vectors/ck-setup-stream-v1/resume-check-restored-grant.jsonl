@@ -10,7 +10,7 @@
 {"component":"insula","schema":"ck.setup.event/v1","seq":10,"state":"done","text":"already current","type":"part"}
 {"component":"claustrum","schema":"ck.setup.event/v1","seq":11,"state":"done","text":"already current","type":"part"}
 {"component":"account","schema":"ck.setup.event/v1","seq":12,"state":"done","text":"already current","type":"part"}
-{"component":"core","done_bytes":null,"schema":"ck.setup.event/v1","seq":13,"state":"working","text":"setting up the message hub","total_bytes":null,"type":"part"}
-{"causes":[{"code":"setup_part_limited","group":"other","module":"ck"}],"component":"core","schema":"ck.setup.event/v1","seq":14,"state":"limited","text":"installed; the message hub isn't ready yet: Connected Devices could not set the hub; see the setup log. Try setting up the message hub again later.","type":"part"}
+{"component":"core","done_bytes":null,"schema":"ck.setup.event/v1","seq":13,"state":"working","text":"setting up the main computer","total_bytes":null,"type":"part"}
+{"causes":[{"code":"setup_part_limited","group":"other","module":"ck"}],"component":"core","schema":"ck.setup.event/v1","seq":14,"state":"limited","text":"installed; the main computer isn't ready yet: Connected Devices could not set the main computer; see the setup log. Try setting up the main computer again later.","type":"part"}
 {"log_path":"/example/state/cortexkit/setup/setup.log","repairs_found":"Setup restored permissions to use the vault.","schema":"ck.setup.event/v1","seq":15,"settings_path":"/example/config/cortexkit/subc.jsonc","type":"summary"}
 {"exit_code":0,"schema":"ck.setup.event/v1","seq":16,"type":"end"}

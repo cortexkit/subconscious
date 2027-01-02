@@ -340,7 +340,7 @@ pub fn view(name: &str) -> SetupView {
                     "Browser and Computer Use (cerebellum): installed; the agent browser stays off until Google Chrome is installed.",
                     Tone::Warn,
                 ),
-                ("Join your other computers: pair with Build box / join the hub. Run `ck setup join` to finish.", Tone::Plain),
+                ("Join your other computers: pair with Build box / choose the main computer. Run `ck setup join` to finish.", Tone::Plain),
                 (SETTINGS, Tone::Quiet),
                 (DETAILS, Tone::Quiet),
             ]);
@@ -375,8 +375,8 @@ pub fn view(name: &str) -> SetupView {
             view.question = Some(match name {
                 "setup-join-sign-in-120x36" => Question::new("Sign in to join", &["Sign in to your CortexKit account now to join your other computers?"], &["Sign in now", "Skip for now"]),
                 "setup-join-pair-120x36" => Question::new("Pair with a computer", &["Pair with Build box (Linux) now?", "On Build box, open the Alfonso app's Computers screen or run `ck callosum pair --computer \"New Mac\"`, then confirm the same 6-digit code on both computers."], &["Pair now", "Skip"]),
-                "setup-join-choose-hub-120x36" => Question::new("Choose the hub computer", &["Which paired computer holds your message hub?"], &["Build box", "Studio PC", "Skip"]),
-                _ => Question::new("Join the message hub", &["Use Build box's message hub for this computer?"], &["Join the hub", "Skip"]),
+                "setup-join-choose-hub-120x36" => Question::new("Choose your main computer", &["Which of your computers is the main computer?"], &["Build box", "Studio PC", "Skip"]),
+                _ => Question::new("Keep your computers in sync", &["Use Build box as the main computer of this one?"], &["Use it", "Skip"]),
             });
         }
         "setup-model-question-80x24" | "setup-model-progress-80x24" => {

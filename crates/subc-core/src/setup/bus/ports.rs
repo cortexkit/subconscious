@@ -91,7 +91,9 @@ impl Conflict {
             Holder::LocalServer => {
                 format!("The local message bus server is already running on port {port}.")
             }
-            Holder::Hub => format!("This computer's message hub uses port {port}."),
+            Holder::Hub => {
+                format!("The message bus for your other computers already uses port {port}.")
+            }
             Holder::Unknown => {
                 format!("Port {port} is in use, but Setup could not tell which program holds it.")
             }

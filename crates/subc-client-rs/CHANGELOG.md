@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.52.58
+
+- Add `SubcConsumer::app_open_with_show` and `SubcConsumer::app_show_watch` for Catalog page delivery without changing existing `app_open` calls.
+
 ## 0.52.57
 
 - `terminal_confirm::while_program_asks` lets "Verify it's you" ask in this terminal about a program that the command starts, when that program asks polkit itself. Only on Linux; elsewhere it just runs the program.

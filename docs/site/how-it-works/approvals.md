@@ -12,7 +12,7 @@ Fonsos (your long-lived AI partners) and modules run as your user, so they can d
 - a module makes a change that it has asked you to confirm first;
 - a program or a Fonso has changed CortexKit's settings (see [Settings protection](./settings.md#settings-protection));
 - `ck setup` adds or removes modules. It asks once for all of them;
-- a new computer joins your other computers, or the hub moves to another computer (see [The message bus and connected computers](./message-bus.md)).
+- a new computer joins your other computers, or another computer becomes the main computer (see [The message bus and connected computers](./message-bus.md)).
 
 Typing a command never counts as an approval. When a `ck` command needs one, it asks for it on a trusted surface and waits. For example, `ck config protect off` asks whether it's you before it turns settings protection off. When a Fonso changes a setting with a command, CortexKit doesn't put a question in front of you: the change waits, and you get a card. A Fonso can't turn settings protection on or off. CortexKit refuses that, and nothing changes.
 

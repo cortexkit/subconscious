@@ -90,7 +90,7 @@ fn without_the_new_way_setup_join_is_what_it_was() {
         let (code, shown) = in_terminal(&stand_in.command(), &[("Choose an answer [1]: ", "2\n")]);
         assert_eq!(code, 0, "{shown}");
         assert_eq!(stand_in.calls(), ["login --methods --new"]);
-        let question = "Sign in to your CortexKit account now to join your other computers?\r\n  1. Sign in now\r\n  2. Skip for now\r\nChoose an answer [1]: 2\r\nJoin your other computers: sign in / pair with your other computers / join the hub. Run `ck setup join` to finish.\r\n";
+        let question = "Sign in to your CortexKit account now to join your other computers?\r\n  1. Sign in now\r\n  2. Skip for now\r\nChoose an answer [1]: 2\r\nJoin your other computers: sign in / pair with your other computers / choose the main computer. Run `ck setup join` to finish.\r\n";
         let at = shown.find("Sign in to your").expect(&shown);
         assert_eq!(&shown[at..], question);
         seen.push(shown[..at].to_owned());

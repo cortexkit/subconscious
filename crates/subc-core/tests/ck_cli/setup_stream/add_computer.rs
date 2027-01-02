@@ -601,11 +601,11 @@ async fn setup_join_without_the_question_keeps_the_same_bytes() {
     // Keep the original field order even when another crate enables preserve_order.
     let expected: String = [
         json!({"schema":"ck.setup.join/v1","event":"accepted"}),
-        json!({"sentence":"Setting up the message hub. This can take some minutes…",
+        json!({"sentence":"Setting up your main computer. This can take some minutes…",
             "schema":"ck.setup.join/v1","event":"working"}),
         json!({"account":"example-account","account_name":"person@example.test","works_with":[],
             "waits_until_ms":null,"hub":{"state":"this_computer",
-                "sentence":"This computer is the message hub. The computers that you add later use it, too."},
+                "sentence":"This is your main computer. The computers that you add later stay in sync through it."},
             "schema":"ck.setup.join/v1","event":"done"}),
     ]
     .into_iter()
@@ -840,7 +840,7 @@ async fn setup_join_tells_two_computers_with_one_name_apart() {
     assert_eq!(
         done["hub"]["sentence"],
         format!(
-            "This computer already uses Studio · {}'s message hub.",
+            "This computer already uses Studio · {} as its main computer.",
             &PEER[..8]
         )
     );

@@ -1,7 +1,7 @@
 use super::*;
 use std::sync::Weak;
 pub use subc_control::{
-    OperatorReviewAnswerOutcome, OperatorReviewDecision, OperatorReviewEndReason,
+    AppShowWatchEvent, OperatorReviewAnswerOutcome, OperatorReviewDecision, OperatorReviewEndReason,
 };
 use subc_control::{
     OperatorReviewAnswerReply, OperatorReviewAnswerRequest, OperatorReviewWatchEvent,
@@ -14,6 +14,7 @@ pub(super) enum SubscriptionKind {
     ActivityRead,
     SpawnEvents,
     ReviewWatch,
+    AppShowWatch,
     SetupWatch(u64),
 }
 
@@ -28,7 +29,10 @@ impl SubscriptionKind {
     }
 
     pub(super) fn uses_control_pushes(&self) -> bool {
-        matches!(self, Self::ReviewWatch | Self::SetupWatch(_))
+        matches!(
+            self,
+            Self::ReviewWatch | Self::AppShowWatch | Self::SetupWatch(_)
+        )
     }
 
     /// Whether the service sends nothing until an event happens. It keeps such a
@@ -64,33 +68,28 @@ impl Shared {
 }
 
 impl SubcConsumer {
+    /// Watch for pages to show on the trusted Alfonso connection. The first
+    /// item is `Ready`. Reconnect ends the watch; open a new one to keep watching.
+    pub async fn app_show_watch(&self) -> Result<AppShowSubscription, CallError> {
+        let body = serde_json::to_vec(&subc_control::AppShowWatchRequest::new())
+            .map_err(|_| CallError::not_sent("could not encode app.show_watch"))?;
+        self.desktop_control_watch(body, SubscriptionKind::AppShowWatch)
+            .await
+            .map(|inner| AppShowSubscription {
+                inner,
+                ready: false,
+                finished: false,
+            })
+    }
+
     /// Watch operator reviews on this Desktop connection. Reconnect ends the
     /// watch; open a new watch for a fresh snapshot. Only verified opens are
     /// returned to the caller.
     pub async fn operator_review_watch(&self) -> Result<OperatorReviewSubscription, CallError> {
-        let deadline = Instant::now() + self.shared.opts.call_timeout;
-        self.shared.ensure_connected_for_call(deadline).await?;
         let body = serde_json::to_vec(&OperatorReviewWatchRequest::new())
             .map_err(|_| CallError::not_sent("could not encode operator.review_watch"))?;
-        let permit = Arc::new(Semaphore::new(1))
-            .try_acquire_owned()
-            .expect("a new subscription semaphore has capacity");
         let inner = self
-            .shared
-            .send_subscription_kind(
-                SubscriptionSend {
-                    expected_handle: None,
-                    channel: 0,
-                    epoch: 0,
-                    body,
-                    priority: Priority::Interactive,
-                    admission_class: AdmissionClass::Normal,
-                    event_buffer: DEFAULT_SUBSCRIPTION_EVENT_BUFFER,
-                    deadline,
-                    permit: RoutePermit::legacy(permit),
-                },
-                SubscriptionKind::ReviewWatch,
-            )
+            .desktop_control_watch(body, SubscriptionKind::ReviewWatch)
             .await?;
         let generation = inner
             .cancel
@@ -105,6 +104,34 @@ impl SubcConsumer {
             revoked: CancellationToken::new(),
             finished: false,
         })
+    }
+
+    async fn desktop_control_watch(
+        &self,
+        body: Vec<u8>,
+        kind: SubscriptionKind,
+    ) -> Result<Subscription, CallError> {
+        let deadline = Instant::now() + self.shared.opts.call_timeout;
+        self.shared.ensure_connected_for_call(deadline).await?;
+        let permit = Arc::new(Semaphore::new(1))
+            .try_acquire_owned()
+            .expect("a new subscription semaphore has capacity");
+        self.shared
+            .send_subscription_kind(
+                SubscriptionSend {
+                    expected_handle: None,
+                    channel: 0,
+                    epoch: 0,
+                    body,
+                    priority: Priority::Interactive,
+                    admission_class: AdmissionClass::Normal,
+                    event_buffer: DEFAULT_SUBSCRIPTION_EVENT_BUFFER,
+                    deadline,
+                    permit: RoutePermit::legacy(permit),
+                },
+                kind,
+            )
+            .await
     }
 
     /// Answer only after the watch's `SnapshotEnd` and a fresh press on this
@@ -148,6 +175,40 @@ impl SubcConsumer {
                 "operator.review_answer returned StreamEnd",
             )),
         }
+    }
+}
+
+/// A feed of pages to show. Dropping it cancels the watch.
+pub struct AppShowSubscription {
+    inner: Subscription,
+    ready: bool,
+    finished: bool,
+}
+
+impl AppShowSubscription {
+    pub async fn next(&mut self) -> Result<Option<AppShowWatchEvent>, CallError> {
+        if self.finished {
+            return Ok(None);
+        }
+        let Some(body) = self.inner.events().recv().await else {
+            self.finished = true;
+            return self.inner.closed().await.map(|()| None);
+        };
+        let event = serde_json::from_slice(&body).ok();
+        match (&event, self.ready) {
+            (Some(AppShowWatchEvent::Ready), false) => self.ready = true,
+            (Some(AppShowWatchEvent::Show { .. }), true) => {}
+            _ => {
+                self.finished = true;
+                let _ = self.unsubscribe();
+                return Err(CallError::invalid_response("invalid app.show_watch item"));
+            }
+        }
+        Ok(event)
+    }
+
+    pub fn unsubscribe(&self) -> Result<(), CallError> {
+        self.inner.unsubscribe()
     }
 }
 

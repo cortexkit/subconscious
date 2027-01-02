@@ -11,6 +11,8 @@ use std::{
 
 #[cfg(not(target_os = "macos"))]
 use serde_json::{Map, Value};
+#[cfg(target_os = "linux")]
+use sha2::{Digest, Sha256};
 
 #[cfg(not(target_os = "macos"))]
 use super::file_modes;
@@ -40,6 +42,8 @@ mod program_tests;
 mod shortcut;
 #[cfg(all(test, target_os = "linux"))]
 mod tests;
+#[cfg(windows)]
+pub(super) mod url_handler;
 #[cfg(all(test, windows))]
 mod windows_tests;
 
@@ -137,6 +141,10 @@ enum EntryForm {
     /// It runs the app's own launcher.
     #[cfg(target_os = "linux")]
     ThroughLauncher,
+    #[cfg(target_os = "linux")]
+    LinkThroughCk,
+    #[cfg(target_os = "linux")]
+    LinkThroughLauncher,
     /// Without [`TASKBAR_ID`].
     #[cfg(windows)]
     WithoutTaskbarId,
@@ -147,7 +155,13 @@ enum EntryForm {
 #[cfg(not(target_os = "macos"))]
 impl EntryForm {
     #[cfg(target_os = "linux")]
-    const ALL: [Self; 3] = [Self::FirstName, Self::ThroughCk, Self::ThroughLauncher];
+    const ALL: [Self; 5] = [
+        Self::FirstName,
+        Self::ThroughCk,
+        Self::ThroughLauncher,
+        Self::LinkThroughCk,
+        Self::LinkThroughLauncher,
+    ];
     #[cfg(windows)]
     const ALL: [Self; 2] = [Self::WithoutTaskbarId, Self::Current];
 }
@@ -306,11 +320,15 @@ impl Place {
 
     /// The form for the app that lies in its place now.
     #[cfg(target_os = "linux")]
-    fn entry_form(&self) -> EntryForm {
-        if self.app.with_file_name(LINUX_LAUNCHER).is_file() {
-            EntryForm::ThroughLauncher
-        } else {
-            EntryForm::ThroughCk
+    fn entry_form(&self, with_links: bool) -> EntryForm {
+        match (
+            self.app.with_file_name(LINUX_LAUNCHER).is_file(),
+            with_links,
+        ) {
+            (true, true) => EntryForm::LinkThroughLauncher,
+            (true, false) => EntryForm::ThroughLauncher,
+            (false, true) => EntryForm::LinkThroughCk,
+            (false, false) => EntryForm::ThroughCk,
         }
     }
 
@@ -336,12 +354,27 @@ impl Place {
                 desktop_entry("Alfonso Desktop", &self.ck, &opens_through_ck, icon)
             }
             EntryForm::ThroughCk => desktop_entry("Alfonso", &self.ck, &opens_through_ck, icon),
-            EntryForm::ThroughLauncher => {
-                let launcher = self.app.with_file_name(LINUX_LAUNCHER);
-                desktop_entry("Alfonso", &launcher, "", icon)
+            EntryForm::LinkThroughCk => {
+                desktop_entry("Alfonso", &self.ck, &format!("{opens_through_ck} %u"), icon)
             }
-        };
-        entry.map(String::into_bytes)
+            EntryForm::ThroughLauncher | EntryForm::LinkThroughLauncher => {
+                let launcher = self.app.with_file_name(LINUX_LAUNCHER);
+                let argument = if form == EntryForm::LinkThroughLauncher {
+                    " %u"
+                } else {
+                    ""
+                };
+                desktop_entry("Alfonso", &launcher, argument, icon)
+            }
+        }?;
+        let mut bytes = entry.into_bytes();
+        if matches!(
+            form,
+            EntryForm::LinkThroughCk | EntryForm::LinkThroughLauncher
+        ) {
+            bytes.extend_from_slice(b"MimeType=x-scheme-handler/alfonso;\n");
+        }
+        Ok(bytes)
     }
 
     #[cfg(windows)]
@@ -680,6 +713,27 @@ fn owns_binary(inventory: &Inventory, path: &Path) -> bool {
     OWNED_BINARY_KINDS
         .iter()
         .any(|kind| inventory.owns_path(kind, path))
+}
+
+/// A shortcut may be useful for a trusted test build, but only the bytes
+/// placed and verified by Setup may be registered as the system's opener.
+#[cfg(not(target_os = "macos"))]
+fn owns_release_image(inventory: &Inventory, app: &Path) -> Result<bool, String> {
+    let recorded = OWNED_BINARY_KINDS.iter().find_map(|kind| {
+        let row = inventory.entry_for_path(kind, app)?;
+        row.get("archive_sha256")?.as_str()?;
+        row.get("sha256")?.as_str()
+    });
+    Ok(recorded.is_some() && files::digest(app)?.as_deref() == recorded)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn owns_launcher_image(inventory: &Inventory, launcher: &Path) -> Result<bool, String> {
+    let recorded = OWNED_BINARY_KINDS.iter().find_map(|kind| {
+        let row = inventory.entry_for_path(kind, launcher)?;
+        (row.get("component")?.as_str()? == APP_ID).then_some(row.get("sha256")?.as_str()?)
+    });
+    Ok(recorded.is_some() && files::digest(launcher)?.as_deref() == recorded)
 }
 
 /// When an app that is already in place is good enough.
@@ -1059,10 +1113,13 @@ fn verify_digest(app: &Path, index: &SignedIndex, platform: AlphaTarget) -> Resu
     Ok(())
 }
 
-/// Put back the menu entry of an app that is installed as it should be.
-#[cfg(target_os = "linux")]
+/// Refresh desktop integration for an app that is already installed.
+#[cfg(not(target_os = "macos"))]
 pub(super) fn repair_menu(place: &Place, inventory: &mut Inventory) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
     place_menu(place, inventory, None)?;
+    #[cfg(windows)]
+    register_url_handler(place, inventory)?;
     transaction(inventory)?.finish_desktop();
     Ok(())
 }
@@ -1130,6 +1187,18 @@ pub(super) fn place_menu(
     candidate: Option<&Path>,
 ) -> Result<(), String> {
     let path = &place.entry;
+    #[cfg(target_os = "linux")]
+    if let Some(recorded) = inventory
+        .entry_for_path(LAUNCHER_KIND, path)
+        .and_then(|row| row.get("sha256")?.as_str())
+    {
+        if files::digest(path)?.is_some_and(|digest| digest != recorded) {
+            super::presentation::log("Alfonso: the desktop entry was changed; leaving it alone.");
+            // The icon files are still ours, and the changed entry may show them.
+            icon::place_icons(place, inventory, candidate)?;
+            return Ok(());
+        }
+    }
     if !inventory.owns_path(LAUNCHER_KIND, path)
         && files::digest(path)?.is_some()
         && !place.recognizes_entry(&fs::read(path).map_err(|error| error.to_string())?)?
@@ -1152,6 +1221,27 @@ pub(super) fn place_menu(
             false
         }
     };
+    #[cfg(target_os = "linux")]
+    let entry = {
+        let launcher = place.app.with_file_name(LINUX_LAUNCHER);
+        let with_links = owns_release_image(inventory, &place.app)?
+            && (!launcher.is_file() || owns_launcher_image(inventory, &launcher)?);
+        let bytes = place.entry_contents(place.entry_form(with_links), icon)?;
+        if with_links
+            || inventory
+                .entry_for_path(LAUNCHER_KIND, path)
+                .is_some_and(|row| row.get("sha256").is_some())
+        {
+            inventory.update_owned_string(
+                LAUNCHER_KIND,
+                path,
+                "sha256",
+                format!("{:x}", Sha256::digest(&bytes)),
+            )?;
+        }
+        bytes
+    };
+    #[cfg(windows)]
     let entry = place.entry_contents(place.entry_form(), icon)?;
     // Applying a waiting app is a separate transaction from the upgrade that
     // downloaded it. The entry and icons roll back with that placement.
@@ -1160,9 +1250,39 @@ pub(super) fn place_menu(
         path,
         files::Content::Bytes(&entry, 0o644),
     )?;
+    #[cfg(target_os = "linux")]
+    refresh_entry_database(path);
     #[cfg(windows)]
-    inventory.record(LAUNCHER_KIND, path, Map::new());
+    {
+        inventory.record(LAUNCHER_KIND, path, Map::new());
+        register_url_handler(place, inventory)?;
+    }
     Ok(())
+}
+
+#[cfg(windows)]
+fn register_url_handler(place: &Place, inventory: &mut Inventory) -> Result<(), String> {
+    let launcher = place.app.with_file_name(WINDOWS_LAUNCHER);
+    if owns_release_image(inventory, &place.app)? && owns_launcher_image(inventory, &launcher)? {
+        url_handler::register(inventory, &launcher)?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn refresh_entry_database(entry: &Path) {
+    use std::process::{Command, Stdio};
+
+    if let Some(directory) = entry.parent() {
+        // The entry is our only association. Never write a MIME default on
+        // the person's behalf, including when another program is preferred.
+        let _ = Command::new("update-desktop-database")
+            .arg(directory)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
 }
 
 #[cfg(not(target_os = "macos"))]

@@ -205,17 +205,17 @@
     {
       "code": "cancel_hub_has_other_members",
       "group": "settings",
-      "about": "This computer cannot go back to its own message hub. Check which computers use it and whether this computer is still part of another fleet."
+      "about": "This computer cannot be its own main computer again. Check which computers use it and whether it still belongs to your other computers."
     },
     {
       "code": "cancel_hub_move_held",
       "group": "wait",
-      "about": "The message hub is moving. Wait for the move to finish, then try again."
+      "about": "The main computer is being changed. Wait for that to finish, then try again."
     },
     {
       "code": "cancel_hub_unavailable",
       "group": "connection",
-      "about": "The hub connection was not ready for cancellation. Wait a moment and try again."
+      "about": "The connection to the main computer was not ready for cancellation. Wait a moment and try again."
     },
     {
       "code": "cancel_join_changed",
@@ -225,17 +225,17 @@
     {
       "code": "cancel_pending",
       "group": "wait",
-      "about": "This computer is going back to its own message hub. Run `ck hub join --cancel` again to check the result."
+      "about": "This computer is becoming its own main computer again. Run `ck hub join --cancel` again to check the result."
     },
     {
       "code": "cancel_unavailable",
       "group": "update",
-      "about": "This version cannot bring back this computer's own message hub. Update CortexKit."
+      "about": "This version cannot make this computer its own main computer again. Update CortexKit."
     },
     {
       "code": "cancel_unconfirmed",
       "group": "connection",
-      "about": "The cancellation could not be confirmed. Check the hub status before retrying."
+      "about": "The cancellation could not be confirmed. Check which main computer this one uses before retrying."
     },
     {
       "code": "cancel_verify_declined",
@@ -761,7 +761,7 @@
     {
       "code": "hub_change_unconfirmed",
       "group": "connection",
-      "about": "The change of main computer could not be confirmed. Check hub status before trying again."
+      "about": "The change of main computer could not be confirmed. Check which one is used before trying again."
     },
     {
       "code": "hub_changed",
@@ -818,7 +818,7 @@
     {
       "code": "hub_unavailable",
       "group": "connection",
-      "about": "The fleet's main computer did not answer. Check that it is on and connected.",
+      "about": "The main computer did not answer. Check that it is on and connected.",
       "values": [
         {
           "name": "computer",
@@ -945,7 +945,7 @@
     {
       "code": "join_agent_archived_in_fleet",
       "group": "settings",
-      "about": "A Fonso is archived in the other fleet. Restore it there before joining."
+      "about": "A Fonso is archived on one of your other computers. Restore it there before joining."
     },
     {
       "code": "join_agent_conflict",
@@ -955,17 +955,17 @@
     {
       "code": "join_agent_held_in_fleet",
       "group": "other",
-      "about": "Another computer in the fleet already runs a Fonso that would come along. Send a problem report."
+      "about": "Another of your computers already runs a Fonso that would come along. Send a problem report."
     },
     {
       "code": "join_agent_name_unavailable",
       "group": "input",
-      "about": "No free name was found for a Fonso joining the fleet. Rename it on this computer."
+      "about": "No free name was found for a Fonso that would come along. Rename it on this computer."
     },
     {
       "code": "join_agent_retired_in_fleet",
       "group": "settings",
-      "about": "A Fonso active here is retired in the other fleet. Retire it here before trying again."
+      "about": "A Fonso active here is retired on your other computers. Retire it here before trying again."
     },
     {
       "code": "join_archived_agents_present",
@@ -980,17 +980,17 @@
     {
       "code": "join_member_removed",
       "group": "permission",
-      "about": "This computer was removed from the other fleet. Let it in again there before retrying."
+      "about": "This computer was removed from your other computers. Let it in again there before retrying."
     },
     {
       "code": "join_not_cancellable",
       "group": "wait",
-      "about": "The join has begun and can only finish. Check hub status for progress."
+      "about": "The join has begun and can only finish. Wait for it to finish."
     },
     {
       "code": "join_record_refused",
       "group": "other",
-      "about": "The other fleet would not accept a record from this computer. Send a problem report."
+      "about": "Your other computers would not accept a record from this one. Send a problem report."
     },
     {
       "code": "join_residence_unknown",
@@ -1000,7 +1000,7 @@
     {
       "code": "join_unconfirmed",
       "group": "connection",
-      "about": "The join could not be confirmed. Check hub status before trying again."
+      "about": "The join could not be confirmed. Check which main computer this one uses before trying again."
     },
     {
       "code": "list_not_usable",
@@ -1010,7 +1010,7 @@
     {
       "code": "lists_parted",
       "group": "update",
-      "about": "The shared lists changed separately. Review the differences before joining them again.",
+      "about": "This computer is out of sync, because it and the others were changed separately. Look at the differences before syncing again.",
       "values": [
         {
           "name": "computer",
@@ -1093,12 +1093,12 @@
     {
       "code": "message_hub_missing",
       "group": "connection",
-      "about": "Shared rooms, locations, and memory sharing are waiting for a message hub. Set up a hub."
+      "about": "Shared rooms, locations, and memory sharing are waiting for a main computer. Set one up."
     },
     {
       "code": "message_hub_not_chosen",
       "group": "settings",
-      "about": "Shared rooms, locations, and memory sharing need a hub on the paired computers. Choose which computer to use as the hub."
+      "about": "Shared rooms, locations, and memory sharing need a main computer. Choose one of the paired computers."
     },
     {
       "code": "module_admission_refused",
@@ -1491,7 +1491,7 @@
     {
       "code": "move_wait_expired",
       "group": "wait",
-      "about": "The hub move is still going on after the wait ended. Check hub status for progress."
+      "about": "The change of main computer is still going on after the wait ended. Give it more time."
     },
     {
       "code": "move_waits_for_join",
@@ -1666,7 +1666,7 @@
     {
       "code": "nothing_to_cancel",
       "group": "not_found",
-      "about": "No confirmed hub join is waiting to be cancelled."
+      "about": "No join is waiting to be cancelled."
     },
     {
       "code": "old_hub_unknown",
@@ -1741,7 +1741,7 @@
     {
       "code": "pair_with_hub",
       "group": "connection",
-      "about": "This computer is not paired with the fleet's main computer. Pair with it before joining.",
+      "about": "This computer is not paired with the main computer of the others. Pair with it before joining.",
       "values": [
         {
           "name": "main_computer",
@@ -2146,7 +2146,7 @@
     {
       "code": "report_of_another_hub",
       "group": "settings",
-      "about": "The report of what comes along is for another main computer. Check hub status before retrying."
+      "about": "The report of what comes along is for another main computer. Check which one this computer uses before retrying."
     },
     {
       "code": "report_timeout",
@@ -2399,12 +2399,12 @@
     {
       "code": "split_blocked",
       "group": "settings",
-      "about": "The shared lists cannot be joined until the changes in the way are resolved."
+      "about": "This computer cannot sync again until the changes in the way are resolved."
     },
     {
       "code": "split_report_changed",
       "group": "wait",
-      "about": "The shared lists changed again while you reviewed them. Look at the new lists before joining."
+      "about": "Something changed again while you looked at the differences. Look at the new ones before syncing."
     },
     {
       "code": "stack_container_unproven",

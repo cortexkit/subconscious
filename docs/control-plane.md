@@ -150,6 +150,7 @@ so over a second, client connection. Test:
 | --- | --- | --- |
 | `server.describe` | Protocol version, advertised ops and capabilities, connected client count, counters, build commit and lock digest, capability-requirement status, machine id, data-volume status (`disk`), whether [Verify it's you](#can-the-person-confirm-here) can be asked here (`operator_prompt`), and the answering daemon's `pid` and `uptime_ms` (including time spent asleep). | `build_git_sha`, `build_lock_digest`, `machine_id`, `disk`, `operator_prompt`, `pid` and `uptime_ms` are absent from daemons that predate them. The daemon's version is in the connection file and the handshake, not here. |
 | `app.open` | Ask the daemon to start a verified release or explicitly trusted development build. | Unprivileged; starting an app grants nothing. Standalone request/reply bodies, not variants of the exhaustive control enums. |
+| `app.show_watch` | Watch for pages to show in Alfonso. | Requires the same current `alfonso-desktop` mark as `operator.review_watch`. |
 | `app.confirm` | Ask the person at this computer to confirm a desktop action. | Only a trusted `alfonso-desktop` client connection may call it. Always requires interactive presence. |
 | `connection.describe` | Read the daemon's facts about the caller's own connection. | Unprivileged, never prompts, and cannot inspect another connection. Standalone request/reply bodies. |
 | `operator.review_watch`, `operator.review_answer` | Show and answer [operator reviews](#desktop-review-watch-and-answer) for local routes. | Both require a current `alfonso-desktop` mark on the connection. |
@@ -3395,7 +3396,49 @@ match `executable_sha256` for this platform in the kept signed release index,
 and the indexed version meets the release floor. Otherwise it tries trusted
 test builds, newest first, until a recorded path still matches its digest.
 Explicit test approval does not depend on the release floor.
-`app.open` takes only the app id, not a path, arguments or environment variables.
+`app.open` never takes a path, process arguments or environment variables.
+
+**Show a Catalog package in Alfonso.**
+
+`server.describe.capabilities` includes `app-open-show/v1` on supporting
+daemons. A caller of `app.open` can add a page to display:
+
+```json
+{"op":"app.open","app":"alfonso-desktop","show":{"kind":"catalog_package","name":"@scope/name"}}
+```
+
+The name is at most 200 bytes and matches
+`@[a-z0-9]([a-z0-9-]*[a-z0-9])?/[a-z0-9]([a-z0-9-]*[a-z0-9])?` exactly.
+The daemon refuses without opening the app for an unsupported kind
+(`app_show_unknown_kind`), invalid name (`app_show_invalid_name`), a different
+app (`app_show_wrong_app`), or `after_exit: true` (`app_show_after_exit`). A
+malformed body gets `invalid_control_body`. The normal launch checks still
+apply. A page request grants no authority to install, update or remove anything.
+
+A successful reply to a request with `show` also includes `"show":"given"`
+(the watch's writer accepted the item, not an acknowledgement from the app)
+or `"show":"waits"`. The service retains only the newest waiting page, for up
+to 60 suspend-inclusive seconds. It gives the page only once, to the newest
+eligible watch. No behavior or body bytes change for requests without `show`.
+
+`HELLO_ACK.subc_ops` and the client operation list include `app.show_watch`.
+Alfonso sends `{"op":"app.show_watch"}` as a channel-0 `REQUEST` with
+`FLAG_SUBSCRIPTION`. The daemon sends `PUSH` on the request correlation:
+
+```json
+{"event":"ready"}
+{"event":"show","show":{"kind":"catalog_package","name":"@scope/name"}}
+```
+
+The first item is always `ready`. A connection without the current trusted
+Alfonso mark gets `operator_carrier_required`; a second watch on that same
+connection gets `already_watching`. `CANCEL`, connection close or loss of the
+mark ends the watch. Reconnect and open a new watch to receive new pages.
+
+See [app-show-v1](../vectors/app-show-v1/README.md) for wire samples.
+
+**Launch checks.**
+
 Starting an app grants nothing to the caller. A signed release never asks for
 approval when it opens. A test build needs the launch approval described below.
 
@@ -5067,9 +5110,25 @@ A module serving a route may ask the person to confirm a write before doing
 it. The daemon accepts the request on any connection but refuses it unless the
 conditions under `operator_request_not_permitted` below hold. The request names
 a `summary` and the caller's `route_channel` and `route_epoch` on the module's
-connection. It may also attach a [review](#operator-review). Only
+connection. It may also attach a [review](#operator-review) or name a program
+behind the caller with the optional `asked_over` object. Only
 `outcome: "confirmed"` confirms, and a review confirmation must carry the
 binding fields described below.
+
+`asked_over` contains a `route_channel` (unsigned 16-bit) and `route_epoch`
+(unsigned 32-bit) as numbered on the **opener module's** registration connection.
+It does not contain a module ID: the daemon uses the asking route's verified
+module opener and looks up the address only on that module's current
+connection. The named route must be live, unscoped, and opened by a direct local
+program, not a module or paired device. Otherwise, or if the object is malformed,
+the service ignores the member and proceeds as if it were absent.
+
+When accepted, `asked_over` selects the local program for the terminal or
+desktop prompt and its “requested by” label. The audit still names the asking
+module and records the named program's connection as `asked_for_connection`.
+Permissions, shortcuts, and grants still apply to the asking route, and the
+stricter `dangerous_from_terminal` decision on the two routes wins. Closing
+either route withdraws the question.
 
 If you pass on a verification cause to the caller, keep the entry unchanged,
 including `module: "subc"`.

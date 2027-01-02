@@ -17,7 +17,7 @@ Every other built-in prints piped `ck` plain text: `health <module>`, `module
 status`, `module logs`, `module stderr`, `module terminals`, `module rescan`,
 `module release`, `module restart` (including `--swap`), `module stop`, `module
 start`, `routes`, `catalog`, `provenance`, `daemon`, `daemon triage`, `daemon
-lint`, `doctor`, `machine`, `machine show`, `machine adopt`, `quota`, `setup`, `upgrade`, `hub`,
+lint`, `doctor`, `machine`, `machine show`, `machine adopt`, `backup`, `quota`, `setup`, `upgrade`, `hub`,
 `stack`, `mcp`, help and version. These are not covered by the
 three-table formatting guarantees.
 Under ckni, setup refuses where ck would ask, and
@@ -88,6 +88,9 @@ writes the doctor stream described below.
 | `machine replaces-old` | no JSON form |
 | `machine use-again` | no JSON form |
 | `machine keep-both` | no JSON form |
+| `backup on` | no JSON form |
+| `backup off` | no JSON form |
+| `backup now` | no JSON form |
 | `help` | no JSON form |
 | `version` | no JSON form |
 
@@ -410,8 +413,9 @@ ck hub join --stream --resume
 
 The join for the Alfonso app. It asks before it changes anything, says what comes
 along, and follows the join to its end. `<computer>` is the name or the fingerprint
-of a paired computer. Pass the fingerprint, because two computers can have the same
-name. `--resume` takes no computer and goes on with the join that waits or runs on
+of a paired computer, or of this computer in the case described below. Pass the
+fingerprint, because two computers can have the same name. `--resume` takes no
+computer and goes on with the join that waits or runs on
 this computer, for example after the app was closed. A second start for the same
 computer goes on with that join too. No other argument is allowed but `--subc`
 before the command. `--json` and `--cancel` are refused.
@@ -457,9 +461,14 @@ Just before `end` stands one line that says how it ended:
 computer it used before. When it is true, this computer uses the other one already
 or may do so, and its own projects and Fonsos wait. `--resume` goes on from there.
 
-**Split lists (samples v1.2).** A named join to the main computer that is already
+**Sync again (samples v1.7).** A named join to the main computer that is already
 selected may go straight to `split`, without `before` or a change of main
-computer. The preview has `cause` (`lists_parted` or `hub_log_gap`), `text`,
+computer. If this computer is the selected main computer and
+`hub.reconcile_status` reports `pending_review`, its own name or fingerprint
+also goes straight to `split`. The other side is an earlier state of this computer.
+Without a pending review, naming this computer itself is refused.
+
+The preview has `cause` (`lists_parted` or `hub_log_gap`), `text`,
 `blockers` (sentences), `keep`, `removals`, `not_kept`, `review`, `added`,
 `added_more`, `permissions_note` and `offline` (computer names). Each row has
 `item` (the entry ID), `kind`, `name`, `action`, `from`, `renamed_to`, `choices`
@@ -469,6 +478,23 @@ question names the computer that needs removing. A successful removal prompts
 another preview; a failed removal ends with its exit code. Any other blocker
 ends the join without applying the preview. Changes that settle themselves are
 not in the preview.
+
+Since v1.7, a `remove_again` question includes `computer: {name, fingerprint}`
+when the computer is identified. A split row with `from` can also include
+`from_computer: {name, fingerprint}` when Fonsos and Projects supplies the
+writer's identity. `ck` does not look up a writer by name.
+
+`split.blocker_details` describes the blockers as objects with `kind`,
+`sentence`, and optional `computers` and `modules` arrays. The existing blockers
+come first in the same order, one for each sentence in `blockers`; a final
+`permission_recovery.blocked_modules` entry may make the list longer. Display
+these details instead of `blockers` when they are present, never both. `kind`
+is the blocker code (including codes this version of `ck` does not recognize).
+`computers` contains `{name, fingerprint}` objects; `fingerprint` is absent when
+Fonsos and Projects identifies a computer by name alone. Display that name but
+do not offer actions that need its identity. `modules` contains `{id, name}`
+objects, with the ID also used as the name when `ck` has no name for a part.
+Empty arrays on a detail are omitted.
 
 `confirm_split` follows the preview. To confirm, send `choice: 0` with an optional
 `choices` object keyed by `item`, for example:
@@ -512,6 +538,12 @@ computer isn't ready yet, and `split_blocked` with the other code in `refused_wi
 if `ck` doesn't know that code. `join_unconfirmed` only means that no answer came.
 The failure `lists_parted` means that this version of Fonsos and Projects can't put
 the lists together, and sets `retry: true`. A newer version may not be out yet, so show `next` as it is.
+
+Since v1.7, a `failed` event for parts that haven't paused includes
+`blocker_details` in the same shape. Its one detail has kind
+`permission_recovery.blocked_modules` when the preview was waiting for those
+parts, or `guards_pending` when the service refused the confirmed join. Its
+`sentence` is the event's existing `sentence`.
 
 **`before`.** Each item has `kind` and `count`, and most have `names`, at most 20.
 `count` can be larger than the number of names. New kinds can come later.
@@ -1934,6 +1966,26 @@ Exit codes for the run: 0 updated, up to date or not approved; 1 partly updated,
 interrupted; 2 refused before any change. Recorded samples are in
 [`vectors/ck-upgrade-run-v1/`](../vectors/ck-upgrade-run-v1/README.md).
 
+### Open a Catalog link in Alfonso
+
+```text
+ck --json app open alfonso-desktop alfonso://catalog/@scope/name
+```
+
+The one optional address, at most 200 bytes, asks Alfonso to show a Catalog
+package, not act on it. With a supporting service, the JSON reply follows the
+[`app.open` contract](control-plane.md#appopen-and-connectiondescribe) with an additional `show`
+member: `given` if the service handed the page to Alfonso's connection or
+`waits` if the service is holding it for a watch.
+An invalid address or a second argument exits 65 without printing JSON or the
+address itself. Omitting the address preserves the ordinary app open.
+
+On Linux, the desktop entry passes `%u` to this command when the installed app
+has no `alfonso-launcher` beside it. With that launcher, and on Windows, the OS
+passes the address as the launcher's only argument. That launcher validates it
+before sending `app.open` with `show` to the service; it never passes the address
+as an argument to Alfonso itself.
+
 ### `ck.app.open_after_setup/v1`
 
 On refusal, `causes` stands beside `reason` and `sentence`.
@@ -2179,6 +2231,37 @@ renews what the service remembers of this computer, because that belongs to the 
 So it is refused, also with `--force`, while the running service says that this
 computer was copied or replaced, and while it doesn't answer that question. `note` is a
 sentence for the person that names `ck machine` for a copied computer.
+
+### `ck.backup/v1`
+
+`ck backup --json` and `ckni --json backup` print the same object, both with `schema`:
+
+```text
+{schema:"ck.backup/v1", state:string, setup:string|null, text:[string], next:string|null,
+ last_backup_at_ms:number|null, next_backup_at_ms:number|null,
+ used_bytes:number|null, limit_bytes:number|null, overview:{}}
+```
+
+| `state` | Meaning |
+| --- | --- |
+| `on` | This computer is backed up. `overview.state` can still name a problem, such as `failing` or `out_of_credit`. |
+| `paused` | Somebody paused backup. |
+| `waiting_for_person` | Backup isn't on yet: somebody has to say yes. |
+| `setting_up` | Backup is being turned on. |
+| `off` | Backup isn't on. `setup` says why. |
+| `unknown` | Backup and Restore reports a state that this version of `ck` doesn't know. |
+
+`setup` is the state's own name in Backup and Restore, for example `needs_account`,
+`needs_recovery_key`, `needs_credit`, `needs_approval`, `removed`, `keys_lost`, `copied` or
+`failed`. It is `null` if Backup and Restore doesn't send one, and new names can appear.
+`text` holds the lines that `ck backup` prints, and `next` the one command that comes next,
+or `null` if there is none or no command can do it. Both are for showing; their wording can
+change. `last_backup_at_ms` is `null` before the first backup. Sizes are in bytes, and a
+limit of 50 GB is 50,000,000,000. `overview` is the whole answer of `backup.overview`,
+unchanged.
+
+If the state can't be read, stdout stays empty, the error is on stderr, and the exit code
+isn't 0. `backup on`, `off` and `now` have no JSON form and refuse `--json`.
 
 ### `ck.quota/v1`
 

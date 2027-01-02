@@ -34,7 +34,7 @@ pub(super) mod stream;
 #[cfg(test)]
 mod tests;
 
-pub(super) const HELP: &str = "ck hub — move, join or inspect the message-bus hub\n\nUsage:\n  ck hub move <computer> [--wait <minutes>] [--json]\n  ck hub join <computer> [--json]\n  ck hub join --cancel [--json]\n  ck hub join --resume-permissions [--json]\n  ck hub join <computer> --stream [--yes-if-empty]\n  ck hub join --stream --resume\n  ck hub status [--json]\n  ck hub help windows-roaming\n\nUse a computer name or fingerprint. Connected Devices asks you to approve the hub change.\nRun join on the computer giving up its hub, then review the report before confirming.\n--cancel stops a pending join and brings back this computer's own message hub on supported versions.\n--resume-permissions reviews computers that have not reported and asks before resuming here.\nWith --stream, join prints one JSON object a line for a program and reads the answers from stdin.\n--yes-if-empty doesn't ask if this computer has nothing of its own; --resume goes on with a join.\nThe CLI waits for move progress for 15 minutes by default; the move continues after it exits.";
+pub(super) const HELP: &str = "ck hub — show or change your main computer, through which your computers stay in sync\n\nUsage:\n  ck hub move <computer> [--wait <minutes>] [--json]\n  ck hub join <computer> [--json]\n  ck hub join --cancel [--json]\n  ck hub join --resume-permissions [--json]\n  ck hub join <computer> --stream [--yes-if-empty]\n  ck hub join --stream --resume\n  ck hub status [--json]\n  ck hub help windows-roaming\n\nUse a computer name or fingerprint. Connected Devices asks you to approve the change.\nRun join on the computer that should use the other one as its main computer, then review the report before confirming.\n--cancel stops a pending join and makes this computer its own main computer again on supported versions.\n--resume-permissions reviews computers that have not reported and asks before resuming here.\nWith --stream, join prints one JSON object a line for a program and reads the answers from stdin.\n--yes-if-empty doesn't ask if this computer has nothing of its own; --resume goes on with a join.\nThe CLI waits for move progress for 15 minutes by default; the move continues after it exits.";
 
 /// How `ck setup join` starts the join after a pairing that it has just made. It is in
 /// no help text, because Connected Devices leaves its question out only right then.
@@ -57,7 +57,7 @@ const HUB_LEAVE: &str = "callosum.hub_leave";
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
 const DEFAULT_WAIT: Duration = Duration::from_secs(15 * 60);
 const TIMEOUT_EXIT_CODE: i32 = 2;
-const HOSTED_UNAVAILABLE: &str = "The hosted hub isn't available yet.";
+const HOSTED_UNAVAILABLE: &str = "A main computer hosted by CortexKit isn't available yet.";
 
 pub(super) enum Action {
     Move {
@@ -344,7 +344,7 @@ fn admit_failure(error: CallFailure) -> CkError {
                 ));
             }
             "backfill_incomplete" => {
-                "This computer hasn't caught up with the shared registry yet; retry shortly."
+                "This computer isn't in sync with your main computer yet; try again shortly."
             }
             "hub_move_held" => {
                 "The main computer is being changed already. Check `ck hub status`, and try again in a few minutes."
@@ -352,9 +352,9 @@ fn admit_failure(error: CallFailure) -> CkError {
             "invalid_request" | "invalid_params" => {
                 "Fonsos and Projects rejected the move request. Check that ck and Fonsos and Projects are up to date."
             }
-            _ => "Fonsos and Projects refused to prepare for the hub move.",
+            _ => "Fonsos and Projects refused to prepare for the change of main computer.",
         },
-        _ => "Fonsos and Projects did not answer the request to prepare for the hub move.",
+        _ => "Fonsos and Projects did not answer the request to prepare for the change of main computer.",
     };
     message(reason)
 }
@@ -393,13 +393,13 @@ fn switch_failure(action: &str, error: &CallFailure) -> CkError {
             "fed_not_paired" => "the target is not a verified paired computer.",
             _ => match said_by(refusal) {
                 Some(said) => return message(format!("{action}: {said}")),
-                None => "Connected Devices refused the hub change.",
+                None => "Connected Devices refused the change of main computer.",
             },
         },
         CallFailure::RouteRefused(_) => "the Connected Devices route is unavailable.",
         CallFailure::NoReply => {
             return message(
-                "Connected Devices did not confirm the hub change. Check `ck hub status` before retrying.",
+                "Connected Devices did not confirm the change of main computer. Check `ck hub status` before retrying.",
             );
         }
     };
@@ -508,7 +508,7 @@ async fn run_with(
     if current_hub == Some(&target.fingerprint) {
         let name = target.display_name();
         if json_output.enabled {
-            output_line(err, format_args!("{name} is already the hub."))?;
+            output_line(err, format_args!("{name} is already the main computer."))?;
             let progress = status::read_progress(
                 calls,
                 &roster,
@@ -520,7 +520,7 @@ async fn run_with(
             .await;
             return progress.render(json_output, out);
         }
-        return output_line(out, format_args!("{name} is already the hub."));
+        return output_line(out, format_args!("{name} is already the main computer."));
     }
 
     let old_hub_id = status::old_hub_id(calls, "Not moved").await?;
@@ -558,7 +558,7 @@ async fn move_in_one_step(
                 format!(" It is {} now.", computer.display_name())
             });
         message(format!(
-            "Not moved: the main computer was changed in the meantime.{now} Run the command again if you still want to move the hub."
+            "Not moved: the main computer was changed in the meantime.{now} Run the command again if you still want to change it."
         ))
     };
     let choice = calls
@@ -568,7 +568,7 @@ async fn move_in_one_step(
     let now = choice["fingerprint"].as_str();
     let Some(shown_main) = choice["shown_main"].as_str() else {
         return Err(message(
-            "Not moved: Connected Devices did not say which computer is the hub.",
+            "Not moved: Connected Devices did not say which computer is the main computer.",
         ));
     };
     // Without a shown hub, the recorded choice may be one that can't be used now.
@@ -614,7 +614,7 @@ async fn move_in_three_steps(
 ) -> Result<(), CkError> {
     let mut random = [0_u8; 16];
     getrandom::fill(&mut random)
-        .map_err(|_| message("Could not generate a hub move request key."))?;
+        .map_err(|_| message("Could not prepare the change of main computer."))?;
     let request_key = format!("{:032x}", u128::from_be_bytes(random));
     let admitted = calls
         .call(REGISTRY, ADMIT, json!({"request_key": request_key}))
@@ -624,7 +624,7 @@ async fn move_in_three_steps(
         || admitted["result"]["hold_until_ms"].as_i64().is_none()
     {
         return Err(message(
-            "Fonsos and Projects did not confirm that the hub move was admitted.",
+            "Fonsos and Projects did not confirm that the main computer may be changed.",
         ));
     }
     let switch = switch_hub(calls, selector).await;

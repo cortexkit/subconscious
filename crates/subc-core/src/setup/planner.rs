@@ -1640,6 +1640,7 @@ pub fn plan_upgrade(observed: &UpgradeObserved) -> UpgradePlan {
         plan.operations
             .push(UpgradeOperation::ConfigureMessageHub { target });
     }
+    let mut repair_app = None;
     let mut keep_app = None;
     for &target in &observed.roster {
         if malformed_stores.contains(&target.component)
@@ -1660,6 +1661,14 @@ pub fn plan_upgrade(observed: &UpgradeObserved) -> UpgradePlan {
             continue;
         }
         if target.component == Component::AlfonsoDesktop {
+            if observed.desktop_repair
+                && !matches!(
+                    observed.target_state(target),
+                    UpgradeState::NotInstalled | UpgradeState::FirstPlacement { .. }
+                )
+            {
+                repair_app = Some(UpgradeOperation::RepairDesktop { target });
+            }
             keep_app = plan_app_upgrade(&mut plan, observed, target);
             continue;
         }
@@ -1761,6 +1770,8 @@ pub fn plan_upgrade(observed: &UpgradeObserved) -> UpgradePlan {
     if !observed.roster.iter().any(|t| t.is_self_replacing()) {
         append_message_grants(observed, &mut plan);
     }
+    // Refresh the installed copy even if the download is refused or must wait.
+    plan.operations.extend(repair_app);
     // Last, so that nothing else waits for this download or fails with it.
     plan.operations.extend(keep_app);
     if super::upgrade_executor::unpaired_nats_upgrade(&plan).is_some() {
@@ -1788,12 +1799,11 @@ fn plan_app_upgrade(
         return None;
     }
     let Some((from, to, reason)) = state.pending_change() else {
-        if observed.desktop_repair {
-            return Some(UpgradeOperation::RepairDesktop { target });
+        if !observed.desktop_repair {
+            plan.outcomes.push(PlanOutcome::Noop {
+                scope: format!("{target} is already current"),
+            });
         }
-        plan.outcomes.push(PlanOutcome::Noop {
-            scope: format!("{target} is already current"),
-        });
         return None;
     };
     let refusal = match observed.release(target) {

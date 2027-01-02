@@ -189,7 +189,10 @@ impl ControlHandler {
         }
     }
 
-    async fn review_evidence(&self, _connection: ConnectionId) -> Option<OperatorAppStamp> {
+    pub(super) async fn review_evidence(
+        &self,
+        _connection: ConnectionId,
+    ) -> Option<OperatorAppStamp> {
         #[cfg(target_os = "linux")]
         return self.linux_review_stamp(_connection).await;
         #[cfg(not(target_os = "linux"))]
@@ -212,7 +215,7 @@ impl ControlHandler {
         self.review_desktop_mark(connection, stamps.get(&connection), fresh.as_ref())
     }
 
-    fn review_desktop_mark(
+    pub(super) fn review_desktop_mark(
         &self,
         connection: ConnectionId,
         cached: Option<&OperatorAppStamp>,
@@ -315,6 +318,7 @@ impl ControlHandler {
     /// Called while holding the operator-app stamps lock. Leave the answer RPC
     /// registered so revocation (unlike CANCEL) can reply `not_open`.
     pub(super) fn revoke_review_watch(&self, connection: ConnectionId) {
+        self.revoke_app_show(connection);
         let reviews = self
             .review_connections
             .lock()

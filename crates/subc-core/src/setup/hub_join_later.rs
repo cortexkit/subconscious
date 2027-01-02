@@ -72,7 +72,7 @@ fn remove(path: &Path) -> Result<(), String> {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(format!(
-            "Could not remove the message hub retry file: {error}"
+            "Could not remove the note to connect this computer later: {error}"
         )),
     }
 }

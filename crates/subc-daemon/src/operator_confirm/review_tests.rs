@@ -871,6 +871,38 @@ async fn a_delivered_review_survives_failed_legs_and_can_be_reopened() {
 }
 
 #[tokio::test]
+async fn asked_over_review_names_the_program_and_withdraws_on_route_close() {
+    let f = Fixture::new(
+        Arc::new(Immediate(ProviderResult::Approved)),
+        OperatorLimits::default(),
+    );
+    let opener = f.module("opener", 10, "opener-nonce").await;
+    let mut asking = f.module("asker", 11, "asker-nonce").await;
+    super::asked_over_tests::opened_by(&f, &asking, "opener");
+    let confirms = f.forwarding.operator_confirms();
+    let surface = desktop(71);
+    let mut events = register(&confirms, surface);
+    let mut body_in = request(&asking, Some(document()), json!(SUMMARY));
+    body_in["asked_over"] =
+        json!({"route_channel": opener.key.channel, "route_epoch": opener.epoch});
+    assert!(send(&f, &asking, 6, body_in).await.is_empty());
+    let id = opened(&mut events).await;
+    assert!(confirms.offer_review(surface, &id, |review, _| {
+        let header: Value = serde_json::from_slice(review.canonical.bytes()).unwrap();
+        assert!(header["opened_by"]
+            .as_str()
+            .unwrap()
+            .starts_with("a program on "));
+        true
+    }));
+    f.close(&opener);
+    assert_ended(&mut events, &id, ReviewEnded::Withdrawn).await;
+    let refused = receive(&mut asking.rx).await;
+    assert_eq!(body(&refused)["code"], error_codes::OPERATOR_DECLINED);
+    assert_reason(&refused, "route_closed");
+}
+
+#[tokio::test]
 async fn a_different_binding_on_the_same_channel_cannot_inherit_a_review() {
     let f = Fixture::new(
         Arc::new(Immediate(ProviderResult::Approved)),

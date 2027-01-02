@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.52.48
+
+- Add typed `app.open` page requests and the `app.show_watch` control stream. Omit the new `show` member from legacy requests and replies.
+
 ## 0.52.47
 
 - `WAITING_FOR_VAULT`, the notice of a restore that waits for the Credential Vault.

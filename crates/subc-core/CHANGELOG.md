@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.25.86
+
+- On a computer at its limit, an update no longer ends in the middle because the service needed more than ten seconds for one answer. It waits up to a minute.
+- `ck`, Setup and the doctor speak of your main computer, through which your computers stay in sync, and no longer of a message hub, a shared registry or shared lists. Two computers whose Fonsos and projects were changed separately are out of sync, and `ck hub join` shows the differences and syncs them again. Commands, codes and JSON members keep their names.
+- When a join is refused because nobody knows where some Fonsos run, `ck hub join` names them and says which computer has to be on.
+- A server without a screen can have a cloud backup now. `ck backup on` turns it on, or lets the computer into the backups that your account already has. `ck backup` shows whether it is on, when the last backup was made and how much of the limit is used, `ck backup now` makes one at once, and `ck backup off` pauses. Turning it on needs the newest Backup and Restore.
+- On Windows and Linux, a link on a package's page on the Catalog's website opens that package's page in Alfonso (from Alfonso 0.8.0 on). A link only shows a page; it never installs anything. Uninstalling removes the registration.
+- When this computer is its own main computer but is out of sync with an earlier state of itself, `ck hub join` can now show the differences and sync it again. The join stream also gives apps the identities of computers and parts involved, when known, alongside the existing sentences.
+
 ## 0.25.85
 
 - When a second try at a partly finished update changes nothing, `ck upgrade` no longer says that every part still has its old version.

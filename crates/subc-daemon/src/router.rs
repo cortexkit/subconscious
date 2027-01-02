@@ -878,7 +878,7 @@ impl FrameSink {
             .map_err(|(_, error)| error)
     }
 
-    fn try_send_owned(
+    pub(crate) fn try_send_owned(
         &self,
         frame: Frame,
         on_queue: impl FnOnce(),

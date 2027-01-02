@@ -932,34 +932,58 @@ fn accepts_exactly_128_mib_and_stops_chunked_oversend_at_the_actual_byte_cap() {
 #[cfg(unix)]
 #[test]
 fn real_fixture_source_fetches_without_path_tools_or_environment_proxy() {
-    use std::{fs, os::unix::fs::PermissionsExt, process::Command};
-
-    const CHILD: &str = "BOOTSTRAP_ARCHIVE_TEST_STAGE";
-    if let Some(stage) = std::env::var_os(CHILD) {
+    const TARGET: &str = "BOOTSTRAP_ARCHIVE_TEST_TARGET";
+    if let Some(target) = std::env::var_os(TARGET) {
+        let target = AlphaTarget::ALL
+            .into_iter()
+            .find(|t| t.label() == target)
+            .unwrap();
         let file = OpenOptions::new()
             .create_new(true)
             .read(true)
             .write(true)
-            .open(stage)
+            .open("archive")
             .unwrap();
-        let (_, metadata) = fetch(file, true, &mut |_, _| {}).unwrap().into_parts();
+        let verified = if PlatformObservation::current() == PlatformObservation::Supported(target) {
+            fetch(file, true, &mut |_, _| {})
+        } else {
+            fetch_for_platform(file, true, Some(target), &mut |_, _| {})
+        };
+        let (_, metadata) = verified.unwrap().into_parts();
         assert_eq!(metadata.version, env!("CARGO_PKG_VERSION"));
         assert!(metadata.preserve_test_source);
         return;
     }
-
-    let PlatformObservation::Supported(target) = PlatformObservation::current() else {
+    let PlatformObservation::Supported(host) = PlatformObservation::current() else {
         return;
     };
+    real_fixture_fetch(host, TARGET);
+    // Rosetta selects the Mac's native arm64 packages. Exercise the Intel
+    // bootstrap's stricter inventory check even on a non-Intel host.
+    if host != AlphaTarget::DarwinX64 {
+        real_fixture_fetch(AlphaTarget::DarwinX64, TARGET);
+    }
+}
+
+#[cfg(unix)]
+fn real_fixture_fetch(target: AlphaTarget, target_env: &str) {
+    use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+
     let version = env!("CARGO_PKG_VERSION");
     let path = format!("/subc-core-v{version}/ck-{}.zip", target.label());
     let fixture = Fixture::serve(|base| {
         let mut doc = index(base);
+        if target == AlphaTarget::DarwinX64 {
+            list_intel_setup_assets(&mut doc, base);
+        }
         let core = &mut doc["components"]["core"];
         core["version"] = json!(version);
         core["release"] = json!(format!("subc-core-v{version}"));
-        core["assets"] =
-            json!({ (target.label()): {"ck": asset(format!("{base}{path}"), ARCHIVE)} });
+        core["assets"]
+            .as_object_mut()
+            .unwrap()
+            .entry(target.label())
+            .or_insert_with(|| json!({}))["ck"] = asset(format!("{base}{path}"), ARCHIVE);
         let (bytes, signature) = signed(doc);
         let path = path.clone();
         move |request, mut socket| match request {
@@ -983,7 +1007,10 @@ fn real_fixture_source_fetches_without_path_tools_or_environment_proxy() {
             ),
         ])
         .current_dir(fixture.stage.path())
-        .env(CHILD, fixture.stage.join("archive"))
+        .env(target_env, target.label())
+        .env("HOME", fixture.stage.path())
+        .env("XDG_DATA_HOME", fixture.stage.join("data"))
+        .env("XDG_CONFIG_HOME", fixture.stage.join("config"))
         .env("PATH", fixture.stage.path())
         .env("CK_RELEASE_INDEX_URL", format!("{}/index", fixture.base))
         .env("CK_TEST_RELEASE_INDEX_PUBKEY", key());
@@ -1002,7 +1029,31 @@ fn real_fixture_source_fetches_without_path_tools_or_environment_proxy() {
         .env_remove("no_proxy")
         .output()
         .unwrap();
-    assert!(output.status.success(), "{output:?}");
+    assert!(output.status.success(), "{}: {output:?}", target.label());
     fixture.assert_requests(&["/index", &path]);
     assert!(!fixture.stage.join("sentinel").exists());
+}
+
+#[cfg(unix)]
+fn list_intel_setup_assets(doc: &mut Value, base: &str) {
+    use crate::setup::{components, local_mcp};
+    let target = AlphaTarget::DarwinX64;
+    // Intel preflight expects these packages in the list, but the bootstrap
+    // must not fetch any of them except ck.
+    let placeholder = |name| asset(format!("{base}/unused/{name}.zip"), b"not downloaded");
+    for part in Component::ALL {
+        if part == Component::Synapse {
+            continue;
+        }
+        let assets = components::required_setup_assets(part, target)
+            .map(|name| (name.to_owned(), placeholder(name)))
+            .collect::<serde_json::Map<_, _>>();
+        doc["components"][part.label()] = json!({
+            "version": VERSION, "release": format!("v{VERSION}"),
+            "assets": { (target.label()): assets },
+        });
+    }
+    for &name in local_mcp::programs(target) {
+        doc["components"]["core"]["assets"][target.label()][name] = placeholder(name);
+    }
 }

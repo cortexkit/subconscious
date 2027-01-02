@@ -149,7 +149,7 @@ impl HubArea {
             || inner.renewal.is_some()
             || !inner.still_at(record)
         {
-            return Err("the hub changed while reconciling its memory streams".into());
+            return Err("the main computer changed while its shared memory was prepared".into());
         }
         if record.memory_change != Some(change) {
             let mut next = record.clone();
@@ -183,7 +183,7 @@ impl HubArea {
             self.reconcile_memory(record, box_created?).await
         })
         .await
-        .unwrap_or_else(|_| Err("timed out reconciling hub memory streams".into()));
+        .unwrap_or_else(|_| Err("preparing the shared memory took too long".into()));
         let mut inner = self.inner();
         inner.memory_ready = result.is_ok();
         match result {

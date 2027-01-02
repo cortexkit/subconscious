@@ -1,0 +1,432 @@
+{
+  "cancel_keys_lost": {
+    "frame": "response",
+    "method": "engram.backup_enable_cancel",
+    "reply": {
+      "result": {
+        "setup": {
+          "reason": "cancelled",
+          "requestKey": "request",
+          "state": "keys_lost"
+        }
+      }
+    },
+    "when": "That attempt was cancelled. Every other end looks the same, with its own reason."
+  },
+  "join_keys_lost": {
+    "frame": "response",
+    "method": "engram.backup_join",
+    "reply": {
+      "result": {
+        "setup": {
+          "requestKey": "request",
+          "state": "setting_up"
+        }
+      }
+    },
+    "when": "The button was pressed on a computer that lost its keys."
+  },
+  "join_removed": {
+    "frame": "response",
+    "method": "engram.backup_join",
+    "reply": {
+      "result": {
+        "setup": {
+          "requestKey": "request",
+          "state": "setting_up"
+        }
+      }
+    },
+    "when": "The button was pressed on a removed computer."
+  },
+  "overview_keys_lost": {
+    "frame": "response",
+    "method": "backup.overview",
+    "reply": {
+      "result": {
+        "code": "keys_missing",
+        "sentence": "This computer lost its backup keys.",
+        "setup": {
+          "computers": [
+            {
+              "id": "11111111111111111111111111111111",
+              "name": "Home Desk",
+              "state": "ready"
+            },
+            {
+              "id": "33333333333333333333333333333333",
+              "lastSeenMs": 1790000000000,
+              "name": "Work Desk",
+              "state": "away"
+            },
+            {
+              "id": "44444444444444444444444444444444",
+              "name": "Study",
+              "state": "unavailable"
+            }
+          ],
+          "state": "keys_lost"
+        },
+        "state": "failing"
+      }
+    },
+    "when": "The vault has answered for a minute that it has no backup keys, and another computer can help."
+  },
+  "overview_keys_lost_alone": {
+    "frame": "response",
+    "method": "backup.overview",
+    "reply": {
+      "result": {
+        "code": "keys_missing",
+        "sentence": "This computer lost its backup keys. You need your recovery key.",
+        "setup": {
+          "alone": true,
+          "state": "keys_lost"
+        },
+        "state": "failing"
+      }
+    },
+    "when": "The keys are lost, and the account lists no other computer. Only the recovery key helps."
+  },
+  "overview_removed": {
+    "frame": "response",
+    "method": "backup.overview",
+    "reply": {
+      "result": {
+        "code": "publish_device_not_enrolled",
+        "sentence": "This computer was removed from your backups.",
+        "setup": {
+          "state": "removed"
+        },
+        "state": "failing"
+      }
+    },
+    "when": "The cloud refused this computer as removed. Which computers can help isn't known yet."
+  },
+  "overview_removed_backup_waits": {
+    "frame": "response",
+    "method": "backup.overview",
+    "reply": {
+      "result": {
+        "code": "publish_device_not_enrolled",
+        "sentence": "This computer was removed from your backups.",
+        "setup": {
+          "computers": [
+            {
+              "id": "11111111111111111111111111111111",
+              "name": "Home Desk",
+              "state": "ready"
+            },
+            {
+              "id": "33333333333333333333333333333333",
+              "lastSeenMs": 1790000000000,
+              "name": "Work Desk",
+              "state": "away"
+            },
+            {
+              "id": "44444444444444444444444444444444",
+              "name": "Study",
+              "state": "unavailable"
+            }
+          ],
+          "state": "removed",
+          "waitingBackups": {
+            "count": 1,
+            "newestAtMs": 1790000000000
+          }
+        },
+        "state": "failing"
+      }
+    },
+    "when": "Removed, and a backup still waits here for its upload. Getting back in replaces it with a new one."
+  },
+  "overview_removed_cancelled": {
+    "frame": "response",
+    "method": "backup.overview",
+    "reply": {
+      "result": {
+        "code": "publish_device_not_enrolled",
+        "sentence": "This computer was removed from your backups.",
+        "setup": {
+          "reason": "cancelled",
+          "requestKey": "request",
+          "state": "removed"
+        },
+        "state": "failing"
+      }
+    },
+    "when": "The attempt was cancelled on this computer."
+  },
+  "overview_removed_cloud_unavailable": {
+    "frame": "response",
+    "method": "backup.overview",
+    "reply": {
+      "result": {
+        "code": "publish_device_not_enrolled",
+        "sentence": "This computer was removed from your backups.",
+        "setup": {
+          "reason": "cloud_unavailable",
+          "requestKey": "request",
+          "state": "removed"
+        },
+        "state": "failing"
+      }
+    },
+    "when": "The other computer couldn't reach the cloud."
+  },
+  "overview_removed_computer_away": {
+    "frame": "response",
+    "method": "backup.overview",
+    "reply": {
+      "result": {
+        "code": "publish_device_not_enrolled",
+        "sentence": "This computer was removed from your backups.",
+        "setup": {
+          "reason": "computer_away",
+          "requestKey": "request",
+          "state": "setting_up"
+        },
+        "state": "failing"
+      }
+    },
+    "when": "The button was pressed, and the other computer went off before it got the request."
+  },
+  "overview_removed_computers": {
+    "frame": "response",
+    "method": "backup.overview",
+    "reply": {
+      "result": {
+        "code": "publish_device_not_enrolled",
+        "sentence": "This computer was removed from your backups.",
+        "setup": {
+          "computers": [
+            {
+              "id": "11111111111111111111111111111111",
+              "name": "Home Desk",
+              "state": "ready"
+            },
+            {
+              "id": "33333333333333333333333333333333",
+              "lastSeenMs": 1790000000000,
+              "name": "Work Desk",
+              "state": "away"
+            },
+            {
+              "id": "44444444444444444444444444444444",
+              "name": "Study",
+              "state": "unavailable"
+            }
+          ],
+          "state": "removed"
+        },
+        "state": "failing"
+      }
+    },
+    "when": "Removed, and the paired computers have answered. The button can be offered."
+  },
+  "overview_removed_computers_disagree": {
+    "frame": "response",
+    "method": "backup.overview",
+    "reply": {
+      "result": {
+        "code": "publish_device_not_enrolled",
+        "sentence": "This computer was removed from your backups.",
+        "setup": {
+          "reason": "computers_disagree",
+          "requestKey": "request",
+          "state": "removed"
+        },
+        "state": "failing"
+      }
+    },
+    "when": "The other computer's signed history doesn't continue the one this computer knows, or still lists its old key. Nothing here was changed."
+  },
+  "overview_removed_declined": {
+    "frame": "response",
+    "method": "backup.overview",
+    "reply": {
+      "result": {
+        "code": "publish_device_not_enrolled",
+        "sentence": "This computer was removed from your backups.",
+        "setup": {
+          "reason": "declined",
+          "requestKey": "request",
+          "state": "removed"
+        },
+        "state": "failing"
+      }
+    },
+    "when": "The person said no."
+  },
+  "overview_removed_internal": {
+    "frame": "response",
+    "method": "backup.overview",
+    "reply": {
+      "result": {
+        "code": "publish_device_not_enrolled",
+        "sentence": "This computer was removed from your backups.",
+        "setup": {
+          "reason": "internal",
+          "requestKey": "request",
+          "state": "removed"
+        },
+        "state": "failing"
+      }
+    },
+    "when": "Something else failed. The log says what."
+  },
+  "overview_removed_interrupted": {
+    "frame": "response",
+    "method": "backup.overview",
+    "reply": {
+      "result": {
+        "code": "publish_device_not_enrolled",
+        "sentence": "This computer was removed from your backups.",
+        "setup": {
+          "reason": "interrupted",
+          "requestKey": "request",
+          "state": "removed"
+        },
+        "state": "failing"
+      }
+    },
+    "when": "The other computer no longer knows the request."
+  },
+  "overview_removed_no_computer": {
+    "frame": "response",
+    "method": "backup.overview",
+    "reply": {
+      "result": {
+        "code": "publish_device_not_enrolled",
+        "sentence": "This computer was removed from your backups.",
+        "setup": {
+          "computers": [],
+          "state": "removed"
+        },
+        "state": "failing"
+      }
+    },
+    "when": "Removed, and none of the account's other computers is paired with this one."
+  },
+  "overview_removed_not_paired": {
+    "frame": "response",
+    "method": "backup.overview",
+    "reply": {
+      "result": {
+        "code": "publish_device_not_enrolled",
+        "sentence": "This computer was removed from your backups.",
+        "setup": {
+          "reason": "not_paired",
+          "requestKey": "request",
+          "state": "removed"
+        },
+        "state": "failing"
+      }
+    },
+    "when": "The other computer is no longer paired with this one."
+  },
+  "overview_removed_timed_out": {
+    "frame": "response",
+    "method": "backup.overview",
+    "reply": {
+      "result": {
+        "code": "publish_device_not_enrolled",
+        "sentence": "This computer was removed from your backups.",
+        "setup": {
+          "reason": "timed_out",
+          "requestKey": "request",
+          "state": "removed"
+        },
+        "state": "failing"
+      }
+    },
+    "when": "Nobody answered the card in time."
+  },
+  "overview_removed_update_required": {
+    "frame": "response",
+    "method": "backup.overview",
+    "reply": {
+      "result": {
+        "code": "publish_device_not_enrolled",
+        "sentence": "This computer was removed from your backups.",
+        "setup": {
+          "reason": "update_required",
+          "requestKey": "request",
+          "state": "removed"
+        },
+        "state": "failing"
+      }
+    },
+    "when": "The other computer runs a version that can't let computers in."
+  },
+  "overview_removed_vault_refused": {
+    "frame": "response",
+    "method": "backup.overview",
+    "reply": {
+      "result": {
+        "code": "publish_device_not_enrolled",
+        "sentence": "This computer was removed from your backups.",
+        "setup": {
+          "reason": "vault_unavailable",
+          "requestKey": "request",
+          "state": "removed"
+        },
+        "state": "failing"
+      }
+    },
+    "when": "This computer's vault couldn't name the account."
+  },
+  "overview_removed_vault_unavailable": {
+    "frame": "response",
+    "method": "backup.overview",
+    "reply": {
+      "result": {
+        "code": "publish_device_not_enrolled",
+        "sentence": "This computer was removed from your backups.",
+        "setup": {
+          "reason": "vault_unavailable",
+          "requestKey": "request",
+          "state": "setting_up"
+        },
+        "state": "failing"
+      }
+    },
+    "when": "The person said yes, and this computer's vault is locked. It goes on by itself."
+  },
+  "overview_removed_waiting": {
+    "frame": "response",
+    "method": "backup.overview",
+    "reply": {
+      "result": {
+        "code": "publish_device_not_enrolled",
+        "sentence": "This computer was removed from your backups.",
+        "setup": {
+          "confirmByMs": 1790086400000,
+          "requestKey": "request",
+          "state": "waiting_for_person",
+          "waitingFor": {
+            "fingerprint": "28dd3344abcdef000000000000000000",
+            "name": "Home Desk"
+          }
+        },
+        "state": "failing"
+      }
+    },
+    "when": "The card is open on the other computer and on the phone."
+  },
+  "overview_replacing": {
+    "frame": "response",
+    "method": "backup.overview",
+    "reply": {
+      "result": {
+        "sentence": "Backup is off on this computer.",
+        "setup": {
+          "reason": "vault_unavailable",
+          "state": "setting_up"
+        },
+        "state": "off"
+      }
+    },
+    "when": "The new keys are checked and wait for the vault, after a restart or after a recovery. There is nothing to press."
+  }
+}

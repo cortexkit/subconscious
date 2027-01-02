@@ -148,6 +148,26 @@ async fn approver_list_question_is_asked_about_the_program_that_asked_for_it() {
 }
 
 #[tokio::test]
+async fn asked_over_passes_the_named_program_to_the_prompt_provider() {
+    use super::asked_over_tests::{ask_on, opened_by, send_asked_over};
+
+    let asked = Arc::new(Asked::default());
+    let f = Fixture::new(asked.clone(), OperatorLimits::default());
+    let opener = f.module("opener", 10, "opener-nonce").await;
+    let mut asking = f.module("asker", 11, "asker-nonce").await;
+    opened_by(&f, &asking, "opener");
+    let program = Connected::new();
+    f.forwarding
+        .operator_confirms()
+        .record_program(opener.client.connection_id, program.evidence());
+    assert!(send_asked_over(&f, &asking, ask_on(&asking, &opener))
+        .await
+        .is_empty());
+    assert_eq!(body(&receive(&mut asking.rx).await)["outcome"], "confirmed");
+    assert_eq!(asked.take(), [Some(program.child.id())]);
+}
+
+#[tokio::test]
 async fn a_modules_question_is_asked_about_the_program_that_opened_its_route() {
     let asked = Arc::new(Asked::default());
     let f = Fixture::new(asked.clone(), OperatorLimits::default());

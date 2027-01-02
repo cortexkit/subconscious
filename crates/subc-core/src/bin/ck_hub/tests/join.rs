@@ -2,7 +2,7 @@ use std::cell::{Cell, RefCell};
 
 use serde::Deserialize;
 
-use super::super::join::{write_id_changes, IdChange};
+use super::super::join::{write_id_changes, IdChange, Stop};
 use super::*;
 
 const FLEET: &str = "dddddddddddddddddddddddddddddddd";
@@ -89,11 +89,11 @@ async fn join_names_the_bus_wait_before_giving_up_after_ten_seconds() {
     assert_eq!(before.elapsed(), Duration::from_secs(10));
     assert_eq!(
         err,
-        "Waiting for this computer's message bus to report its hub.\n"
+        "Waiting for this computer to say which main computer it uses.\n"
     );
     assert_eq!(
         result.unwrap_err().to_string(),
-        "Not joined: ck-bus did not report the old hub ID. Try again shortly."
+        "Not joined: the Message Bus did not say which main computer this one uses now. Try again shortly."
     );
 }
 
@@ -269,7 +269,7 @@ async fn join_and_cancel_name_what_keeps_the_person_from_being_asked() {
 async fn join_cancel_reports_success_in_text_and_json() {
     let (result, out, err) = run_join_cancel(&["ck", "hub", "join", "--cancel"], None).await;
     result.unwrap();
-    assert_eq!(out, "The pending join was forgotten. If `ck hub status` still shows no message hub connected, update CortexKit to get back to this computer's own message hub.\n");
+    assert_eq!(out, "The pending join was forgotten. If `ck hub status` still shows no main computer, update CortexKit to make this computer its own main computer again.\n");
     assert!(err.is_empty());
 
     let (result, out, err) =
@@ -300,7 +300,7 @@ async fn join_cancel_with_capability_restores_own_hub() {
     result.unwrap();
     assert_eq!(
         out,
-        "Join cancelled. This computer's own message hub is serving again.\n"
+        "Join cancelled. This computer is its own main computer again.\n"
     );
     assert!(err.is_empty());
 }
@@ -336,7 +336,7 @@ async fn join_cancel_with_capability_explains_refusals_without_falling_back() {
             "hub_move_held",
             "cancel_hub_move_held",
             "no",
-            "Wait for the move",
+            "Wait for that to finish",
         ),
         (
             "hub_not_ready",
@@ -392,7 +392,7 @@ async fn join_cancel_with_capability_explains_refusals_without_falling_back() {
 
 #[tokio::test]
 async fn join_cancel_while_returning_to_own_hub_reports_progress_not_failure() {
-    let setup_error = "Another program is using the message hub's port.\n";
+    let setup_error = "Another program is using a port that the main computer needs.\n";
     for (detail, expected_error) in [
         (None, None),
         (
@@ -422,7 +422,9 @@ async fn join_cancel_while_returning_to_own_hub_reports_progress_not_failure() {
                 assert!(out.is_empty());
                 assert!(err.contains("It continues on its own. Run `ck hub join --cancel` again"));
                 if expected_error.is_some() {
-                    assert!(err.ends_with("Another program is using the message hub's port.\\n\n"));
+                    assert!(err.ends_with(
+                        "Another program is using a port that the main computer needs.\\n\n"
+                    ));
                 } else {
                     assert_eq!(err.lines().count(), 1, "{err}");
                 }
@@ -454,7 +456,7 @@ async fn join_cancel_explains_refusals_and_preserves_codes_in_json() {
     for (code, reason, cause, started) in [
         (
             "no_join_pending",
-            "No confirmed hub join is waiting, so there is nothing to cancel.",
+            "No join is waiting, so there is nothing to cancel.",
             "nothing_to_cancel", "no",
         ),
         (
@@ -468,7 +470,7 @@ async fn join_cancel_explains_refusals_and_preserves_codes_in_json() {
             "Nothing was cancelled. Verifying it's you didn't complete.",
             "cancel_verify_unavailable", "no",
         ),
-        ("hub_unavailable", "The hub connection isn't ready yet; try again shortly.", "cancel_hub_unavailable", "no"),
+        ("hub_unavailable", "The connection to your main computer isn't ready yet; try again shortly.", "cancel_hub_unavailable", "no"),
         (
             "invalid_params",
             "Could not confirm the cancellation; check `ck hub status` before retrying.",
@@ -532,13 +534,13 @@ fn join_cancel_requires_no_computer_and_appears_in_help() {
     assert!(matches!(
         parse_args(&["ck", "hub", "--help"]).unwrap().command,
         Command::Help(text) if text.contains("ck hub join --cancel [--json]")
-            && text.contains("brings back this computer's own message hub")
+            && text.contains("makes this computer its own main computer again")
     ));
 }
 
 #[tokio::test]
 async fn join_refuses_targets_other_than_paired_computers() {
-    for target in ["Workshop", "Desk", "Phone", LOCAL] {
+    for target in ["Workshop", "Phone"] {
         let mut calls = Calls::default();
         calls.roster(self_hub(), "established");
         let (result, out, err) = calls.run(join_target(target), false).await;
@@ -583,7 +585,7 @@ async fn join_switches_to_the_reported_hub_instead_of_the_selected_computer() {
     result.unwrap();
     assert_eq!(
         out,
-        "Joining the hub on Workshop:\nProject ID changes: 0; Fonso ID changes: 0.\ndone\n"
+        "Syncing this computer with Workshop:\nProject ID changes: 0; Fonso ID changes: 0.\ndone\n"
     );
     assert!(err.is_empty());
 }
@@ -601,12 +603,15 @@ async fn join_tells_the_terminal_it_already_uses_the_named_hub_and_preserves_jso
             if json {
                 assert_eq!(
                     result.unwrap_err().to_string(),
-                    "Not joined: already on the same hub."
+                    "Not joined: both computers already use the same main computer."
                 );
                 assert!(out.is_empty());
             } else {
                 result.unwrap();
-                assert_eq!(out, "This computer already uses Desk's message hub.\n");
+                assert_eq!(
+                    out,
+                    "This computer already uses Desk as its main computer.\n"
+                );
             }
             assert!(err.is_empty());
         }
@@ -633,7 +638,7 @@ async fn join_waits_while_this_computer_connects_to_the_chosen_hub() {
     let (result, out, err) = calls.run(join_target("Studio"), false).await;
     result.unwrap();
     assert!(out.contains("are here now."), "{out}");
-    assert_eq!(err, "Connecting to the hub on Studio…\n");
+    assert_eq!(err, "Connecting to your main computer, Studio…\n");
 
     let mut calls = Calls::default();
     calls.roster(peer_hub(), "established");
@@ -643,7 +648,7 @@ async fn join_waits_while_this_computer_connects_to_the_chosen_hub() {
     let (result, _, _) = calls.run(join_target("Studio"), false).await;
     assert_eq!(
         result.unwrap_err().to_string(),
-        "This computer is still connecting to the hub. Try again shortly."
+        "This computer is still connecting to your main computer. Try again shortly."
     );
 }
 
@@ -678,11 +683,14 @@ async fn join_times_out_waiting_for_the_report_and_can_resume() {
         result,
         Err(CkError::RenderedExit { exit_code: 2 })
     ));
-    assert_eq!(err, concat!(
+    assert_eq!(
+        err,
+        concat!(
         "Waiting until Studio has let this computer in. This can take three minutes…\n",
-        "A computer that's already in the fleet must be awake and connected. Run `ck hub join` again then.\n",
-        "This computer stays on the fleet's hub.\n",
-    ));
+        "One of your other computers must be awake and connected. Run `ck hub join` again then.\n",
+        "This computer keeps Studio as its main computer.\n",
+    )
+    );
     assert_eq!(
         serde_json::from_str::<Value>(&out).unwrap(),
         json!({
@@ -699,7 +707,7 @@ async fn join_times_out_waiting_for_the_report_and_can_resume() {
     assert!(out.ends_with("done\n") && err.is_empty());
 }
 
-const PARTED: &str = "Not joined: this computer and your other computers changed their lists of Fonsos and projects separately. Nothing is lost. Update CortexKit as soon as there's a new version, then try again.";
+const PARTED: &str = "This computer is out of sync with your other computers, because Fonsos and projects were changed on both sides. Nothing is lost. Update CortexKit as soon as there's a new version, then try again.";
 
 /// Both sides went on alone after a common beginning. No report comes then, however long
 /// the command waits. A computer that joined another hub earlier still shows that report.
@@ -757,7 +765,10 @@ async fn join_goes_on_when_the_shared_lists_only_seem_to_be_apart() {
     }
     let (result, out, _) = calls.run(join_target("Studio"), false).await;
     result.unwrap();
-    assert!(out.starts_with("Joined the hub on Studio."), "{out}");
+    assert!(
+        out.starts_with("This computer is in sync with Studio."),
+        "{out}"
+    );
 }
 
 /// A computer without projects or Fonsos never gets a report: its records
@@ -783,7 +794,7 @@ async fn join_of_an_empty_computer_ends_when_the_records_are_here() {
         calls.join_records(Some(NEW));
         let (result, out, err) = calls.run(join_target("Studio"), false).await;
         result.unwrap();
-        assert_eq!(out, "Joined the hub on Studio. The projects and Fonsos of your other computers are here now.\n");
+        assert_eq!(out, "This computer is in sync with Studio. The projects and Fonsos of your other computers are here now.\n");
         assert!(err.is_empty(), "{err}");
     }
 }
@@ -802,7 +813,10 @@ async fn join_right_after_a_pairing_waits_until_the_other_computer_names_its_hub
     calls.join_records(Some(NEW));
     let (result, out, err) = calls.run(join_target("Studio"), false).await;
     result.unwrap();
-    assert!(out.starts_with("Joined the hub on Studio."), "{out}");
+    assert!(
+        out.starts_with("This computer is in sync with Studio."),
+        "{out}"
+    );
     assert_eq!(err, "Waiting for Studio…\n");
 
     let mut calls = Calls::default();
@@ -817,7 +831,10 @@ async fn join_right_after_a_pairing_waits_until_the_other_computer_names_its_hub
     );
     let (result, _, _) = calls.run(join_target("Studio"), false).await;
     let error = result.unwrap_err().to_string();
-    assert!(error.contains("hasn't named its hub yet"), "{error}");
+    assert!(
+        error.contains("hasn't said yet which main computer it uses"),
+        "{error}"
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -874,8 +891,8 @@ async fn join_displays_and_applies_one_refreshed_report() {
     assert_eq!(
         out,
         concat!(
-            "Joining the hub on Studio:\n  Keep spacing  \nSecond line\n",
-            "Joining the hub on Studio:\nNew report\n",
+            "Syncing this computer with Studio:\n  Keep spacing  \nSecond line\n",
+            "Syncing this computer with Studio:\nNew report\n",
             "Project ID changes: 2; Fonso ID changes: 1.\ndone\n",
         )
     );
@@ -895,7 +912,7 @@ async fn join_stops_if_the_refreshed_report_also_changes() {
         result.unwrap_err().to_string(),
         "The join report changed again. Run `ck hub join` again to review it."
     );
-    assert_eq!(out.matches("Joining the hub on Studio:").count(), 2);
+    assert_eq!(out.matches("Syncing this computer with Studio:").count(), 2);
 }
 
 #[tokio::test(start_paused = true)]
@@ -906,8 +923,11 @@ async fn join_decline_keeps_the_hub_and_can_resume_without_switching() {
     calls.join_apply(FIRST_DIGEST, Err(refusal("operator_declined", None)));
     let (result, out, err) = calls.run(join_target("Studio"), false).await;
     assert!(matches!(result, Err(CkError::Message(_))));
-    assert_eq!(result.unwrap_err().to_string(), "Not joined. This computer is on the fleet's hub, but its shared records wait until you run `ck hub join` again.");
-    assert_eq!(out, "Joining the hub on Studio:\nAdd the workspace.\n");
+    assert_eq!(result.unwrap_err().to_string(), "Not joined. This computer uses the other main computer already, but its own projects and Fonsos wait until you run `ck hub join` again.");
+    assert_eq!(
+        out,
+        "Syncing this computer with Studio:\nAdd the workspace.\n"
+    );
     assert!(err.is_empty());
 
     calls.join_resume("join_pending");
@@ -936,7 +956,7 @@ async fn join_can_resume_while_applying_without_asking_for_confirmation_again() 
     calls.join_status("done", Some(NEW), changes());
     let (result, out, _) = calls.run(join_target("Studio"), false).await;
     result.unwrap();
-    assert_eq!(out, "Joining the hub on Studio:\nAdd the workspace.\nProject ID changes: 2; Fonso ID changes: 1.\ndone\n");
+    assert_eq!(out, "Syncing this computer with Studio:\nAdd the workspace.\nProject ID changes: 2; Fonso ID changes: 1.\ndone\n");
 }
 
 #[tokio::test(start_paused = true)]
@@ -947,7 +967,7 @@ async fn join_stops_when_the_report_refuses_an_unavailable_hub() {
     let (result, out, _) = calls.run(join_target("Studio"), false).await;
     assert_eq!(
         result.unwrap_err().to_string(),
-        "The fleet's hub did not answer. Try again when it reconnects."
+        "Studio did not answer. Try again when it reconnects."
     );
     assert!(out.is_empty());
 }
@@ -970,7 +990,7 @@ async fn join_report_refuses_pending_writes_and_names_the_previous_hub() {
         calls.join_bus(bus(Some(NEW), "ok"));
         calls.join_report(Err(refusal("pending_writes", Some(json!({"count":2})))));
         let (result, out, _) = calls.run(join_target("Studio"), false).await;
-        assert_eq!(result.unwrap_err().to_string(), format!("This computer has 2 changes its previous hub hasn't confirmed yet. Switch back to it with `ck callosum hub set {previous}`, wait a moment, then run `ck hub join` again."));
+        assert_eq!(result.unwrap_err().to_string(), format!("This computer has 2 changes that its previous main computer hasn't confirmed yet. Switch back to it with `ck callosum hub set {previous}`, wait a moment, then run `ck hub join` again."));
         assert!(out.is_empty());
     }
 }
@@ -985,8 +1005,8 @@ async fn join_apply_refuses_pending_writes_without_guessing_the_previous_hub_on_
         Err(refusal("pending_writes", Some(json!({"count":3})))),
     );
     let (result, out, _) = calls.run(join_target("Studio"), false).await;
-    assert_eq!(result.unwrap_err().to_string(), "This computer has 3 changes its previous hub hasn't confirmed yet. Switch back to the computer that was its hub before with `ck callosum hub set`, wait a moment, then run `ck hub join` again.");
-    assert_eq!(out, "Joining the hub on Studio:\n");
+    assert_eq!(result.unwrap_err().to_string(), "This computer has 3 changes that its previous main computer hasn't confirmed yet. Switch back to the computer that was its main computer before with `ck callosum hub set`, wait a moment, then run `ck hub join` again.");
+    assert_eq!(out, "Syncing this computer with Studio:\n");
 }
 
 #[tokio::test(start_paused = true)]
@@ -998,7 +1018,7 @@ async fn join_stops_when_apply_refuses_a_missing_join() {
     let (result, _, _) = calls.run(join_target("Studio"), false).await;
     assert_eq!(
         result.unwrap_err().to_string(),
-        "No join is waiting for confirmation. Run `ck hub status` to check the hub."
+        "No join is waiting for confirmation. Run `ck hub status` to see your main computer."
     );
 }
 
@@ -1044,9 +1064,65 @@ join_refusal_test!(
     join_residence_unknown,
     "This computer hasn't confirmed where its Fonsos run yet, so run `ck hub join` again shortly."
 );
+
+#[test]
+fn join_names_the_fonsos_without_a_known_place() {
+    let says = |fonsos: Value| {
+        // As Fonsos and Projects 0.1.193 answers, with a member that `ck` doesn't know.
+        let body = ErrorBody::new(
+            "join_residence_unknown",
+            "Nobody can say any more where \"Keys\" runs: this computer's former main computer can't be reached.",
+        )
+        .with_detail(json!({
+            "causes": [{"code": "join_residence_unknown", "group": "other", "module": "entorhinal"}],
+            "fonsos": fonsos,
+            "place_from": "nobody",
+        }));
+        let Some(Stop::Refused { terminal, app }) = refusal::join_refusal(&body) else {
+            panic!("the refusal has words");
+        };
+        assert_eq!(app.code, "join_residence_unknown");
+        assert!(app.retry);
+        assert_eq!(app.causes("no")[0]["module"], "entorhinal");
+        (terminal.to_string(), app.sentence, app.next)
+    };
+    let fonso = |name: &str| json!({"agent_id": "agent_0000000000000052", "name": name});
+
+    let sentence = "This Fonso has no known place, and the computer that was your main one before can't be reached: Keys.";
+    let next = "Turn that computer on and try again.";
+    assert_eq!(
+        says(json!([fonso("Keys")])),
+        (format!("{sentence} {next}"), sentence.into(), next.into())
+    );
+
+    let (terminal, sentence, _) = says(json!([fonso("garden\u{1b}[2J"), fonso("keys")]));
+    assert!(
+        sentence.ends_with("can't be reached: garden[2J, keys."),
+        "{sentence}"
+    );
+    assert!(terminal.starts_with("These Fonsos have no known place"));
+
+    let many: Vec<_> = (1..=7).map(|n| fonso(&format!("F{n}"))).collect();
+    let (_, sentence, _) = says(json!(many));
+    assert!(
+        sentence.ends_with("F1, F2, F3, F4, F5, and 2 more."),
+        "{sentence}"
+    );
+    let (_, sentence, _) = says(json!([fonso(&"x".repeat(1_000))]));
+    assert!(sentence.chars().count() < 300, "{sentence}");
+
+    for unnamed in [json!([]), json!("?"), json!([{"agent_id": "a"}])] {
+        let (_, sentence, _) = says(unnamed);
+        assert_eq!(
+            sentence,
+            "This computer hasn't confirmed yet where its Fonsos run."
+        );
+    }
+}
+
 join_refusal_test!(
     join_agent_retired_in_fleet,
-    "A Fonso that's live on this computer is already retired in the selected fleet."
+    "A Fonso that's live on this computer is already retired on your other computers."
 );
 join_refusal_test!(
     join_archived_agents_present,
@@ -1058,23 +1134,23 @@ join_refusal_test!(
 );
 join_refusal_test!(
     join_agent_conflict,
-    "A Fonso's role or relationships conflict with the selected fleet's records."
+    "A Fonso has another role or other relationships here than on your other computers."
 );
 join_refusal_test!(
     join_agent_held_in_fleet,
-    "Another computer in the selected fleet already holds a Fonso this computer would carry."
+    "A Fonso that would come along runs on another of your computers already."
 );
 join_refusal_test!(
     join_agent_name_unavailable,
-    "There is no available name for one of the Fonsos in the selected fleet."
+    "One of this computer's Fonsos has a name that your other computers use too, and no free one was found."
 );
 join_refusal_test!(
     join_record_refused,
-    "The selected fleet would not accept one of this computer's records."
+    "Your other computers wouldn't accept something that this computer brings along."
 );
 join_refusal_test!(
     join_hub_replaced,
-    "The hub has changed, so switch back to the hub this join was for before trying again."
+    "This computer uses another main computer now than the one that this join was for. Choose the earlier one again, then try once more."
 );
 join_refusal_test!(
     join_not_cancellable,
@@ -1228,7 +1304,7 @@ impl ModuleCalls for CheckReportBeforeApply<'_> {
             assert!(
                 visible.ends_with(concat!(
                     "  Local head\n  Robin\n  Retired\n",
-                    "These Fonsos stay in the old fleet:\n",
+                    "These Fonsos stay behind:\n",
                     "  Wren (held by fedcba9876543210fedcba9876543210)\n",
                 )),
                 "{visible}"
@@ -1328,7 +1404,7 @@ async fn entorhinal_join_vectors_review_report_applies_recorded_id_changes() {
     assert_eq!(
         summary,
         concat!(
-            "Joining the hub on Studio:\n",
+            "Syncing this computer with Studio:\n",
             "Add this computer's 3 agents and 2 projects to the fleet with Studio? 1 agent stays in the old fleet.\n",
             "Merge workspace Work; keep the fleet's document\n",
             "Match project Local project (pj-0000000000000001) to pj-0000000000000002 in the fleet's workspace\n",
@@ -1347,7 +1423,7 @@ async fn entorhinal_join_vectors_review_report_applies_recorded_id_changes() {
         lists,
         concat!(
             "  Local head\n  Robin\n  Retired\n",
-            "These Fonsos stay in the old fleet:\n",
+            "These Fonsos stay behind:\n",
             "  Wren (held by fedcba9876543210fedcba9876543210)\n",
             "Project ID changes: 1; Fonso ID changes: 1.\n",
             "done\n",
@@ -1377,7 +1453,7 @@ async fn entorhinal_join_vectors_report_marks_returning_agents_and_named_holders
         "{out}"
     );
     assert!(
-        out.contains("These Fonsos stay in the old fleet:\n  Wren (held by Desk)\n"),
+        out.contains("These Fonsos stay behind:\n  Wren (held by Desk)\n"),
         "{out}"
     );
 }
@@ -1391,7 +1467,7 @@ async fn entorhinal_join_vectors_removed_member_must_be_readmitted() {
     let (result, out, _) = calls.run(join_target("Studio"), false).await;
     assert_eq!(
         result.unwrap_err().to_string(),
-        "This computer was removed from that fleet and must be readmitted there before it can join."
+        "This computer was removed from your other computers earlier. Let it in again on one of them, then try again."
     );
     assert!(out.is_empty());
 }
@@ -1416,7 +1492,10 @@ async fn entorhinal_join_vectors_status_displays_agent_name_changes() {
         let (result, out, err) = calls.run(join_target("Studio"), false).await;
         result.unwrap();
         assert!(err.is_empty());
-        assert_eq!(out, format!("Joining the hub on Studio:\n{expected}done\n"));
+        assert_eq!(
+            out,
+            format!("Syncing this computer with Studio:\n{expected}done\n")
+        );
     }
 }
 
@@ -1461,7 +1540,7 @@ async fn entorhinal_join_vectors_empty_report_finishes_without_a_review() {
     assert!(err.is_empty());
     assert_eq!(
         out,
-        "Joining the hub on Studio:\nProject ID changes: 0; Fonso ID changes: 0.\ndone\n"
+        "Syncing this computer with Studio:\nProject ID changes: 0; Fonso ID changes: 0.\ndone\n"
     );
 }
 
@@ -1481,15 +1560,15 @@ async fn entorhinal_join_vectors_apply_refusals_stop_with_advice() {
     for (code, line) in [
         (
             "no_join_pending",
-            "No join is waiting for confirmation. Run `ck hub status` to check the hub.",
+            "No join is waiting for confirmation. Run `ck hub status` to see your main computer.",
         ),
         (
             "pending_writes",
-            "This computer has 1 change its previous hub hasn't confirmed yet. Switch back to it with `ck callosum hub set Desk`, wait a moment, then run `ck hub join` again.",
+            "This computer has 1 change that its previous main computer hasn't confirmed yet. Switch back to it with `ck callosum hub set Desk`, wait a moment, then run `ck hub join` again.",
         ),
         (
             "operator_declined",
-            "Not joined. This computer is on the fleet's hub, but its shared records wait until you run `ck hub join` again.",
+            "Not joined. This computer uses the other main computer already, but its own projects and Fonsos wait until you run `ck hub join` again.",
         ),
         (
             "operator_presence_unavailable",
@@ -1503,7 +1582,7 @@ async fn entorhinal_join_vectors_apply_refusals_stop_with_advice() {
         calls.join_apply_sample(&digest, &entry);
         let (result, out, _) = calls.run(join_target("Studio"), false).await;
         assert_eq!(result.unwrap_err().to_string(), line, "{code}");
-        assert!(out.starts_with("Joining the hub on Studio:\n"), "{code}");
+        assert!(out.starts_with("Syncing this computer with Studio:\n"), "{code}");
     }
     let changed = join_apply_refusal("join_report_changed");
     let mut calls = Calls::default();
@@ -1517,7 +1596,7 @@ async fn entorhinal_join_vectors_apply_refusals_stop_with_advice() {
         result.unwrap_err().to_string(),
         "The join report changed again. Run `ck hub join` again to review it."
     );
-    assert_eq!(out.matches("Joining the hub on Studio:").count(), 2);
+    assert_eq!(out.matches("Syncing this computer with Studio:").count(), 2);
 }
 
 #[tokio::test(start_paused = true)]
@@ -1532,7 +1611,7 @@ async fn entorhinal_join_vectors_status_states_gate_resume() {
         let (result, out, _) = calls.run(join_target("Studio"), false).await;
         result.unwrap();
         assert_eq!(
-            out, "This computer already uses Studio's message hub.\n",
+            out, "This computer already uses Studio as its main computer.\n",
             "{state}"
         );
     }

@@ -79,7 +79,7 @@ pub(in super::super) async fn resume(
             return nothing_waits(&mut output);
         }
         if !matches!(status.state, State::WaitingPermissions) {
-            return Err(message("Permissions cannot be resumed before the lists are joined. Check with `ck hub join` and the name of your main computer."));
+            return Err(message("Permissions can't be resumed before this computer is in sync again. Check with `ck hub join` and the name of your main computer."));
         }
         if !matches!(recovery.phase.as_str(), "holding" | "waiting" | "refilling") {
             return Err(unavailable());

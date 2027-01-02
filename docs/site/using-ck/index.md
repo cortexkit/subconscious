@@ -25,7 +25,8 @@ The domains you'll use most:
 | `ck upgrade` | Update CortexKit. See [Update](./update.md). |
 | `ck health` | Show one line of health per module. See [Check the stack](./check-the-stack.md). |
 | `ck doctor` | Find and explain problems. See [Check the stack](./check-the-stack.md). |
-| `ck hub` | Show or change which computer is the hub. See [Connect computers](./connect-computers.md). |
+| `ck backup` | See, turn on, or pause the cloud backup of this computer. See [Back up a server](./backup.md). |
+| `ck hub` | Show or change which computer is your main computer. See [Connect computers](./connect-computers.md). |
 | `ck safety` | Show the safety level, or change it with `ck safety set <level>`. |
 | `ck config` | Show CortexKit's settings and what waits for your approval. |
 | `ck mcp` | Choose whether Claude Code or Codex uses its own tools or CortexKit's. See [MCP Gateway](https://docs.cortexkit.io/modules/subc-mcp). |

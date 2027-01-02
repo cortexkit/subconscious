@@ -34,6 +34,48 @@ async fn deliver(consumer: &SubcConsumer, corr: u64, ty: FrameType, body: &Value
     assert!(dispatch_frame(&consumer.shared, 1, frame(ty, corr, body)).await);
 }
 
+#[tokio::test]
+async fn app_show_watch_decodes_ready_and_show_from_control_pushes() {
+    let (consumer, mut wire) = consumer();
+    let mut watch = consumer.app_show_watch().await.unwrap();
+    let request = wire.try_recv().unwrap().frame;
+    assert_eq!(request.header.ty, FrameType::Request);
+    assert_eq!(request.header.channel, 0);
+    assert!(request.header.flags.is_subscription());
+    assert_eq!(request.body, br#"{"op":"app.show_watch"}"#);
+    let corr = request.header.corr;
+    deliver(&consumer, corr, FrameType::Push, &json!({"event":"ready"})).await;
+    assert_eq!(
+        timeout_at(Instant::now() + WAIT, watch.next())
+            .await
+            .unwrap()
+            .unwrap(),
+        Some(AppShowWatchEvent::Ready)
+    );
+    deliver(
+        &consumer,
+        corr,
+        FrameType::Push,
+        &json!({"event":"show","show":{"kind":"catalog_package","name":"@scope/name"}}),
+    )
+    .await;
+    assert_eq!(
+        timeout_at(Instant::now() + WAIT, watch.next())
+            .await
+            .unwrap()
+            .unwrap(),
+        Some(AppShowWatchEvent::Show {
+            show: subc_control::AppShow::catalog_package("@scope/name").unwrap()
+        })
+    );
+    watch.unsubscribe().unwrap();
+    let cancel = wire.try_recv().unwrap().frame;
+    assert_eq!(
+        (cancel.header.ty, cancel.header.corr),
+        (FrameType::Cancel, corr)
+    );
+}
+
 async fn next(
     watch: &mut OperatorReviewSubscription,
 ) -> Result<Option<ReviewWatchEvent>, CallError> {

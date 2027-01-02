@@ -64,8 +64,7 @@ pub fn choose_ports(
         .find(|ports| free(ports.leaf) && free(ports.admin))
         .ok_or_else(|| {
             format!(
-                "no free pair of ports for the hub between {HUB_LEAF_PORT}/{HUB_ADMIN_PORT} and \
-                 {}/{}",
+                "no free pair of ports for your other computers between {HUB_LEAF_PORT}/{HUB_ADMIN_PORT} and {}/{}",
                 HUB_LEAF_PORT + (PORT_PAIRS - 1) * PORT_STEP,
                 HUB_ADMIN_PORT + (PORT_PAIRS - 1) * PORT_STEP
             )

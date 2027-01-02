@@ -154,7 +154,7 @@ impl first_app::App for ServiceApp {
         let reply = self.service.block_on(async {
             time::timeout(OPEN_LIMIT, async {
                 let mut client = Self::connect(connection).await?;
-                request_open(&mut client, ALFONSO, OPEN_LIMIT).await
+                request_open(&mut client, &AppOpenRequest::new(ALFONSO), OPEN_LIMIT).await
             })
             .await
             .map_err(|_| CkError::Message("the service did not answer in time".into()))?

@@ -58,7 +58,7 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **A limit for one Fonso or one project doesn't stop everything.** Some work that a Fonso causes doesn't name the Fonso when CortexKit checks your limits: the summaries of its chats. That paid work can go ahead after the limit is reached. In our test, the summary still counted toward the Fonso's spending. In Model Runner, the overall limit stops a new summary, also while the Spending Tracker restarts or is stopped. So if you set limits, set an overall one, too.
 
-**When your own spending limit stops the history summary, in Model Runner.** If the model for summaries costs money and your limit is reached, a chat in Model Runner says "Summarizing history" for up to 20 minutes and then pauses, again and again. It doesn't try another model, and doesn't name the limit as the reason. Raising the limit helps. No message is lost.
+**When your spending limit is reached, a chat's summary waits** until the limit starts anew or you raise it. Nothing is spent meanwhile, and no message is lost. The chat shows "Summarizing history · waiting" without naming the limit as the reason. After you raise the limit, it goes on within an hour, or at once with `/ctx-wrapup`.
 
 **The part of a plan that you keep for your own chats.** It counts for each account's week, not for its five-hour limit. It holds back new workers only when CortexKit chooses the model. Work that is running already goes on, and work that names its model can use the part that you keep.
 

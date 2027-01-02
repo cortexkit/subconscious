@@ -9,7 +9,8 @@ export default function Layout({ children }: LayoutProps<'/'>) {
       tree={source.getPageTree()}
       nav={{ title: <><Mark /> CortexKit Docs</>, url: '/', mode: 'top' }}
       tabMode="navbar"
-      tabs={sections().map(({ name, urls }) => ({ title: name, url: urls[0], urls: new Set(urls) }))}
+      // The home page isn't in the sidebar, so the first tab opens the same page under its own address, which is.
+      tabs={sections().map(({ name, urls }) => ({ title: name, url: urls.find((url) => url !== '/')!, urls: new Set(urls) }))}
       sidebar={{ collapsible: false }}
       themeSwitch={{ mode: 'light-dark-system' }}
     >

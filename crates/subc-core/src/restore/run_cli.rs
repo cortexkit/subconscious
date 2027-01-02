@@ -14,7 +14,7 @@ use serde_json::Value;
 use subc_control::restore::{
     Cause, CauseValue, RestoreAction, RestoreBeginRequest, RestoreModuleState, RestoreRunStatus,
     RestoreStatus, RestoreStatusState, RestoreStopRequest, RestoreTodoList, RestoreTodoRow,
-    RestoreUndoRequest,
+    RestoreUndoRequest, WAITING_FOR_VAULT,
 };
 use subc_control::{SupervisorEntry, SupervisorHealthStatus};
 
@@ -110,7 +110,7 @@ pub(super) async fn action(
                 if current.state == RestoreStatusState::Running {
                     crate::cli_output::println!("The restore stops first.");
                     stop(host, &run).await?;
-                    ended(host, &run, |_| ()).await?;
+                    ended(host, &run, |_, _| ()).await?;
                 }
                 crate::cli_output::println!("What you've done on this computer since {} is taken back, too. It's kept for 30 days.", super::cli::date(current.started_at_ms));
                 crate::cli_output::println!(
@@ -161,7 +161,7 @@ async fn status_command(host: &Local, id: Option<&str>, json: bool) -> Result<i3
     } else {
         let text = if let Some(run) = current {
             if run.state == RestoreStatusState::Running {
-                let mut text = running_status(run);
+                let mut text = running_status(run, &reply["run"]);
                 write_todo(&mut text, &reply["todo"], &run.run, alfonso_is_installed());
                 text
             } else {
@@ -177,7 +177,7 @@ async fn status_command(host: &Local, id: Option<&str>, json: bool) -> Result<i3
     Ok(0)
 }
 
-fn running_status(run: &RestoreRunStatus) -> String {
+fn running_status(run: &RestoreRunStatus, wire: &Value) -> String {
     let mut text = if run.undoing {
         "CortexKit is taking the restore back.\n".to_owned()
     } else {
@@ -186,7 +186,9 @@ fn running_status(run: &RestoreRunStatus) -> String {
     if let Some(module) = run.step.as_ref().and_then(|step| step.module.as_deref()) {
         let _ = writeln!(text, "Current part: {}.", name(module));
     }
-    if let Some((_, summary)) = start_summary(run) {
+    if let Some(summary) =
+        vault_summary(run, wire).or_else(|| start_summary(run).map(|(_, summary)| summary))
+    {
         let _ = writeln!(text, "{summary}");
     }
     if run.can.contains(&RestoreAction::Stop) {
@@ -202,6 +204,13 @@ fn running_status(run: &RestoreRunStatus) -> String {
 fn start_summary(run: &RestoreRunStatus) -> Option<(&str, String)> {
     let step = run.step.as_ref().filter(|step| step.phase == "start")?;
     Some((step.module.as_deref()?, one_line(run.summary.as_deref()?)))
+}
+
+fn vault_summary(run: &RestoreRunStatus, wire: &Value) -> Option<String> {
+    (wire["notice"] == WAITING_FOR_VAULT)
+        .then_some(run.summary.as_deref())
+        .flatten()
+        .map(one_line)
 }
 
 fn read_status(wire: &Value) -> Option<RestoreStatus> {
@@ -315,7 +324,7 @@ fn causes(run: &RestoreRunStatus) -> impl Iterator<Item = (Option<&str>, &Cause)
 async fn ended(
     host: &Local,
     run: &str,
-    mut show: impl FnMut(&RestoreRunStatus),
+    mut show: impl FnMut(&RestoreRunStatus, &Value),
 ) -> Result<(RestoreStatus, Value, RestoreStatusState), Refusal> {
     let lost = || {
         Refusal::new(
@@ -332,7 +341,7 @@ async fn ended(
                 };
                 reached = Instant::now();
                 if let Some(current) = status.run.as_ref().filter(|current| current.run == run) {
-                    show(current);
+                    show(current, &wire["run"]);
                     if current.state != RestoreStatusState::Running {
                         let state = current.state.clone();
                         return Ok((status, wire, state));
@@ -361,7 +370,15 @@ async fn follow(
     let mut said = BTreeMap::<String, String>::new();
     let mut back = BTreeSet::new();
     let mut asked = BTreeSet::new();
-    let mut show = |current: &RestoreRunStatus| {
+    let mut waiting = None;
+    let mut show = |current: &RestoreRunStatus, wire: &Value| {
+        let summary = vault_summary(current, wire);
+        if summary != waiting {
+            if let Some(summary) = &summary {
+                crate::cli_output::println!("{summary}");
+            }
+            waiting = summary;
+        }
         if let Some((part, summary)) = start_summary(current) {
             if asked.insert(part.to_owned()) {
                 crate::cli_output::println!("{summary}");
@@ -590,10 +607,10 @@ fn ending(
         RestoreStatusState::Done => "Your backup is back.",
         RestoreStatusState::Partial => "Some parts didn't come back. The others are ready.",
         RestoreStatusState::Undone => "CortexKit put back what was on this computer. The saved keys that were added to the vault stay there.",
-        _ if unchanged => "The restore stopped. Nothing changed.",
-        RestoreStatusState::Stopped if run.is_some_and(|run| run.lost_removed) => {
-            run.and_then(|run| run.summary.as_deref()).unwrap_or("The restore stopped after making changes.")
+        RestoreStatusState::Stopped if run.and_then(|run| run.summary.as_deref()).is_some() => {
+            run.and_then(|run| run.summary.as_deref()).unwrap_or_default()
         }
+        _ if unchanged => "The restore stopped. Nothing changed.",
         _ => "The restore stopped after making changes.",
     });
     if let Some(run) = run {

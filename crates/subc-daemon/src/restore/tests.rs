@@ -270,6 +270,7 @@ fn said(next: &Next) -> String {
         Next::Hold => "hold".into(),
         Next::Stop(modules) => format!("stop {modules:?}"),
         Next::Ready(_) => "ready".into(),
+        Next::RetryStart(module) => format!("retry start {module}"),
         Next::Step { step, .. } => format!("{} {:?}", step.step.module, step.step.phase),
         Next::End(outcome, _) => format!("{outcome:?}"),
     }
@@ -1142,6 +1143,31 @@ fn a_forced_stop_during_start_does_not_take_back_complete_data() {
     };
     assert_eq!(step.step.phase, Start);
     assert!(start.is_none(), "the module is already running");
+}
+
+#[test]
+fn waiting_for_vault_does_not_spend_the_restore_worker_budget() {
+    let mut rig = Rig::new(&[copy("example")]);
+    rig.does("example", Here);
+    rig.backup_ready();
+    let openings = rig.records.runs[RUN].openings;
+    for _ in 0..10 {
+        assert!(matches!(
+            rig.records.launch(true, rig.now).unwrap(),
+            Launch::Worker(_)
+        ));
+        assert!(rig.records.waiting_for_vault(RUN, true).unwrap());
+    }
+    assert_eq!(rig.records.runs[RUN].openings, openings);
+    assert!(rig.records.runs[RUN].open.is_none());
+    rig.does("example", Prepare);
+    assert!(rig.records.waiting_for_vault(RUN, true).unwrap());
+    rig.does("example", Check);
+    assert!(rig.records.waiting_for_vault(RUN, true).unwrap());
+    rig.does("example", Place);
+    assert!(rig.records.waiting_for_vault(RUN, true).unwrap());
+    rig.does("example", Start);
+    assert!(!rig.records.waiting_for_vault(RUN, true).unwrap());
 }
 
 #[test]

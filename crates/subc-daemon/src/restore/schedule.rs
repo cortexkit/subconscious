@@ -17,7 +17,7 @@ use super::{
     paths::Folders,
     plan::sha256,
     record::{ClosedStep, Hold, Opening, Records, Run},
-    Refusal, Result, UNKNOWN,
+    Refusal, Result, CREDENTIAL_VAULT, UNKNOWN,
 };
 
 const BACKUP_NOT_READY: Refusal =
@@ -46,6 +46,7 @@ pub(crate) enum Next {
     /// These can't start any more. End what still runs of them.
     Stop(BTreeSet<String>),
     Ready(u64),
+    RetryStart(String),
     Step {
         step: Box<RestoreOpenStep>,
         /// The step has just let go of this module.
@@ -55,6 +56,87 @@ pub(crate) enum Next {
 }
 
 impl Records {
+    /// The part that boot must not start before the worker gets to replay Start.
+    pub(super) fn open_start(&self) -> Option<&str> {
+        let run = self.runs.get(self.active_id()?)?;
+        let step = run.step()?;
+        (step.phase == Phase::Start && step.module != CREDENTIAL_VAULT)
+            .then_some(step.module.as_str())
+    }
+
+    pub(crate) fn recover_start(&mut self, module: &str) -> Result<()> {
+        if self.open_start() == Some(module) {
+            let id = self.active_id().ok_or(UNKNOWN)?.to_owned();
+            self.retry_start(&id, module)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn recover_locked_start(&mut self, id: &str) -> Result<()> {
+        if self.active_id() == Some(id) {
+            if let Some(module) = self.open_start().map(str::to_owned) {
+                self.retry_start(id, &module)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Close no step and record no refusal: a vanished dependency is not the
+    /// module's answer. The regular stop path quiesces it before the retry.
+    fn retry_start(&mut self, id: &str, module: &str) -> Result<()> {
+        let run = self.run_mut(id)?;
+        let part = run.parts.get_mut(module).ok_or(UNKNOWN)?;
+        part.retry_start = true;
+        part.stopped_waiting_for_start = false;
+        run.open = None;
+        run.holds.insert(module.into());
+        run.hold = Hold::Stopping;
+        self.pending_starts.remove(module);
+        Ok(())
+    }
+
+    pub(crate) fn retry_locked_start(&mut self, request: &RestoreDoneRequest) -> Result<bool> {
+        let run = self.runs.get(&request.run).ok_or(UNKNOWN)?;
+        let Some(step) = run
+            .open
+            .as_ref()
+            .filter(|open| open.number == request.opening)
+            .and_then(|open| open.step.as_ref())
+        else {
+            return Ok(false);
+        };
+        if step.phase != Phase::Start || step.module == CREDENTIAL_VAULT {
+            return Ok(false);
+        }
+        let module = step.module.clone();
+        self.retry_start(&request.run, &module)?;
+        Ok(true)
+    }
+
+    pub(crate) fn retried_start(&mut self, id: &str, module: &str) -> Result<()> {
+        self.run_mut(id)?
+            .parts
+            .get_mut(module)
+            .ok_or(UNKNOWN)?
+            .retry_start = false;
+        Ok(())
+    }
+
+    /// A wait has a live driver, even though no step can finish until unlock.
+    /// Don't spend the budget for workers that fail to make it this far.
+    pub(crate) fn waiting_for_vault(&mut self, id: &str, locked: bool) -> Result<bool> {
+        let run = self.run_mut(id)?;
+        if !run.running() || run.stop_requested || run.open.is_some() {
+            return Ok(false);
+        }
+        let plan = run.plan()?;
+        let waits = matches!(run.want(&plan), Want::Step(module, Phase::Prepare | Phase::Check | Phase::Place | Phase::Start) if module != CREDENTIAL_VAULT);
+        if waits && locked {
+            run.launches_without_progress = 0;
+        }
+        Ok(waits)
+    }
+
     pub(crate) fn next(
         &mut self,
         id: &str,
@@ -94,6 +176,9 @@ impl Records {
             }
             Want::Step(module, phase) => (module.to_owned(), phase),
         };
+        if phase == Phase::Start && run.parts[&module].retry_start {
+            return Ok(Next::RetryStart(module));
+        }
         let mut step = Step {
             module: module.clone(),
             phase,
@@ -604,6 +689,7 @@ impl Run {
                 part.back = false;
                 part.undone = true;
                 part.stopped_waiting_for_start = false;
+                part.retry_start = false;
                 self.placed.retain(|placed| placed != module);
                 self.rollback = None;
                 self.withdraw(module, &[Phase::Check, Phase::Place, Phase::Start]);

@@ -22,6 +22,7 @@ pub(crate) struct Live {
     pub(super) bytes: BTreeMap<String, (Option<u64>, Option<u64>)>,
     pub(super) waiting_for_command: Option<String>,
     pub(super) waiting_for_start: Option<(String, u64)>,
+    pub(crate) waiting_for_vault: Option<(String, String)>,
 }
 
 #[derive(Default, PartialEq)]
@@ -181,6 +182,10 @@ impl Run {
         });
         let name = lost_name(&plan);
         let summary = match self.state {
+            RestoreStatusState::Running if live.waiting_for_vault.as_ref().is_some_and(|(run, _)| run == &self.id) => {
+                live.waiting_for_vault.map(|(_, summary)| summary)
+            }
+            RestoreStatusState::Stopped if self.sentence.as_deref() == Some(super::STOPPED_AT_VAULT) => self.sentence.clone(),
             RestoreStatusState::Running if unanswered.is_some() => unanswered.map(|module| {
                 let name = crate::cortexkit_modules::display_name(module)
                     .unwrap_or("Another part of CortexKit");

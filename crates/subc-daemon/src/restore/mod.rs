@@ -30,6 +30,10 @@ use subc_control::restore::{
     RestoreProgressRequest, WAITING_FOR_RESTORE_COMMAND, WAITING_FOR_RESTORE_START,
 };
 
+pub(crate) const STOPPED_AT_VAULT: &str =
+    "The restore stopped while the Credential Vault was locked.";
+pub(crate) const CREDENTIAL_VAULT: &str = "claustrum";
+
 pub(crate) struct Service {
     /// Begin and undo share one place for the person's answer.
     pub(crate) confirmation: tokio::sync::Mutex<()>,
@@ -41,6 +45,7 @@ pub(crate) struct Service {
     changes: tokio::sync::watch::Sender<()>,
     /// What only matters while the service runs: a new service starts without it.
     now: std::sync::Mutex<Now>,
+    pub(crate) started_at: std::time::Instant,
     seen: std::sync::Mutex<seen::Seen>,
     /// Wakes the one place that starts the worker of `ck`.
     pub(crate) wake: tokio::sync::Notify,
@@ -56,6 +61,8 @@ struct Now {
     stopping: Option<tokio::task::JoinHandle<bool>>,
     launch: bool,
     progress: Live,
+    /// Blocks ordinary boot launches until we've checked the durable Start.
+    boot_start: Option<String>,
 }
 
 struct CachedRecords {
@@ -69,6 +76,7 @@ impl Service {
     pub(crate) fn new(records: Records, root: Option<std::path::PathBuf>) -> Self {
         let mut unfinished = unfinished::Unfinished::load(root);
         let _ = unfinished.after(&records);
+        let boot_start = records.open_start().map(str::to_owned);
         Self {
             confirmation: Default::default(),
             lifecycle: Default::default(),
@@ -79,7 +87,12 @@ impl Service {
             .into(),
             unfinished: unfinished.into(),
             changes: tokio::sync::watch::channel(()).0,
-            now: Default::default(),
+            now: Now {
+                boot_start,
+                ..Now::default()
+            }
+            .into(),
+            started_at: std::time::Instant::now(),
             seen: Default::default(),
             wake: Default::default(),
             #[cfg(test)]
@@ -207,6 +220,22 @@ impl Service {
         self.now().progress.clone()
     }
 
+    pub(crate) fn vault_wait(&self, wait: Option<(String, String)>) {
+        let mut now = self.now();
+        if now.progress.waiting_for_vault != wait {
+            now.progress.waiting_for_vault = wait;
+            self.changes.send_replace(());
+        }
+    }
+
+    pub(crate) fn boot_start(&self) -> Option<String> {
+        self.now().boot_start.clone()
+    }
+
+    pub(crate) fn boot_start_checked(&self) {
+        self.now().boot_start = None;
+    }
+
     pub(crate) fn want_worker(&self) {
         self.now().launch = true;
         self.wake.notify_one();
@@ -234,6 +263,9 @@ impl Service {
     }
 
     pub(crate) fn held(&self, module: &str) -> bool {
+        if self.now().boot_start.as_deref() == Some(module) {
+            return true;
+        }
         let cached = self
             .records
             .read()

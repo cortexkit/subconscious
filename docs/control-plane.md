@@ -875,6 +875,9 @@ an update or Setup may go on: it can be what repairs the service.
   the whole run. `summary` is a
   plain sentence for readers that don't use causes. While a released part has
   not answered for a minute, it names the part and says how long CortexKit waits.
+  While a restore is waiting for Credential Vault to open, the run has
+  `notice: "waiting_for_vault"` and `summary` says what to do. It goes on by
+  itself when the vault opens; taking a restore back does not wait for the vault.
 - `recent` is the newest ten ended runs, newest first. Each row has `run`,
   `state`, `lost: {name}`, `started_at_ms`, `ended_at_ms`, `changed` and
   `lost_removed`, and `backup_made_at_ms` while the service still keeps the whole run. No row in status or watch includes a plan or the raw log.

@@ -4371,6 +4371,7 @@ dependencies = [
  "cortexkit-paths",
  "cortexkit-project-identity",
  "cortexkit-release-index",
+ "cortexkit-restore",
  "cortexkit-test-support",
  "cortexkit-trust",
  "ed25519-dalek",

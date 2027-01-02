@@ -3,6 +3,7 @@
 ## 0.84.16
 
 - The questions and the status of a restore speak of parts, not of modules, and name the lost computer if the account confirms its name.
+- A restore waits for Credential Vault to open, even after a power cut, and goes on by itself when the vault is ready.
 
 ## 0.84.15
 

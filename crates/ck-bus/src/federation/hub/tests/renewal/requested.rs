@@ -137,10 +137,10 @@ impl Wire {
         }
     }
 
-    fn bytes(self) -> Vec<u8> {
+    fn json(self) -> Value {
         match self {
-            Self::Reply(bytes) => bytes,
-            Self::Error(error) => serde_json::to_vec(&error).unwrap(),
+            Self::Reply(bytes) => serde_json::from_slice(&bytes).unwrap(),
+            Self::Error(error) => serde_json::to_value(&error).unwrap(),
         }
     }
 }
@@ -404,12 +404,13 @@ async fn requested_renewal_preempts_setup_already_reading_the_restored_key() {
     hub.assert_new(&area);
 }
 
-fn vector(name: &str) -> Vec<u8> {
+/// Compared as JSON: the order of the keys depends on the features that the whole
+/// workspace turns on in `serde_json`, and isn't part of the contract.
+fn vector(name: &str) -> Value {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../vectors/ckbus-hub-renew-v1")
         .join(name);
-    let bytes = fs::read(path).unwrap();
-    bytes.strip_suffix(b"\n").unwrap_or(&bytes).to_vec()
+    serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
 }
 
 fn fixed_pair(seed: &str) -> KeyPair {
@@ -432,10 +433,8 @@ async fn requested_renewal_matches_wire_vectors() {
     let fixture = hub.fixture();
     let area = &fixture.area;
     let request = vector("request.json");
-    assert_eq!(
-        request,
-        serde_json::to_vec(&hub.wire_request("restore-1")).unwrap()
-    );
+    assert_eq!(request, hub.wire_request("restore-1"));
+    let request = serde_json::to_vec(&request).unwrap();
     let ask = |area| send_bytes(area, &request, reserved("entorhinal"));
     let assert_untouched = |record| {
         assert_eq!(fixture.record(), record);
@@ -446,7 +445,7 @@ async fn requested_renewal_matches_wire_vectors() {
 
     let not_started = Fixture::new();
     assert_eq!(
-        ask(&not_started.area).await.bytes(),
+        ask(&not_started.area).await.json(),
         vector("not-ready.error.json")
     );
     assert_untouched(hub.earlier.old.clone());
@@ -458,7 +457,7 @@ async fn requested_renewal_matches_wire_vectors() {
     ] {
         // Even a spoofed harness name is not an attested principal.
         assert_eq!(
-            send_bytes(area, &request, principal).await.bytes(),
+            send_bytes(area, &request, principal).await.json(),
             vector("not-admitted.error.json")
         );
         assert_untouched(hub.earlier.old.clone());
@@ -470,23 +469,23 @@ async fn requested_renewal_matches_wire_vectors() {
             reserved("entorhinal")
         )
         .await
-        .bytes(),
+        .json(),
         vector("bad-request.error.json")
     );
     assert_untouched(hub.earlier.old.clone());
     let mut stale = hub.wire_request("restore-1");
     stale["params"]["expected_hub_id"] = json!("0".repeat(64));
     assert_eq!(
-        send(area, &stale, reserved("entorhinal")).await.bytes(),
+        send(area, &stale, reserved("entorhinal")).await.json(),
         vector("hub-changed.error.json")
     );
     assert_untouched(hub.earlier.old.clone());
     area.apply_hub(peer_hub());
-    assert_eq!(ask(area).await.bytes(), vector("hub-elsewhere.error.json"));
+    assert_eq!(ask(area).await.json(), vector("hub-elsewhere.error.json"));
     assert_untouched(hub.earlier.old.clone());
     area.apply_hub(own_row(Some("1")));
     fixture.vault.can_rotate.store(false, Ordering::SeqCst);
-    assert_eq!(ask(area).await.bytes(), vector("vault-too-old.error.json"));
+    assert_eq!(ask(area).await.json(), vector("vault-too-old.error.json"));
     assert_untouched(hub.earlier.old.clone());
     fixture.vault.can_rotate.store(true, Ordering::SeqCst);
 
@@ -497,7 +496,7 @@ async fn requested_renewal_matches_wire_vectors() {
     let area = hub.restarted();
     area.step(Instant::now()).await;
     let _wrapper = Wrapper::start(&area, &fixture.server).await;
-    assert_eq!(ask(&area).await.bytes(), vector("hub-in-use.error.json"));
+    assert_eq!(ask(&area).await.json(), vector("hub-in-use.error.json"));
     assert_untouched(old_login.clone());
     let mut devices = fixture.devices.snapshot();
     devices.tombstoned.insert(PEER_FP.to_string());
@@ -506,17 +505,17 @@ async fn requested_renewal_matches_wire_vectors() {
     let revoked = fixture.record();
     assert!(revoked.issued.is_empty());
     assert!(revoked.removed.contains_key(PEER_FP));
-    assert_eq!(ask(&area).await.bytes(), vector("reply-renewing.json"));
+    assert_eq!(ask(&area).await.json(), vector("reply-renewing.json"));
     let saved = fs::read(hub.pending()).unwrap();
     assert_eq!(
-        hub.ask(&area, "different").await.bytes(),
+        hub.ask(&area, "different").await.json(),
         vector("hub-renewing.error.json")
     );
     assert_eq!(fs::read(hub.pending()).unwrap(), saved);
     assert_eq!(fixture.record(), revoked);
     hub.earlier.assert_streams_untouched();
     hub.earlier.finishes(&area).await;
-    assert_eq!(ask(&area).await.bytes(), vector("reply-renewed.json"));
+    assert_eq!(ask(&area).await.json(), vector("reply-renewed.json"));
     assert_eq!(fixture.record().removed, revoked.removed);
     assert_eq!(fixture.record().revocations, revoked.revocations);
 }

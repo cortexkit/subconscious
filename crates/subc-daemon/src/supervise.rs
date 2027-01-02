@@ -1724,6 +1724,15 @@ impl SupervisedModule {
         let path = snapshot.spawned_from.clone()?;
         #[cfg(any(target_os = "macos", windows))]
         let identity = snapshot.spawned_file_identity.clone();
+        #[cfg(target_os = "linux")]
+        let started_from =
+            snapshot
+                .spawned_file_identity
+                .as_ref()
+                .map(|file| subc_os::FileIdentity {
+                    device: file.device,
+                    inode: file.inode,
+                });
         drop(snapshot);
         Some(crate::module_versions::Process {
             generation,
@@ -1736,7 +1745,11 @@ impl SupervisedModule {
             image_at_start: self
                 .inner
                 .retained
-                .image_at_start(&self.inner.module_id, pid, start),
+                .image_at_start(&self.inner.module_id, pid, start)
+                // A program can hide its file before the service sees it. Which
+                // version to show is no question of rights, so the file that lay
+                // at the path when it started is enough.
+                .or(started_from),
         })
     }
 

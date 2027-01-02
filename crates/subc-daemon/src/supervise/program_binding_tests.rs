@@ -282,9 +282,11 @@ async fn a_program_that_hides_its_file_is_known_by_what_the_daemon_saw_at_its_st
     let executed = std::fs::File::open(&program).unwrap();
     let file = subc_os::file_identity(&program).unwrap();
     let spawned = spawned_file_identity(&program).unwrap();
-    let compared = || compare_hidden_image(pid, start_time, file, &spawned, &program);
+    let compared =
+        |seen_at_start| compare_hidden_image(pid, start_time, seen_at_start, &spawned, &program);
     assert!(hidden_at_start(birth, &executed).is_none());
-    assert!(compared().is_none());
+    assert!(compared(Some(file)).is_none());
+    assert!(compared(None).is_none());
 
     std::fs::write(&go, "").unwrap();
     tokio::time::timeout(Duration::from_secs(10), async {
@@ -308,9 +310,21 @@ async fn a_program_that_hides_its_file_is_known_by_what_the_daemon_saw_at_its_st
         hidden_at_start(birth, &executed).unwrap().executable,
         Some(file)
     );
+    for seen_at_start in [Some(file), None] {
+        assert!(
+            matches!(
+                compared(seen_at_start),
+                Some(subc_control::RunningImageAgreement::Match { .. })
+            ),
+            "{seen_at_start:?}"
+        );
+    }
+    // The program hid its file before the daemon saw it, and an update has put
+    // another file in its place since.
+    let replaced = spawned_file_identity(&std::env::current_exe().unwrap()).unwrap();
     assert!(matches!(
-        compared(),
-        Some(subc_control::RunningImageAgreement::Match { .. })
+        compare_hidden_image(pid, start_time, None, &replaced, &program),
+        Some(subc_control::RunningImageAgreement::Mismatch { .. })
     ));
     assert!(!hides_image(1, start_time), "it isn't this daemon's child");
     handle

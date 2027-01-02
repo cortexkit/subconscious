@@ -1075,6 +1075,21 @@ pub(super) fn assert_same_install(
         .chain(after.keys())
         .filter(|path| expected.get(*path) != after.get(*path))
         .collect();
+    let text = |side: &BTreeMap<PathBuf, Artifact>, path: &Path| match side.get(path) {
+        Some(Artifact::Bytes(bytes)) => String::from_utf8_lossy(bytes).into_owned(),
+        other => format!("{other:?}"),
+    };
+    for path in differences
+        .iter()
+        .filter(|path| path.extension().is_some_and(|kind| kind == "json"))
+    {
+        eprintln!(
+            "{} before: {}\nafter: {}",
+            path.display(),
+            text(expected, path),
+            text(after, path)
+        );
+    }
     assert!(
         differences.is_empty(),
         "install differs after undo: {differences:#?}"

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.84.17
+
+- If CortexKit can no longer confirm the file or folder whose settings you approved, it asks you to approve the change again.
+
 ## 0.84.16
 
 - On Linux, Alfonso and `ck module list` show the version of Credential Vault, too.

@@ -121,6 +121,88 @@ async fn registry_snapshot_workspace_then_project_from_fake_enumerate() {
     );
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn pending_project_write_after_device_renumbering_refuses_and_asks_for_approval() {
+    use crate::config_store::{
+        ExpectedProjectFile, ProjectFileLayer, ProjectFileTarget, ProjectWriteBackIntent,
+    };
+
+    let dir = RegistryScratch::new("registry-renumbered-device");
+    let workspace = dir.join("workspace");
+    let checkout = dir.join("project");
+    let leaf = PathBuf::from(".cortexkit/module.jsonc");
+    std::fs::create_dir(&workspace).unwrap();
+    std::fs::create_dir_all(checkout.join(".cortexkit")).unwrap();
+    let path = checkout.join(&leaf);
+    let original = br#"{"limit":1}"#;
+    std::fs::write(&path, original).unwrap();
+    let reply = enumeration(vec![project("project", vec![root(&checkout)])], &workspace);
+    let current = snapshot(&reply).await.unwrap();
+    let root_identity = RegistryFileId::parse(&file_id(&checkout)).unwrap();
+    let (_, location) = current.layer_location("project", &checkout).unwrap();
+    let intent = ProjectWriteBackIntent {
+        target: ProjectFileTarget {
+            module: "module".into(),
+            layer: ProjectFileLayer::Project {
+                project_id: "project".into(),
+            },
+            registry_revision: current.digest_for_project("project").unwrap(),
+            root: checkout.clone(),
+            root_identity: root_identity.clone(),
+            relative_path: leaf,
+        },
+        expected: location.expected_file(),
+        generation: 1,
+        missing_approved: false,
+        bytes: br#"{"limit":2}"#.to_vec(),
+        edits: Vec::new(),
+    };
+    let RegistryFileId::Unix { device, inode } = root_identity else {
+        unreachable!()
+    };
+    let old_id = RegistryFileId::Unix {
+        device: device.wrapping_add(1),
+        inode,
+    };
+    let mut previous = current.clone();
+    previous.projects[0].project_roots[0].file_id = Some(old_id.clone());
+    let mut saved = intent.clone();
+    saved.target.root_identity = old_id;
+    saved.target.registry_revision = previous.digest_for_project("project").unwrap();
+    let ExpectedProjectFile::Present {
+        identity: super::super::capture::FileObjectId::Unix { device, .. },
+        ..
+    } = &mut saved.expected
+    else {
+        unreachable!()
+    };
+    *device = device.wrapping_add(1);
+    let saved = serde_json::from_slice(&serde_json::to_vec(&saved).unwrap()).unwrap();
+
+    let pool = RootIoPool::new().unwrap();
+    let error = current
+        .submit_write(&pool, saved, None, None, None)
+        .unwrap()
+        .wait()
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(error.code, "config_changed_since_review");
+    assert!(error.detail.contains("Please approve the change again"));
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+
+    let bytes = intent.bytes.clone();
+    current
+        .submit_write(&pool, intent, None, None, None)
+        .unwrap()
+        .wait()
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(std::fs::read(path).unwrap(), bytes);
+}
+
 #[test]
 fn registry_root_selection_zero_ineligible_one_and_multiple_candidates() {
     let dir = RegistryScratch::new("registry-candidates");

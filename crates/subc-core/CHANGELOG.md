@@ -3,6 +3,7 @@
 ## 0.25.85
 
 - When a second try at a partly finished update changes nothing, `ck upgrade` no longer says that every part still has its old version.
+- If CortexKit can no longer confirm the file or folder whose settings you approved, it asks you to approve the change again.
 
 ## 0.25.84
 

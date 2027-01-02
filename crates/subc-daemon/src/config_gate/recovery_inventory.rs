@@ -268,6 +268,53 @@ fn refused(error: impl std::fmt::Display) -> GateError {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
+    #[test]
+    fn config_pending_settings_kept_copy_stays_listed_after_device_renumbering() {
+        let scratch = cortexkit_test_support::ScratchDir::new("inventory-old-device");
+        let root = scratch.canonicalize().unwrap();
+        let folder = root.join("checkout");
+        std::fs::create_dir(&folder).unwrap();
+        let parent = subc_os::open_directory_nofollow_all(&folder).unwrap();
+        let archive = RecoveryArchive::open(
+            &root,
+            Default::default(),
+            subc_os::probe_retained_directory_write,
+        )
+        .unwrap();
+        let FileObjectId::Unix { device, inode } = file_object_id(&parent).unwrap() else {
+            unreachable!();
+        };
+        let old_parent = FileObjectId::Unix {
+            device: device.wrapping_add(1),
+            inode,
+        };
+        let old_key = subc_config::raw_digest(&serde_json::to_vec(&old_parent).unwrap());
+        let old_key = old_key.as_str().trim_start_matches("sha256:");
+        assert_ne!(archive.folder(&parent).unwrap().key, old_key);
+        let settings = folder.join("a.jsonc");
+        // A copy beside the settings file cannot be found by scanning the archive.
+        let copy = folder.join(".a.jsonc.declined-test");
+        std::fs::write(&copy, b"retained edit").unwrap();
+        let index = root
+            .join(DIRECTORY)
+            .join(format!(".inventory-{old_key}.json"));
+        let entries = [Entry {
+            path: settings.clone(),
+            recovery_path: copy.clone(),
+            at: 1,
+            parent: Some(old_parent),
+        }];
+        std::fs::write(index, serde_json::to_vec(&entries).unwrap()).unwrap();
+        drop(archive);
+
+        let (count, rows) = status(&root).unwrap();
+        assert_eq!(count, 1);
+        assert_eq!(rows[0].path, settings.to_string_lossy());
+        assert_eq!(rows[0].recovery_path, copy.to_string_lossy());
+        assert_eq!(std::fs::read(copy).unwrap(), b"retained edit");
+    }
+
     #[test]
     fn config_pending_settings_inventory_prunes_only_proven_absence() {
         let scratch = cortexkit_test_support::ScratchDir::new("inventory-absence");

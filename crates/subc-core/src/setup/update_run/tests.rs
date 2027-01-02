@@ -139,7 +139,8 @@ fn only_an_unattended_refusal_before_the_start_ends_as_nothing_changed() {
         run.set_recovering(true);
         cannot_ask(run);
     };
-    let refusals: [(&dyn Fn(&UpdateRun), UpdateRunResult); 4] = [
+    type Refusal<'a> = &'a dyn Fn(&UpdateRun);
+    let refusals: [(Refusal<'_>, UpdateRunResult); 4] = [
         (&offline, UpdateRunResult::NothingChanged),
         (&not_started, UpdateRunResult::NothingChanged),
         (&cannot_ask, UpdateRunResult::NothingChanged),

@@ -378,6 +378,10 @@ impl ModuleCalls for StopAtCall {
         self.0.provides(module, capability).await
     }
 
+    async fn own_id(&mut self) -> Option<String> {
+        self.0.own_id().await
+    }
+
     async fn read_within(
         &mut self,
         limit: Duration,
@@ -710,6 +714,53 @@ async fn join_stream_split_names_parts_here_that_hold_up_the_permissions() {
                 format!("{waits} Credential Vault on this computer hasn't paused its shared permissions yet, so update CortexKit here.")
             }
         );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn join_stream_split_gives_the_computers_a_moment_to_report() {
+    let own = "1".repeat(32);
+    let others = "Joined. Permissions stay paused until the other computers have reported.";
+    let here = "Joined. Permissions stay paused until this computer has reported too.";
+    for (missing, offline, text) in [
+        (json!([MISSING]), json!(["Work Desk"]), others),
+        (json!([own, MISSING]), json!(["Work Desk"]), others),
+        (json!([own]), json!([]), here),
+    ] {
+        for reports in [true, false] {
+            let mut status = waiting();
+            status["result"]["permission_recovery"]["missing_witnesses"] = missing.clone();
+            let mut calls = Calls::default();
+            calls.roster(peer_hub(), "established");
+            calls.expect(REGISTRY, protocol::STATUS, json!({}), Ok(status.clone()));
+            witnesses(&mut calls);
+            if reports {
+                calls.expect(REGISTRY, protocol::STATUS, json!({}), Ok(done()));
+            } else {
+                for _ in 0..10 {
+                    calls.expect(REGISTRY, protocol::STATUS, json!({}), Ok(status.clone()));
+                }
+            }
+            let started = tokio::time::Instant::now();
+            let run = play(calls, resume(), &[]).await;
+            assert_eq!(run.phases(), ["waiting_permissions"]);
+            assert_eq!(run.exit_code, 0);
+            let end = run.one("done");
+            if reports {
+                assert_eq!(started.elapsed().as_secs(), 2);
+                assert_eq!(end["permissions"], "on");
+                assert_eq!(end.get("offline"), None);
+                assert_eq!(
+                    end["text"],
+                    "Joined again. A copy of the list from before is kept."
+                );
+            } else {
+                assert_eq!(started.elapsed().as_secs(), 20);
+                assert_eq!(end["permissions"], "paused");
+                assert_eq!(end["offline"], offline);
+                assert_eq!(end["text"], text);
+            }
+        }
     }
 }
 

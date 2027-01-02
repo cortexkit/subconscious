@@ -356,8 +356,9 @@ impl<O: Write, E: Write> Front for Terminal<'_, O, E> {
             return output_json(&mut self.output, value).map_err(Stop::Output);
         }
         let out = &mut self.output.out;
-        if let Some(Paused { offline, blocked_parts }) = paused {
-            let until = if offline.is_empty() { "until the other computers have reported".into() }
+        if let Some(Paused { offline, only_here, blocked_parts }) = paused {
+            let until = if only_here { "until this computer has reported too".into() }
+                else if offline.is_empty() { "until the other computers have reported".into() }
                 else { format!("until {} {} reported", escaped_names(offline), if offline.len() == 1 { "has" } else { "have" }) };
             let blocked = blocked_sentence(blocked_parts)
                 .map_or_else(String::new, |sentence| format!("{sentence} "));

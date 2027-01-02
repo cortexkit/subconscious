@@ -494,8 +494,12 @@ has `result: "joined_again"`, `backup_path`, and `permissions: "on"` or
 `"paused"`. `"paused"` includes `offline` and still exits 0. Since `ck` 0.25.85 it
 also has `blocked_parts` if parts of CortexKit on this computer haven't paused
 their shared permissions yet: their names, or the ID of a part that `ck` has no
-name for. It is left out when there are none. `stopping` can also say that the
-work continues.
+name for. It is left out when there are none. Since the same version,
+`waiting_permissions` can last about 20 seconds. If every computer reports in that
+time, `permissions` is `"on"`; otherwise `offline` names the computers that were
+missing at the last answer. `offline` leaves out this computer, here and in `split`.
+If only this computer is missing, `offline` is empty and `text` says so. `stopping`
+can also say that the work continues.
 
 Other split failures include `split_blocked` and `permission_recovery_unavailable`.
 Since `ck` 0.25.85, `guards_pending` means that nothing was joined, because parts of

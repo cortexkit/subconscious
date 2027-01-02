@@ -1241,6 +1241,10 @@ impl ModuleCalls for CheckReportBeforeApply<'_> {
         self.calls.provides(module, capability).await
     }
 
+    async fn own_id(&mut self) -> Option<String> {
+        self.calls.own_id().await
+    }
+
     async fn read_within(
         &mut self,
         limit: Duration,

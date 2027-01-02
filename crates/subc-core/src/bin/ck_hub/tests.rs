@@ -71,6 +71,15 @@ impl ModuleCalls for Calls {
         Ok(i32::try_from(reply["exit_code"].as_i64().unwrap()).unwrap())
     }
 
+    /// Scripted as `server.describe`. Without that, the service doesn't say it.
+    async fn own_id(&mut self) -> Option<String> {
+        if self.0.front()?.method != "server.describe" {
+            return None;
+        }
+        let reply = self.call("subc", "server.describe", json!({})).await.ok()?;
+        reply["machine_id"].as_str().map(str::to_owned)
+    }
+
     async fn read_within(
         &mut self,
         limit: Duration,

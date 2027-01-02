@@ -463,7 +463,7 @@ async fn join_split_terminal_ignores_rows_that_settle_themselves() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn join_split_terminal_says_what_paused_permissions_wait_for() {
     let blocked = "Credential Vault and sample-part on this computer haven't paused their shared permissions yet, so update CortexKit here with `ck upgrade`. ";
     for (modules, added) in [
@@ -482,12 +482,15 @@ async fn join_split_terminal_says_what_paused_permissions_wait_for() {
             let mut calls = Calls::default();
             calls.roster(peer_hub(), "established");
             calls.expect(REGISTRY, split::STATUS, json!({}), Ok(status.clone()));
-            calls.expect(
-                "callosum",
-                "callosum.computers_read",
-                json!({}),
-                Err(CallFailure::NoReply),
-            );
+            // Once when the wait begins, and once more for the missing name.
+            for _ in 0..2 {
+                calls.expect(
+                    "callosum",
+                    "callosum.computers_read",
+                    json!({}),
+                    Err(CallFailure::NoReply),
+                );
+            }
             let action = Action::Join {
                 computer: "Studio".into(),
                 after_pairing: false,
@@ -520,6 +523,302 @@ async fn join_split_terminal_says_what_paused_permissions_wait_for() {
                     stdout,
                     format!("Joined. Permissions stay paused until fedcba98 has reported. {added}Resume now: ck hub join --resume-permissions\n")
                 );
+            }
+        }
+    }
+}
+
+const OWN: &str = "11111111111111111111111111111111";
+const WORK: &str = "22222222222222222222222222222222";
+const SHED: &str = "33333333333333333333333333333333";
+const JOINED_AGAIN: &str = "Joined again. The list from before is kept at /example/registry/store.db.pre-reconcile-123456-0adfa591.\n";
+
+/// The service's answer while the computers in `missing` haven't reported.
+fn waits_for(missing: &[&str]) -> Value {
+    let mut status: Value =
+        serde_json::from_str(include_str!("split-wire/status-waiting-permissions.json")).unwrap();
+    let mut reply = status[0]["reply"].take();
+    reply["result"]["permission_recovery"]["missing_witnesses"] = json!(missing);
+    reply
+}
+
+fn with(mut reply: Value, member: &str, value: Value) -> Value {
+    reply["result"][member] = value;
+    reply
+}
+
+fn done() -> Value {
+    let status: Value = serde_json::from_str(include_str!("split-wire/status-done.json")).unwrap();
+    status[0]["reply"].clone()
+}
+
+/// The recorded list of computers with one more, "Garden shed".
+fn computers() -> Value {
+    let data: Value = serde_json::from_str(include_str!("split-wire/computers-read.json")).unwrap();
+    let mut reply = data["cases"][0]["reply"].clone();
+    reply["computers"].as_array_mut().unwrap().push(
+        json!({"machine_id":SHED, "fingerprint":"648aa5c579fb30f38af744d97d6ec840", "name":"Garden shed"}),
+    );
+    json!({"result":reply})
+}
+
+fn expect_computers(calls: &mut Calls, reply: Result<Value, CallFailure>) {
+    calls.expect("callosum", "callosum.computers_read", json!({}), reply);
+}
+
+fn joined(first: Value, computers: Option<Result<Value, CallFailure>>) -> Calls {
+    let mut calls = Calls::default();
+    calls.roster(peer_hub(), "established");
+    calls.expect(REGISTRY, split::STATUS, json!({}), Ok(first));
+    if let Some(reply) = computers {
+        expect_computers(&mut calls, reply);
+    }
+    calls
+}
+
+/// What `ck hub join` prints at its end, and after how many seconds.
+async fn ending(mut calls: Calls, json: bool) -> (Result<(), CkError>, String, u64) {
+    let started = Instant::now();
+    let action = Action::Join {
+        computer: "Studio".into(),
+        after_pairing: false,
+    };
+    let (result, out, err) = calls.run(action, json).await;
+    let phase = if json {
+        ""
+    } else {
+        "Waiting for permissions. 4 of 4\n"
+    };
+    assert_eq!(err, phase);
+    (result, out, started.elapsed().as_secs())
+}
+
+fn paused(until: &str) -> String {
+    format!("Joined. Permissions stay paused until {until} reported. Resume now: ck hub join --resume-permissions\n")
+}
+
+#[tokio::test(start_paused = true)]
+async fn join_split_says_nothing_about_paused_permissions_that_count_again() {
+    let released = json!({"phase":"complete"});
+    for next in [
+        done(),
+        with(waits_for(&[]), "permission_recovery", released.clone()),
+    ] {
+        let mut calls = joined(waits_for(&[OWN, WORK]), Some(Ok(computers())));
+        calls.expect(REGISTRY, split::STATUS, json!({}), Ok(next));
+        let (result, out, seconds) = ending(calls, false).await;
+        result.unwrap();
+        assert_eq!((out.as_str(), seconds), (JOINED_AGAIN, 2));
+    }
+
+    // Nobody has to wait if the first answer says so already.
+    let first = with(waits_for(&[WORK]), "permission_recovery", released);
+    let (result, out, seconds) = ending(joined(first, None), false).await;
+    result.unwrap();
+    assert_eq!((out.as_str(), seconds), (JOINED_AGAIN, 0));
+}
+
+#[tokio::test(start_paused = true)]
+async fn join_split_names_the_computers_of_the_newest_answer() {
+    let mut newest = waits_for(&[SHED, OWN]);
+    newest["result"]["permission_recovery"]["blocked_modules"] = json!(["claustrum"]);
+    for unread in [false, true] {
+        for json in [false, true] {
+            let mut calls = joined(waits_for(&[WORK]), Some(Ok(computers())));
+            if unread {
+                calls.expect(REGISTRY, split::STATUS, json!({}), Ok(newest.clone()));
+                for _ in 0..9 {
+                    calls.expect(
+                        REGISTRY,
+                        split::STATUS,
+                        json!({}),
+                        Err(CallFailure::NoReply),
+                    );
+                }
+            } else {
+                for _ in 0..9 {
+                    calls.expect(REGISTRY, split::STATUS, json!({}), Ok(waits_for(&[WORK])));
+                }
+                calls.expect(REGISTRY, split::STATUS, json!({}), Ok(newest.clone()));
+            }
+            let (result, out, seconds) = ending(calls, json).await;
+            result.unwrap();
+            assert_eq!(seconds, 20);
+            if json {
+                let out: Value = serde_json::from_str(&out).unwrap();
+                assert_eq!(out["permissions"], "paused");
+                assert_eq!(out["offline"], json!(["Garden shed"]));
+                assert_eq!(out["blocked_parts"], json!(["Credential Vault"]));
+            } else {
+                assert_eq!(out, "Joined. Permissions stay paused until Garden shed has reported. Credential Vault on this computer hasn't paused its shared permissions yet, so update CortexKit here with `ck upgrade`. Resume now: ck hub join --resume-permissions\n");
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn join_split_goes_on_looking_after_an_answer_that_did_not_come() {
+    let mut calls = joined(waits_for(&[WORK]), Some(Ok(computers())));
+    for _ in 0..4 {
+        calls.expect(
+            REGISTRY,
+            split::STATUS,
+            json!({}),
+            Err(CallFailure::NoReply),
+        );
+    }
+    // A service that has just started may say this before the join's real state.
+    let running = with(waits_for(&[WORK]), "state", json!("running"));
+    calls.expect(REGISTRY, split::STATUS, json!({}), Ok(running));
+    calls.expect(REGISTRY, split::STATUS, json!({}), Ok(done()));
+    let (result, out, seconds) = ending(calls, false).await;
+    result.unwrap();
+    assert_eq!((out.as_str(), seconds), (JOINED_AGAIN, 12));
+}
+
+#[tokio::test(start_paused = true)]
+async fn join_split_never_waits_for_this_computer_by_number() {
+    for (missing, until, offline) in [
+        (&[OWN][..], "this computer has reported too", json!([])),
+        (&[OWN, WORK], "Work Desk has reported", json!(["Work Desk"])),
+        (
+            &[WORK, OWN, SHED],
+            "Work Desk, Garden shed have reported",
+            json!(["Work Desk", "Garden shed"]),
+        ),
+        // Nobody gave this one a name.
+        (
+            &[OWN, INCIDENT],
+            "fafafafa has reported",
+            json!(["fafafafa"]),
+        ),
+        // The service doesn't say who is missing.
+        (&[], "the other computers have reported", json!([])),
+    ] {
+        for json in [false, true] {
+            let first = (!missing.is_empty()).then(|| Ok(computers()));
+            let mut calls = joined(waits_for(missing), first);
+            for _ in 0..10 {
+                calls.expect(REGISTRY, split::STATUS, json!({}), Ok(waits_for(missing)));
+            }
+            if missing.contains(&INCIDENT) {
+                expect_computers(&mut calls, Ok(computers()));
+            }
+            let (result, out, _) = ending(calls, json).await;
+            result.unwrap();
+            if json {
+                let out: Value = serde_json::from_str(&out).unwrap();
+                assert_eq!(out["offline"], offline);
+            } else {
+                assert_eq!(out, format!("Joined. Permissions stay paused until {until}. Resume now: ck hub join --resume-permissions\n"));
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn join_split_knows_this_computer_without_connected_devices() {
+    let mut calls = joined(waits_for(&[OWN, WORK]), Some(Err(CallFailure::NoReply)));
+    let describe = Ok(json!({"machine_id":OWN}));
+    calls.expect("subc", "server.describe", json!({}), describe);
+    // At the end Connected Devices answers, and the other computer has a name.
+    expect_computers(&mut calls, Ok(computers()));
+    let (result, out, _) = ending(calls, false).await;
+    result.unwrap();
+    assert_eq!(out, paused("Work Desk has"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn join_split_stays_joined_when_the_service_turns_to_something_else() {
+    for next in [
+        with(done(), "incident_id", json!("0".repeat(32))),
+        with(waits_for(&[SHED]), "incident_id", json!("0".repeat(32))),
+        with(waits_for(&[SHED]), "state", json!("pending_review")),
+        json!({"result":{"state":"none"}}),
+    ] {
+        let mut calls = joined(waits_for(&[WORK]), Some(Ok(computers())));
+        calls.expect(REGISTRY, split::STATUS, json!({}), Ok(next));
+        let (result, out, seconds) = ending(calls, false).await;
+        result.unwrap();
+        assert_eq!((out, seconds), (paused("Work Desk has"), 2));
+    }
+
+    // But the service may also find that this join failed after all.
+    let mut calls = joined(waits_for(&[WORK]), Some(Ok(computers())));
+    let failed = with(waits_for(&[WORK]), "state", json!("failed"));
+    calls.expect(REGISTRY, split::STATUS, json!({}), Ok(failed));
+    let (result, out, _) = ending(calls, false).await;
+    assert_eq!(
+        result.unwrap_err().to_string(),
+        "The lists could not be joined. Ask for help with: ck doctor --issue"
+    );
+    assert_eq!(out, "");
+}
+
+#[tokio::test]
+async fn join_split_resume_does_not_list_this_computer() {
+    for (missing, lines, offline, error) in [
+        (
+            &[OWN][..],
+            "Permissions are waiting for this computer.\n",
+            json!([]),
+            "This computer hasn't reported yet. Wait a moment, then try again.",
+        ),
+        (
+            &[OWN, WORK],
+            "Permissions are waiting for:\n  Work Desk (offline)\n",
+            json!(["Work Desk"]),
+            "The other computers may still be reporting. Wait for them, then try again.",
+        ),
+    ] {
+        for (ready, json) in [(true, false), (true, true), (false, false)] {
+            let mut calls = Calls::default();
+            calls.expect(REGISTRY, split::STATUS, json!({}), Ok(waits_for(missing)));
+            calls.expect(
+                "callosum",
+                permissions::STATUS,
+                json!({"incident_id":INCIDENT}),
+                Ok(json!({"result":{"phase":"waiting", "missing_witnesses":missing}})),
+            );
+            let rows: Vec<_> = missing
+                .iter()
+                .map(|id| json!({"machine_id":id, "state":"offline"}))
+                .collect();
+            calls.expect(
+                "callosum",
+                permissions::PREVIEW,
+                json!({"incident_id":INCIDENT}),
+                if ready {
+                    Ok(json!({"result":{"incident_id":INCIDENT, "missing":rows, "preview_digest":"one"}}))
+                } else {
+                    Err(refusal("recovery_not_ready", None))
+                },
+            );
+            expect_computers(&mut calls, Ok(computers()));
+            let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+            let output = Output {
+                json_output: json.into(),
+                out: &mut stdout,
+                err: &mut stderr,
+            };
+            let refused = permissions::resume(&mut calls, output, false)
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(calls.0.is_empty());
+            let stdout = String::from_utf8(stdout).unwrap();
+            let stderr = String::from_utf8(stderr).unwrap();
+            if json {
+                let value: Value = serde_json::from_str(&stdout).unwrap();
+                assert_eq!(value["split"]["offline"], offline);
+            } else if ready {
+                assert_eq!(stdout, lines);
+            } else {
+                assert_eq!(refused, error);
+                assert_eq!(stdout, "");
+                let line =
+                    "Permissions stay paused until these computers have reported: Work Desk.\n";
+                assert_eq!(stderr, if missing.len() == 1 { "" } else { line });
             }
         }
     }

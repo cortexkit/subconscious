@@ -106,6 +106,7 @@ impl Front for Events<'_> {
             "text": "Joined again. A copy of the list from before is kept."});
         if let Some(Paused {
             offline,
+            only_here,
             blocked_parts,
         }) = paused
         {
@@ -114,9 +115,12 @@ impl Front for Events<'_> {
                 .iter()
                 .map(|name| app_text(name))
                 .collect::<Vec<_>>());
-            let mut text =
+            let mut text = if only_here {
+                "Joined. Permissions stay paused until this computer has reported too."
+            } else {
                 "Joined. Permissions stay paused until the other computers have reported."
-                    .to_owned();
+            }
+            .to_owned();
             if !blocked_parts.is_empty() {
                 fields["blocked_parts"] = json!(blocked_parts);
                 text.push_str(&format!(

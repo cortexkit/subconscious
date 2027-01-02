@@ -30,6 +30,12 @@ const NOTHING_WAITS: &str = "No permissions are waiting to resume.";
 /// permissions. Right after a start that takes seconds; a part that is too old
 /// to pause never does, so waiting longer wouldn't help.
 const PAUSE_WAIT: Duration = Duration::from_secs(10);
+/// How long a finished join waits for the computers to report their permission
+/// changes. Those that are on do it within seconds. One that is off can take
+/// days, so after this time `ck` says who is missing and ends.
+const REPORT_WAIT: Duration = Duration::from_secs(20);
+/// How long one look may take while `ck` waits for these reports.
+const LOOK_LIMIT: Duration = Duration::from_secs(5);
 
 type Choices = BTreeMap<String, String>;
 
@@ -65,7 +71,10 @@ pub(super) struct Preview<'a> {
 /// What a finished join still waits for before permissions count again.
 #[derive(Clone, Copy)]
 pub(super) struct Paused<'a> {
+    /// The other computers that haven't reported yet, by name.
     pub(super) offline: &'a [String],
+    /// Every other computer has reported, and only this one hasn't.
+    pub(super) only_here: bool,
     /// Parts of CortexKit on this computer, by the names that people know.
     pub(super) blocked_parts: &'a [String],
 }
@@ -166,6 +175,17 @@ impl Blocker {
 #[derive(Default, Deserialize)]
 struct Computers {
     computers: Vec<Computer>,
+    /// This computer's own ID, which isn't among `computers`.
+    #[serde(skip)]
+    own_id: Option<String>,
+}
+
+/// The computers that haven't reported their permission changes yet.
+struct Awaited {
+    /// The names of the other computers.
+    others: Vec<String>,
+    /// Some computer is missing, and it is this one alone.
+    only_here: bool,
 }
 
 #[derive(Deserialize)]
@@ -184,11 +204,25 @@ fn is_computer_id(id: &str) -> bool {
 
 impl Computers {
     async fn read(calls: &mut impl ModuleCalls) -> Self {
-        callosum_call(calls, COMPUTERS, json!({}))
-            .await
-            .ok()
-            .and_then(|value| serde_json::from_value(value).ok())
-            .unwrap_or_default()
+        let reply = callosum_call(calls, COMPUTERS, json!({})).await.ok();
+        let mut computers = reply.and_then(Self::from_reply).unwrap_or_default();
+        if computers.own_id.is_none() {
+            computers.own_id = calls.own_id().await;
+        }
+        computers
+    }
+
+    fn from_reply(reply: Value) -> Option<Self> {
+        let own_id = reply["self"]["machine_id"].as_str().map(str::to_owned);
+        let computers: Self = serde_json::from_value(reply).ok()?;
+        Some(Self {
+            own_id,
+            ..computers
+        })
+    }
+
+    fn is_own(&self, id: &str) -> bool {
+        self.own_id.as_deref() == Some(id)
     }
 
     fn find(&self, id: &str) -> Option<&Computer> {
@@ -214,8 +248,16 @@ impl Computers {
             )
     }
 
-    fn names(&self, ids: &[String]) -> Vec<String> {
-        ids.iter().map(|id| self.name(id)).collect()
+    fn awaited(&self, missing: &[String]) -> Awaited {
+        let others: Vec<_> = missing
+            .iter()
+            .filter(|id| !self.is_own(id))
+            .map(|id| self.name(id))
+            .collect();
+        Awaited {
+            only_here: others.is_empty() && !missing.is_empty(),
+            others,
+        }
     }
 }
 
@@ -299,7 +341,11 @@ async fn callosum_call(
     params: Value,
 ) -> Result<Value, CallFailure> {
     let value = calls.call(callosum::MODULE, method, params).await?;
-    Ok(value.get("result").cloned().unwrap_or(value))
+    Ok(callosum_result(value))
+}
+
+fn callosum_result(value: Value) -> Value {
+    value.get("result").cloned().unwrap_or(value)
 }
 
 fn app_text(text: &str) -> String {
@@ -454,7 +500,7 @@ async fn review(
             .iter()
             .map(|blocker| blocker.sentence(&computers))
             .collect();
-        let offline = computers.names(witnesses);
+        let offline = computers.awaited(witnesses).others;
         let removable = |id: &str| {
             computers
                 .find(id)
@@ -627,24 +673,7 @@ async fn wait(
             }
             State::WaitingPermissions => {
                 front.split_phase(Phase::WaitingPermissions, counts)?;
-                let backup = status
-                    .backup_path
-                    .as_deref()
-                    .ok_or_else(refusal::split_failed)?;
-                let recovery = status.permission_recovery.unwrap_or_default();
-                let blocked_parts = recovery.blocked_parts();
-                let offline = if recovery.missing_witnesses.is_empty() {
-                    Vec::new()
-                } else {
-                    Computers::read(calls)
-                        .await
-                        .names(&recovery.missing_witnesses)
-                };
-                let paused = Paused {
-                    offline: &offline,
-                    blocked_parts: &blocked_parts,
-                };
-                return front.split_done(backup, (!recovery.released()).then_some(paused));
+                return wait_for_reports(calls, front, &incident, status).await;
             }
             State::Done => {
                 let backup = status
@@ -671,6 +700,86 @@ async fn wait(
             }
         };
     }
+}
+
+/// The lists are joined, and permissions stay paused until every computer has
+/// reported. Waits a moment for that, so that nobody reads about paused
+/// permissions that count again a second later.
+async fn wait_for_reports(
+    calls: &mut impl ModuleCalls,
+    front: &mut impl Front,
+    incident: &str,
+    status: Status,
+) -> Result<(), Stop> {
+    let mut backup = status.backup_path.ok_or_else(refusal::split_failed)?;
+    let mut recovery = status.permission_recovery.unwrap_or_default();
+    if recovery.released() {
+        return front.split_done(&backup, None);
+    }
+    // Read while the service surely answers. Later it may not, and then this
+    // computer couldn't be told from the others.
+    let mut computers = if recovery.missing_witnesses.is_empty() {
+        Computers::default()
+    } else {
+        Computers::read(calls).await
+    };
+    let until = Instant::now() + REPORT_WAIT;
+    while Instant::now() < until {
+        tokio::time::sleep(POLL_INTERVAL).await;
+        // Without an answer, the one from before still says what is known. The
+        // service may be starting again, so go on looking.
+        let Some(status) = calls
+            .read_within(LOOK_LIMIT, super::REGISTRY, STATUS, json!({}))
+            .await
+            .and_then(|value| status::result(value).ok())
+            .and_then(|value| decode::<Status>(value).ok())
+        else {
+            continue;
+        };
+        // The service now speaks of other lists, which changes nothing about the
+        // join that this command followed.
+        if status.incident_id.as_deref() != Some(incident) {
+            break;
+        }
+        match status.state {
+            State::Done | State::WaitingPermissions => {
+                backup = status.backup_path.unwrap_or(backup);
+                recovery = status.permission_recovery.unwrap_or(recovery);
+                if matches!(status.state, State::Done) || recovery.released() {
+                    return front.split_done(&backup, None);
+                }
+            }
+            // A service that has just started may take up the join once more.
+            State::Running => {}
+            State::Failed => return Err(refusal::split_failed()),
+            State::None | State::PendingReview => break,
+        }
+    }
+    let missing = &recovery.missing_witnesses;
+    if missing
+        .iter()
+        .any(|id| !computers.is_own(id) && computers.find(id).is_none())
+    {
+        let newer = calls
+            .read_within(LOOK_LIMIT, callosum::MODULE, COMPUTERS, json!({}))
+            .await
+            .and_then(|value| Computers::from_reply(callosum_result(value)));
+        if let Some(newer) = newer {
+            computers = Computers {
+                own_id: newer.own_id.or(computers.own_id),
+                ..newer
+            };
+        }
+    }
+    let awaited = computers.awaited(missing);
+    front.split_done(
+        &backup,
+        Some(Paused {
+            offline: &awaited.others,
+            only_here: awaited.only_here,
+            blocked_parts: &recovery.blocked_parts(),
+        }),
+    )
 }
 
 /// Use the ordinary delegated command, with the same connection as the preview.

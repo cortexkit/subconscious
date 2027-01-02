@@ -21,7 +21,7 @@ const MINIMUM: [(&str, &str); 14] = [
     ("entorhinal", "0.1.192"),
     ("thalamus-harness", "0.1.4"),
     ("magic-context", "1.0.0-beta.3"),
-    (BACKUP, "0.2.0"),
+    (BACKUP, "0.1.12"),
     ("cingulate", "0.92.0"),
     ("cerebellum", "0.4.0"),
     ("plexus", "0.1.11"),
@@ -129,7 +129,8 @@ mod tests {
             ("plexus", Some("not-semver"), false),
             ("broca", Some("0.4.308"), false),
             ("engram", None, false),
-            ("engram", Some("0.2.0+build"), true),
+            ("engram", Some("0.1.11"), false),
+            ("engram", Some("0.1.12+build"), true),
             ("another-part", Some("not-semver"), true),
         ] {
             let minimum = MINIMUM

@@ -138,7 +138,7 @@ ck upgrade
 
 **Bringing back a computer that you removed.** If you took a computer out under Connected Devices and want it back, run `ck account login --pair` on that computer and follow what it says. Then pair the computer with your other computers again. Your other computers may show the Fonsos that live there as "Another computer", and can't open their chats: run `ck agents take <Fonso>` for each of them on the computer that came back.
 
-**A permission for a saved key that you gave from another computer.** It can be missing from the list on the computer where you look, also when both are up to date. To take it away, open *Permissions* in Alfonso on the computer whose Fonso uses it.
+**A permission for a saved key that you gave from another computer.** It can be missing from the list on the computer where you look, also when both are up to date. That happens mostly with a computer that you added while another one of yours was off. To take the permission away, open *Permissions* in Alfonso on the computer whose Fonso uses it.
 
 **Permissions on a computer that comes back.** A permission for a key or a sign-in that you took away on another computer meanwhile can count again on it for a while, until your computers have caught up with each other. So turn your other computers on first. Then open *Permissions* in Alfonso on the computer that came back, and take away what you had taken away before. Let its Fonsos and automations work only after that.
 

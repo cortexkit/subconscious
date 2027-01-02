@@ -1064,6 +1064,10 @@ fn restore_ending_names_the_part_that_failed_and_the_ones_behind_it() {
         )),
         "{shown}"
     );
+    // Nobody failed if the person stopped it.
+    let mut stopped = wire.clone();
+    stopped["run"]["state"] = "stopped".into();
+    assert!(!text(&stopped).contains("Not tried"));
     wire["run"]["modules"].as_array_mut().unwrap().truncate(2);
     assert!(!text(&wire).contains("Not tried"));
 }

@@ -251,9 +251,9 @@ older list-entry bytes.
   program's release if the module is stopped.
 - `installed_version` is present only when a different known version is on disk
   and will take effect at the next restart.
-- `comes_with` names the installer component when it isn't the module's own
-  component. For example, `ckbus` comes with `core` and `mcp-stdio-adapter` comes
-  with `plexus`. `magic-context` is the `mc` component's own module.
+- `comes_with` names the component whose release carries the program when it isn't
+  the module's own component. For example, `ckbus` and `mcp-stdio-adapter` come with
+  `core`. `magic-context` is the `mc` component's own module.
 
 These are installer-receipt observations, not versions declared in HELLO. A
 missing receipt or entry, a program whose bytes differ from the receipt, or an

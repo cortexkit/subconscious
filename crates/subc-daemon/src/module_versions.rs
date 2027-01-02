@@ -192,11 +192,14 @@ impl Versions {
     }
 }
 
+/// The component whose release carries the program, unless that's the module's own.
+/// The receipt names the component that a program was installed with. The adapter for
+/// local MCP servers is installed with Service Connections, but every CortexKit release
+/// brings it, and its updates come from there.
 fn supplier<'a>(module: &str, component: &'a str) -> Option<&'a str> {
-    let owns_component = module == component
-        || (component != "core"
-            && standard::module(module).is_some_and(|entry| entry.component == component));
-    (!owns_component).then_some(component)
+    let released = standard::module(module).map_or(component, |entry| entry.component);
+    let owns_component = module == released || (released != "core" && released == component);
+    (!owns_component).then_some(released)
 }
 
 pub(crate) fn watch(receipt: PathBuf, supervisor: SupervisorHandle) -> View {

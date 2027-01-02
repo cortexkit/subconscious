@@ -154,7 +154,7 @@ fn component_owners_are_not_their_own_suppliers() {
         ("ck-inspect", "core"),
         ("mcp-stdio-adapter", "plexus"),
     ] {
-        assert_eq!(supplier(module, component), Some(component), "{module}");
+        assert_eq!(supplier(module, component), Some("core"), "{module}");
     }
 }
 

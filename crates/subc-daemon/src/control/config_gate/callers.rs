@@ -11,6 +11,16 @@ const PERSON_ONLY: &str = "Only a person can turn settings protection on or off 
 /// The app is the person's, but the service recognises only a released one for this.
 const APP_NOT_RELEASED: &str = "This Alfonso isn't a released one, so it can't turn settings protection on or off or go back to earlier settings. Use a released Alfonso, or `ck config protect` in a terminal.";
 
+/// Without this, the app would hear "waiting" when the person approves there, and
+/// then that the plan is gone.
+const APP_NOT_RELEASED_TO_APPROVE: &str = "This Alfonso isn't a released one, so it can't approve changed settings. Approve them in a released Alfonso, on your phone or on another of your computers.";
+
+fn not_released(message: &'static str) -> GateError {
+    GateError::new(subc_control::config::PERSON_ONLY, message).with_wire_detail(serde_json::json!({
+        "reason": subc_control::config::APP_NOT_RELEASED,
+    }))
+}
+
 impl ControlHandler {
     /// Whether the caller belongs to one of the supervised modules, or can't be
     /// placed. The Alfonso app never does, whoever started it, and neither does a
@@ -133,12 +143,7 @@ impl ControlHandler {
         };
         if person_only && self.caller_is_a_modules(connection).await {
             if self.is_alfonso(connection).await {
-                return Err(
-                    GateError::new(subc_control::config::PERSON_ONLY, APP_NOT_RELEASED)
-                        .with_wire_detail(serde_json::json!({
-                            "reason": subc_control::config::APP_NOT_RELEASED,
-                        })),
-                );
+                return Err(not_released(APP_NOT_RELEASED));
             }
             return Err(GateError::new(
                 subc_control::config::PERSON_ONLY,
@@ -153,6 +158,7 @@ impl ControlHandler {
     /// that the plan needs an approval of its own.
     pub(super) async fn propose_for_a_module(
         &self,
+        connection: ConnectionId,
         runtime: &Arc<RuntimeOwner>,
         digest: &subc_config::Digest,
         settings: Option<super::super::upgrade_in_place::SettingsPermit>,
@@ -170,6 +176,9 @@ impl ControlHandler {
         let Some(proposal) = runtime.proposal(digest).await? else {
             return Ok(None);
         };
+        if proposal.waits_already() && self.is_alfonso(connection).await {
+            return Err(not_released(APP_NOT_RELEASED_TO_APPROVE));
+        }
         runtime.propose(digest.clone(), proposal, settings).await?;
         Ok(Some(ConfigControlResponse::ApplyWaiting(
             subc_control::config::ConfigApplyWaiting::new(),

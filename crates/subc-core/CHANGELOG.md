@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.25.82
+
+- On Windows, `ck app trust` and `ck app trusted` show a program's path as it is, without doubled backslashes.
+
 ## 0.25.81
 
 - `ck restore` says when your account has a cloud backup before asking for the recovery words. It names parts that take time to answer, lists what you still need to do, and checks whether parts are ready after taking a restore back.

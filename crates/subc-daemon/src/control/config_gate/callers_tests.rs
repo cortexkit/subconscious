@@ -719,6 +719,50 @@ async fn config_an_alfonso_that_is_not_released_hears_what_can_turn_protection_o
     fixture.stop().await;
 }
 
+/// A "waiting" would answer the person's Approve with nothing, and drop the plan.
+#[tokio::test]
+async fn config_an_alfonso_that_is_not_released_cannot_approve_what_waits() {
+    let fixture = rig().await;
+    let counter = prompts(&fixture);
+    std::fs::write(file(&fixture, "a"), b"{\"limit\":4}").unwrap();
+    let ConfigControlResponse::Plan { view } = ask(
+        &fixture,
+        ConfigControlRequest::Plan {
+            base_generations: None,
+            edits: None,
+        },
+    )
+    .await
+    .unwrap() else {
+        panic!("expected a plan")
+    };
+    fixture.owner.set_caller_is_a_modules_for_tests(true);
+    mark_as_an_alfonso_that_is_not_released(&fixture);
+    for _ in 0..2 {
+        let digest = view.digest.clone();
+        let refused = ask(&fixture, ConfigControlRequest::Apply { digest })
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code, "person_only");
+        assert_eq!(
+            refused.wire_detail.as_deref(),
+            Some(&json!({"reason": "app_not_released"}))
+        );
+        assert!(refused.detail.contains("can't approve changed settings"));
+    }
+    assert!(fixture.owner.plan_get(&view.digest).is_ok());
+
+    // A change that it makes itself still goes onto the person's card.
+    let digest = plan_edit(&fixture, "b", 5).await;
+    let reply = ask(&fixture, ConfigControlRequest::Apply { digest }).await;
+    assert!(
+        matches!(reply, Ok(ConfigControlResponse::ApplyWaiting(_))),
+        "{reply:?}"
+    );
+    assert_eq!(counter.count(), 0);
+    fixture.stop().await;
+}
+
 /// `UPDATE_GOLDEN=1` writes the samples. Their rows in SHA256SUMS are separate.
 #[tokio::test]
 async fn config_module_caller_vectors_match_the_real_replies() {

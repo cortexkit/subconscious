@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.84.14
+
+- An Alfonso that isn't a released one and approves changed settings is told so (`person_only`, `app_not_released`), and the change goes on waiting. Until now it heard that the change waits, and the plan was dropped.
+
 ## 0.84.13
 
 - Backup and Restore can show when a part hasn't answered yet and use the part's own words for tasks left after the restore.

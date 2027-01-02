@@ -2586,7 +2586,10 @@ refused in the same way, with one exception: a plan that turns it on for a
 `config.stamp` itself is answered, because it only makes a plan. This holds with settings approval off, too. If the caller is an Alfonso that
 isn't a released one, such as a build that the person trusted with `ck app trust`,
 `detail.reason` is `app_not_released`, and the message says what helps. For any
-other caller there is no `detail`.
+other caller there is no `detail`. Such an Alfonso is refused in the same way when
+it applies a plan that only describes changes which already wait in the files: a
+person who presses Approve there must not hear that the change waits. The plan
+stays as it is.
 Everything else works as for every other caller while approval is off.
 
 Samples are `apply-waiting.json`, `unstamp-person-only.json` and

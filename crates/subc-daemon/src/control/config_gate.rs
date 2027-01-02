@@ -1452,7 +1452,7 @@ impl ControlHandler {
                 let a_modules = !daemon_settings && self.caller_is_a_modules(connection).await;
                 if a_modules {
                     if let Some(waiting) = self
-                        .propose_for_a_module(&runtime, &digest, settings.clone())
+                        .propose_for_a_module(connection, &runtime, &digest, settings.clone())
                         .await?
                     {
                         return Ok(waiting);

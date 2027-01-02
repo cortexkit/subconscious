@@ -30,7 +30,7 @@ const MINIMUM: [(&str, Option<&str>); 14] = [
     ("broca", None),
     ("basal", Some("0.1.9")),
     ("astrocyte", Some("0.1.10")),
-    ("occipital", None),
+    ("occipital", Some("0.1.8")),
     ("claustrum", Some("0.20.0")),
 ];
 

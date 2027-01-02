@@ -54,7 +54,7 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 ## Money
 
-**"Don't allow" on a spending card doesn't end the message yet.** The chat pauses, and the message is sent by itself as soon as there is room under the limit again, for example after midnight or when you raise it. If you don't want that, stop the message in the chat.
+**"Don't allow" on a spending card, in Model Runner.** The message ends, but it can take up to a minute until the chat shows that. Nothing of it is sent later.
 
 **A limit for one Fonso or one project doesn't stop everything.** Some work that a Fonso causes doesn't name the Fonso when CortexKit checks your limits: the summaries of its chats. That paid work can go ahead after the limit is reached. In our test, the summary still counted toward the Fonso's spending. In Model Runner, the overall limit stops a new summary, also while the Spending Tracker restarts or is stopped. So if you set limits, set an overall one, too.
 
@@ -162,7 +162,7 @@ ck upgrade
 
 **A company's AI gateway works for Claude models only.** You can save a gateway's key for other vendors, but no model uses it yet. For those vendors, use a key of the vendor itself.
 
-**Switching a Fonso to another harness.** A Fonso can change between Model Runner, Claude Code, OpenCode and Pi in every direction. The first change of a very long chat can take several minutes, because its older messages are packed once; later changes are quick. Changes to and from Antigravity are newer and less tried, and a chat in which one of its tools gave an empty answer can't leave Antigravity yet. If a program can't take a chat, the change stops, says why, and the Fonso goes on where it was.
+**Switching a Fonso to another harness.** A Fonso can change between Model Runner, Claude Code, OpenCode and Pi in every direction. The first change of a very long chat can take several minutes, because its older messages are packed once; later changes are quick. Changes to and from Antigravity are newer and less tried. If a program can't take a chat, the change stops, says why, and the Fonso goes on where it was.
 
 **Chats from OpenCode.** You can bring in chats that you had with the Magic Context plugin in OpenCode, with their summaries, memories and notes. The old chat stays as it was. Chats from Pi and Oh My Pi can't be brought in yet.
 

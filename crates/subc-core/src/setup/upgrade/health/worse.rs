@@ -126,7 +126,14 @@ impl SystemUpgradeBackend {
             let patience = if fit == Fitness::NotReady {
                 Some(self.health_before.settle)
             } else {
-                time_to_finish_starting(row, self.health_before.patience)
+                time_to_finish_starting(row, self.health_before.patience).or_else(|| {
+                    // Every part starts again with the service, also one that got no
+                    // new version, and some then wait for the vault. The service asks
+                    // each one only every half minute, so its last answer can be old.
+                    // A part with a new version has had this time already.
+                    (row["live"] == true && !self.health_before.reports.contains(id))
+                        .then_some(self.health_before.report_stays)
+                })
             };
             // A failed update may have waited for this part already. Read its
             // present status, but don't give it a second start budget.
@@ -208,6 +215,7 @@ mod tests {
             fixture::upgrade_target("ck-aft"),
             &root.join("ck-aft"),
         );
+        backend.health_before.report_stays = std::time::Duration::ZERO;
         let service = Service::default();
         backend.runner = Box::new(service.clone());
         {
@@ -265,6 +273,54 @@ mod tests {
                 "--json catalog",
                 "--json module status broca"
             ]
+        );
+    }
+
+    /// Model Catalog got no new version, but the service had restarted, and it waited
+    /// for the vault a moment longer than the update took. Another computer then read
+    /// that it needs attention.
+    #[test]
+    fn upgrade_worse_gives_a_restarted_part_time_for_its_next_report() {
+        let root = fixture::fixture_dir("upgrade-worse-report");
+        let target = fixture::upgrade_target("ck-aft");
+        let mut backend = fixture::managed_backend(root.path(), target, &root.join("ck-aft"));
+        let service = Service::default();
+        backend.runner = Box::new(service.clone());
+        {
+            let mut answers = service.0.lock().unwrap();
+            answers.list = json!({"modules": [row("fusiform", "ok")]});
+            answers.catalog = json!([]);
+        }
+        backend.note_health_before();
+        {
+            let mut answers = service.0.lock().unwrap();
+            let waits = row("fusiform", "degraded");
+            answers.list = json!({"modules": [waits]});
+            answers.status.insert(
+                "fusiform".into(),
+                vec![
+                    status(waits.clone()),
+                    status(waits),
+                    status(row("fusiform", "ok")),
+                ],
+            );
+        }
+        let compared = backend.worse_after_update(None).unwrap();
+        assert!(compared.worse.is_empty(), "{:?}", compared.worse);
+        assert_eq!(compared.well_before, ["fusiform"]);
+
+        // It had its time when its own new version came.
+        backend.health_before.reports.insert("fusiform".into());
+        let stays = status(row("fusiform", "degraded"));
+        service
+            .0
+            .lock()
+            .unwrap()
+            .status
+            .insert("fusiform".into(), vec![stays]);
+        assert_eq!(
+            backend.worse_after_update(None).unwrap().worse,
+            ["fusiform"]
         );
     }
 

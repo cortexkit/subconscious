@@ -10,6 +10,7 @@
 - `ck doctor --fix` says in plain sentences what happened to each repair and what you can do next.
 - `ck hub move` and `ck hub join` no longer say that the other computer can't be reached when a part of CortexKit on this computer didn't answer. They show what Connected Devices says about it.
 - When the service refuses a restore plan, `ck restore` names the part that doesn't fit, is missing or is too old, and says what to do.
+- At the end of an update, `ck upgrade` gives a part that is only still waiting for another one up to a minute before it counts as worse. Model Catalog was reported after nearly every update, because it had just started again.
 
 ## 0.25.83
 

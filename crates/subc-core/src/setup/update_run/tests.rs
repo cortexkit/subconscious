@@ -107,6 +107,27 @@ fn unattended_run_records_an_unanswered_prompt_without_changing_anything() {
 }
 
 #[test]
+fn unattended_run_with_an_old_plan_says_that_nothing_changed() {
+    use crate::setup::Recovered;
+    for (number, recovered, result) in [
+        ("0013", None, UpdateRunResult::NothingChanged),
+        ("0014", Some(Recovered::PutBack), UpdateRunResult::Failed),
+    ] {
+        let root = ScratchDir::new("unattended-stale");
+        let id = format!("20270101T001000Z-{number}");
+        let run = UpdateRun::begin_unattended(root.path(), &id, None)
+            .unwrap()
+            .unwrap();
+        assert!(run.start_unattended(&"ab".repeat(32), &"cd".repeat(16), "1798762200000"));
+        run.stop_stale(recovered);
+        let seen = records::read(root.path(), &id).unwrap().unwrap().run;
+        assert_eq!(seen.state, UpdateRunState::Failed);
+        assert_eq!(seen.result, Some(result));
+        assert_eq!(seen.error.unwrap().code, "plan_stale");
+    }
+}
+
+#[test]
 fn drain_wait_stream_reports_changes_and_ten_second_heartbeats_then_ends_once() {
     use crate::setup::restart_wait::WaitStream;
     use subc_control::SupervisorDrain;

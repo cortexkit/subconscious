@@ -1912,7 +1912,7 @@ it adds that answered questions may be asked again.
 
 | `error` code | Meaning |
 |---|---|
-| `plan_stale` | The plan isn't the current one any more, and nothing was changed. Show the new review. With `recovered` (`finished` or `put_back`), the run first dealt with an update that was cut off, and that worked: the part at which it stopped is finished or has its old version again. |
+| `plan_stale` | The plan isn't the current one any more, and nothing was changed. Show the new review. With `recovered` (`finished` or `put_back`), the run first dealt with an update that was cut off, and that worked: the part at which it stopped is finished or has its old version again. A run that another computer started ends with `result: "nothing_changed"` if nothing was changed (since `ck` 0.25.85; before, `"failed"`). |
 | `upgrade_running` | Another run goes on. This is the first line, with `seq` 0 and the `run_id`, `phase` and `component` of that run, which may be null. The lines of that run follow from its first one. |
 | `backup_not_possible` | Nothing was changed. The `sentence` is the `reason` from the review where that is known. |
 | `vault_locked` | The vault waits for its password since the computer started. Nothing was changed. The run can start again once the person has opened the vault. |

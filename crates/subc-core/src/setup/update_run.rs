@@ -790,7 +790,14 @@ impl UpdateRun {
         }
         fields["causes"] = causes::wire(&causes::one(cause));
         self.write("error", fields);
-        self.end(&Outcome::new(2, UpdateRunResult::Failed));
+        // Another computer that started this run sees only its result. With "failed"
+        // it would tell the person that this update began and didn't finish.
+        let result = if self.unattended() && recovered.is_none() {
+            UpdateRunResult::NothingChanged
+        } else {
+            UpdateRunResult::Failed
+        };
+        self.end(&Outcome::new(2, result));
     }
 
     /// End a run for which nothing can be planned. `code` is the one of the check

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.84.18
+
+- A module can pass a confirmation back to the terminal of the command that called its opener module. This changes where the question appears, not who may ask or which actions can skip it. Closing either route withdraws the question.
+
 ## 0.84.17
 
 - If CortexKit can no longer confirm the file or folder whose settings you approved, it asks you to approve the change again.

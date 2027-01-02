@@ -1018,6 +1018,7 @@ pub(crate) fn audit(
         prompt_shown,
         device,
         PresenceAudit::default(),
+        None,
     );
 }
 
@@ -1048,6 +1049,7 @@ fn audit_with_presence(
     prompt_shown: bool,
     device: Option<&str>,
     presence: PresenceAudit<'_>,
+    asked_for: Option<ConnectionId>,
 ) {
     let reason = match (module_id, outcome.reason()) {
         (subc_control::ops::APP_OPEN, Some("backoff")) => "asked too often; wait for the cooldown",
@@ -1057,6 +1059,7 @@ fn audit_with_presence(
     let summary = without_addresses(summary);
     tracing::info!(target: "subc_daemon::operator_confirm", module_id, summary = ?summary,
         principal, outcome = outcome.code, reason,
+        asked_for_connection = asked_for.map(ConnectionId::get),
         presence = if device.is_some() { "phone" } else { "computer" }, device,
         any_device, any_device_outcome, any_device_reason,
         decided_by = if presence.winning_device.is_some() || outcome.service_answered_on == Some("paired_device") { "device" } else { "local" },
@@ -1083,6 +1086,16 @@ pub(crate) struct PromptNames<'a> {
     requester: Option<&'a str>,
     opener_display_name: Option<&'a str>,
     opened_by_alfonso: bool,
+    asked_over: Option<AskedOverPrompt>,
+}
+
+/// A second route supplies prompt context, not caller authority.
+#[derive(Clone, Copy)]
+pub(crate) struct AskedOverPrompt {
+    pub route: ModuleRouteKey,
+    pub program: ConnectionId,
+    pub opened_by_alfonso: bool,
+    pub terminal_refused: bool,
 }
 
 use crate::cortexkit_modules::GENERIC_MODULE_DISPLAY_NAME as GENERIC_MODULE_PROMPT_NAME;
@@ -1097,6 +1110,7 @@ impl<'a> PromptNames<'a> {
             requester: module_prompt_name(requester_id, requester_display_name),
             opener_display_name,
             opened_by_alfonso: false,
+            asked_over: None,
         }
     }
 
@@ -1105,6 +1119,11 @@ impl<'a> PromptNames<'a> {
     /// capability, and the person should read the same name for every module.
     pub(crate) fn opened_by_alfonso(mut self, recognised: bool) -> Self {
         self.opened_by_alfonso = recognised;
+        self
+    }
+
+    pub(crate) fn asked_over(mut self, named: Option<AskedOverPrompt>) -> Self {
+        self.asked_over = named;
         self
     }
 
@@ -1197,6 +1216,7 @@ struct Request {
     gate_presence: bool,
     /// The connection of the local program that the question belongs to.
     program_of: Option<ConnectionId>,
+    asked_over: Option<AskedOverPrompt>,
     id: u64,
     module_id: String,
     /// A module's own words, or what the audit keeps of the service's question.
@@ -1582,7 +1602,8 @@ impl OperatorConfirms {
             .unwrap_or_default();
         // The refusal is about requests from a terminal. A paired device's own
         // route isn't one, wherever its question must be answered.
-        let app_only_refusal = app_only_refusal && phone.is_none();
+        let app_only_refusal = (app_only_refusal && phone.is_none())
+            || names.asked_over.is_some_and(|named| named.terminal_refused);
         let answer_here = request.answer_at == Some(OperatorConfirmAnswerAt::ThisComputer);
         let note = approver_confirmation
             .as_ref()
@@ -1637,7 +1658,7 @@ impl OperatorConfirms {
         };
         if let Some(mut outcome) = refusal {
             outcome.confirmed_here = answer_here.then_some(false);
-            audit(
+            audit_with_presence(
                 module_id,
                 &request.summary,
                 &principal,
@@ -1646,6 +1667,8 @@ impl OperatorConfirms {
                 Duration::ZERO,
                 false,
                 phone.as_ref().map(PhoneContext::device),
+                PresenceAudit::default(),
+                names.asked_over.map(|named| named.program),
             );
             return vec![outcome.frame(&frame)];
         }
@@ -1654,16 +1677,17 @@ impl OperatorConfirms {
             state.warn_unsuitable_display_id_once(module_id);
         }
         let requester = names.asked_by();
-        let opener = match &binding.principal {
-            Principal::Direct if names.is_alfonso(binding) => ALFONSO_NAME,
-            Principal::Direct => "a local program",
-            Principal::Reserved { module_id } => {
+        let opener = match (names.asked_over, &binding.principal) {
+            (Some(named), _) if named.opened_by_alfonso => ALFONSO_NAME,
+            (None, Principal::Direct) if names.is_alfonso(binding) => ALFONSO_NAME,
+            (Some(_), _) | (None, Principal::Direct) => "a local program",
+            (None, Principal::Reserved { module_id }) => {
                 module_prompt_name(module_id, names.opener_display_name).unwrap_or_else(|| {
                     state.warn_unsuitable_display_id_once(module_id);
                     GENERIC_MODULE_PROMPT_NAME
                 })
             }
-            Principal::Unverified => unreachable!(),
+            (None, Principal::Unverified) => unreachable!(),
         };
         let phrase = state
             .words
@@ -1694,8 +1718,11 @@ impl OperatorConfirms {
             principal,
             gate_presence: false,
             // A module that opened the route is no program with a terminal.
-            program_of: matches!(binding.principal, Principal::Direct)
-                .then_some(binding.client_connection_id),
+            program_of: names.asked_over.map(|named| named.program).or_else(|| {
+                matches!(binding.principal, Principal::Direct)
+                    .then_some(binding.client_connection_id)
+            }),
+            asked_over: names.asked_over,
             kind: RequestKind::Module(ModuleRouteKey {
                 endpoint: binding.module_endpoint,
                 channel: binding.module_channel,
@@ -2011,6 +2038,7 @@ impl OperatorConfirms {
                 // A question that the service asks by itself comes from connection 0, which
                 // no program has.
                 program_of: Some(ctx.connection_id),
+                asked_over: None,
                 kind: RequestKind::Privileged {
                     answer: Mutex::new(Some(answer)),
                     key,
@@ -2149,6 +2177,7 @@ impl OperatorConfirms {
                 .winning_device
                 .or_else(|| request.phone.as_ref().map(PhoneContext::device)),
             presence,
+            request.asked_over.map(|named| named.program),
         );
         if let RequestKind::Privileged { answer, key, .. } = &request.kind {
             if let Some(answer) = answer.lock().unwrap_or_else(|p| p.into_inner()).take() {
@@ -2304,14 +2333,21 @@ impl OperatorConfirms {
     pub(crate) fn route_closed(self: &Arc<Self>, key: ModuleRouteKey) {
         self.withdraw_review_routes(|route| route == key, "route_closed");
         self.withdraw_matching(
-            |r| matches!(r.kind, RequestKind::Module(k) if k == key),
+            |r| {
+                matches!(r.kind, RequestKind::Module(k) if k == key)
+                    || r.asked_over.is_some_and(|named| named.route == key)
+            },
             "route_closed",
         );
     }
     pub(crate) fn module_closed(self: &Arc<Self>, endpoint: ModuleEndpointId) {
         self.withdraw_review_routes(|route| route.endpoint == endpoint, "module_closed");
         self.withdraw_matching(
-            |r| matches!(r.kind, RequestKind::Module(k) if k.endpoint == endpoint),
+            |r| {
+                matches!(r.kind, RequestKind::Module(k) if k.endpoint == endpoint)
+                    || r.asked_over
+                        .is_some_and(|named| named.route.endpoint == endpoint)
+            },
             "module_closed",
         );
     }

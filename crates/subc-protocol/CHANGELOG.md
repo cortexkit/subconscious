@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.40.36
+
+- Add optional `asked_over` to `operator.confirm`, so a module can ask about the local program behind the route into its caller module.
+
 ## 0.40.35
 
 - `approver.place` (`PlaceRequest`): after a computer was added with a code, Connected Devices names the device that added it, so that this device's first key may approve there.

@@ -361,16 +361,19 @@ async fn answer_at_vectors_match_the_real_exchange() {
     let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../vectors/operator-confirm-answer-at-v1");
     let update = std::env::var_os("UPDATE_GOLDEN").is_some();
-    let mut files = vec![(
-        "request.json",
-        format!(
-            "{}\n",
-            serde_json::to_string(
-                &OperatorConfirmRequest::new(SUMMARY, 3, 1).with_answer_at_this_computer()
-            )
-            .unwrap()
-        ),
-    )];
+    let request = OperatorConfirmRequest::new(SUMMARY, 3, 1).with_answer_at_this_computer();
+    let mut files: Vec<_> = [
+        ("request.json", request.clone()),
+        ("request-asked-over.json", request.with_asked_over(7, 2)),
+    ]
+    .into_iter()
+    .map(|(name, request)| {
+        (
+            name,
+            format!("{}\n", serde_json::to_string(&request).unwrap()),
+        )
+    })
+    .collect();
     let mut samples = Vec::new();
     for (name, at_prompt, answer_at, with_review) in [
         ("confirmed-by-a-person.json", true, "this_computer", false),

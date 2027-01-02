@@ -668,8 +668,11 @@ show the optional member on the wire.
 
 On a Linux computer without a screen, the person confirms a module's
 `operator.confirm` with the account's password, typed into the terminal of the
-command that opened the route. A command-line program of a module (`ck-<name>`) has
-to get its terminal ready for that:
+command that opened the route. If that command called one module and that module
+called another, the second module can use `asked_over` to ask in the command's
+terminal. The first module passes along the channel and epoch it received in
+`route.bind` from the daemon, not the numbers on the command's connection.
+A command-line program of a module (`ck-<name>`) has to get its terminal ready:
 
 ```rust
 // On the main thread, before it connects.
@@ -696,6 +699,20 @@ starts no second agent. Before a command shows a code or starts something that e
 in this question, it reads
 [`server.describe.operator_prompt`](control-plane.md#can-the-person-confirm-here)
 and shows its `message` if the state isn't `ready`.
+
+The [`operator.confirm` request](control-plane.md#51-operatorconfirm) includes:
+
+- `summary`: the write the module is asking the person to approve.
+- `route_channel` and `route_epoch`: the asking module's route, as numbered on
+  its own connection.
+- `asked_over` (optional): `{ "route_channel": ..., "route_epoch": ... }` as
+  numbered on the opener module's current registration connection. Use
+  `OperatorConfirmRequest::with_asked_over` in Rust. Only a live, unscoped route
+  opened by a direct local program qualifies. A missing, malformed, or ineligible
+  `asked_over` leaves the usual prompt unchanged. A valid one changes the
+  program the prompt is about, not who may ask or which shortcut applies. The
+  service enforces `dangerous_from_terminal` on both routes and withdraws the
+  question if either route closes.
 
 ### Verify it's you on an account without a password
 

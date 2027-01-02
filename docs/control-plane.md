@@ -5067,9 +5067,25 @@ A module serving a route may ask the person to confirm a write before doing
 it. The daemon accepts the request on any connection but refuses it unless the
 conditions under `operator_request_not_permitted` below hold. The request names
 a `summary` and the caller's `route_channel` and `route_epoch` on the module's
-connection. It may also attach a [review](#operator-review). Only
+connection. It may also attach a [review](#operator-review) or name a program
+behind the caller with the optional `asked_over` object. Only
 `outcome: "confirmed"` confirms, and a review confirmation must carry the
 binding fields described below.
+
+`asked_over` contains a `route_channel` (unsigned 16-bit) and `route_epoch`
+(unsigned 32-bit) as numbered on the **opener module's** registration connection.
+It does not contain a module ID: the daemon uses the asking route's verified
+module opener and looks up the address only on that module's current
+connection. The named route must be live, unscoped, and opened by a direct local
+program, not a module or paired device. Otherwise, or if the object is malformed,
+the service ignores the member and proceeds as if it were absent.
+
+When accepted, `asked_over` selects the local program for the terminal or
+desktop prompt and its “requested by” label. The audit still names the asking
+module and records the named program's connection as `asked_for_connection`.
+Permissions, shortcuts, and grants still apply to the asking route, and the
+stricter `dangerous_from_terminal` decision on the two routes wins. Closing
+either route withdraws the question.
 
 If you pass on a verification cause to the caller, keep the entry unchanged,
 including `module: "subc"`.

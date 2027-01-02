@@ -17,7 +17,7 @@ use subc_protocol::{
         CanonicalOperatorReview, CanonicalReviewError, OperatorReview, OperatorReviewHeader,
         OperatorReviewInvalid, OperatorReviewInvalidReason,
     },
-    session::{OperatorConfirmKind, OperatorReviewAnsweredOn},
+    session::{OperatorConfirmAskedOver, OperatorConfirmKind, OperatorReviewAnsweredOn},
 };
 use tokio::sync::mpsc;
 
@@ -63,6 +63,14 @@ impl<'a> SensitiveReview<'a> {
 
     pub(crate) fn route(&self) -> Option<(u16, u32)> {
         Some((self.field("route_channel")?, self.field("route_epoch")?))
+    }
+
+    pub(crate) fn asked_over(&self) -> Option<OperatorConfirmAskedOver> {
+        let raw = self.0.get("asked_over")?.get();
+        if !raw.trim_start().starts_with('{') {
+            return None;
+        }
+        serde_json::from_str(raw).ok()
     }
 
     pub(crate) fn operation(&self) -> Option<String> {
@@ -145,6 +153,7 @@ impl OpenReview {
 enum ReviewRequester {
     Module {
         route: ReviewRoute,
+        asked_over: Option<AskedOverPrompt>,
         ctx: RouteCtx,
         /// Only the version and correlation are used to address the module reply.
         reply_to: Frame,
@@ -469,6 +478,7 @@ impl OperatorConfirms {
             let phrase = crate::prompt_words::module_phrase(&**catalog, module, &summary, &raw)?;
             crate::prompt_words::presence_words(Some(&phrase), module)
         });
+        let asked_over = names.asked_over;
         let mut data = match FrozenReview::new(
             request_id,
             summary,
@@ -505,6 +515,7 @@ impl OperatorConfirms {
             serial,
             requester: ReviewRequester::Module {
                 route,
+                asked_over,
                 ctx: ctx.clone(),
                 reply_to: Frame {
                     header: subc_protocol::EnvelopeHeader {
@@ -699,18 +710,21 @@ impl FrozenReview {
                 name.to_owned(),
             )
         } else {
-            let name = match &binding.principal {
-                Principal::Direct if names.is_alfonso(binding) => "Alfonso Desktop".to_owned(),
-                Principal::Direct => program_on(&review_computer_name(
+            let name = match (names.asked_over, &binding.principal) {
+                (Some(named), _) if named.opened_by_alfonso => "Alfonso Desktop".to_owned(),
+                (None, Principal::Direct) if names.is_alfonso(binding) => {
+                    "Alfonso Desktop".to_owned()
+                }
+                (Some(_), _) | (None, Principal::Direct) => program_on(&review_computer_name(
                     #[cfg(test)]
                     fixture.as_ref(),
                 )),
-                Principal::Reserved { module_id } => {
+                (None, Principal::Reserved { module_id }) => {
                     module_prompt_name(module_id, names.opener_display_name)
                         .unwrap_or(GENERIC_MODULE_PROMPT_NAME)
                         .to_owned()
                 }
-                Principal::Unverified => unreachable!("permission checked"),
+                (None, Principal::Unverified) => unreachable!("permission checked"),
             };
             (ReviewTarget::Local, name)
         };
@@ -875,12 +889,13 @@ impl OperatorConfirms {
         }
 
         let digest = review.data.canonical.digest();
-        let asked_by = match review.requester {
+        let (asked_by, asked_for) = match review.requester {
             ReviewRequester::Module {
                 module,
                 principal,
                 ctx,
                 reply_to,
+                asked_over,
                 ..
             } => {
                 if state.modules.get(&module) == Some(&review.serial) {
@@ -903,7 +918,7 @@ impl OperatorConfirms {
                         &reply_to,
                     );
                 }
-                module
+                (module, asked_over.map(|named| named.program.get()))
             }
             ReviewRequester::Service {
                 request,
@@ -958,7 +973,7 @@ impl OperatorConfirms {
                     }
                     self.commit(state, request, result, Some(started), shown);
                 }
-                crate::cortexkit_modules::SERVICE_DISPLAY_NAME.into()
+                (crate::cortexkit_modules::SERVICE_DISPLAY_NAME.into(), None)
             }
         };
         if let Some(ledger) = review.ledger {
@@ -975,6 +990,9 @@ impl OperatorConfirms {
             }
             if let Some(device) = device {
                 details["device"] = serde_json::json!(device);
+            }
+            if let Some(asked_for) = asked_for {
+                details["asked_for_connection"] = serde_json::json!(asked_for);
             }
             record_review_outcome(ledger, details);
         }
@@ -1227,11 +1245,19 @@ impl OperatorConfirms {
             .reviews
             .open
             .iter()
-            .filter(|(_, review)| matches!(&review.requester, ReviewRequester::Module { route, .. } if matches(route.key)))
-            .map(|(id, _)| id.clone())
+            .filter_map(|(id, review)| match &review.requester {
+                ReviewRequester::Module { route, .. } if matches(route.key) => {
+                    Some((id.clone(), false))
+                }
+                ReviewRequester::Module {
+                    asked_over: Some(named),
+                    ..
+                } if matches(named.route) => Some((id.clone(), true)),
+                _ => None,
+            })
             .collect();
-        for id in ids {
-            self.end_review(&mut state, &id, End::Withdrawn(reason), false);
+        for (id, asking_route_live) in ids {
+            self.end_review(&mut state, &id, End::Withdrawn(reason), asking_route_live);
         }
     }
 

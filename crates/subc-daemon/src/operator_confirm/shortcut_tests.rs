@@ -1130,6 +1130,61 @@ async fn safety_route(
 }
 
 #[tokio::test]
+async fn asked_over_shortcuts_still_belong_to_the_asking_route() {
+    use super::asked_over_tests::{ask_on, opened_by, send_asked_over};
+    use subc_protocol::session::OperatorConfirmKind;
+
+    for (routine, asking_route, operation, shortcut) in [
+        ("no_prompt", "module", "reset", false),
+        ("app_only", "desktop", "rotate", true),
+    ] {
+        let (f, _root, mut asking, calls) = safety_route(routine, "prompt", asking_route).await;
+        let opener = f.module("opener", 52, "opener-nonce").await;
+        opened_by(&f, &asking, "opener");
+        let request = ask_on(&asking, &opener)
+            .with_kind(Some(OperatorConfirmKind::Operation))
+            .with_operation(Some(operation.into()));
+        assert!(send_asked_over(&f, &asking, request).await.is_empty());
+        let answer = receive(&mut asking.rx).await;
+        if shortcut {
+            assert_eq!(body(&answer)["outcome"], "confirmed");
+        } else {
+            assert_eq!(body(&answer)["code"], error_codes::OPERATOR_DECLINED);
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), usize::from(!shortcut));
+    }
+}
+
+#[tokio::test]
+async fn asked_over_terminal_refusal_is_stricter_than_the_asking_route() {
+    use super::asked_over_tests::{ask_on, opened_by, send_asked_over};
+
+    let (f, _root, mut asking, calls) = safety_route("app_only", "refuse", "desktop").await;
+    let opener = f.module("opener", 52, "opener-nonce").await;
+    opened_by(&f, &asking, "opener");
+    let request = ask_on(&asking, &opener);
+    let reply = send_asked_over(&f, &asking, request.clone()).await;
+    assert_eq!(reply.len(), 1);
+    assert_eq!(
+        body(&reply[0])["code"],
+        error_codes::OPERATOR_PRESENCE_UNAVAILABLE
+    );
+    assert_reason(&reply[0], "app_only");
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+    let mut request_without_hint = request;
+    request_without_hint.asked_over = None;
+    assert!(send_asked_over(&f, &asking, request_without_hint)
+        .await
+        .is_empty());
+    assert_eq!(
+        body(&receive(&mut asking.rx).await)["code"],
+        error_codes::OPERATOR_DECLINED
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
 async fn answer_at_asks_for_an_operation_that_has_the_shortcut() {
     for (routine, route, operation) in [
         ("app_only", "desktop", "rotate"),

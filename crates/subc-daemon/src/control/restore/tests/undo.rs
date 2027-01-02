@@ -498,7 +498,7 @@ async fn an_unfinished_placement_stays_held_when_the_settings_record_is_replaced
     let answer = f.restore(&direct, active.clone()).await;
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&answer[0].body).unwrap(),
-        json!({"op":RESTORE_ACTIVE, "run":RUN, "half_placed":[MODULE]})
+        json!({"op":RESTORE_ACTIVE, "run":RUN, "half_placed":[MODULE], "waiting":[]})
     );
     let replaced = || {
         ConfigStore::open_digest_only_for_tests(

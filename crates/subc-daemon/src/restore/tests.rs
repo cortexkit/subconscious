@@ -1037,6 +1037,31 @@ fn status_blocks_updates_until_a_half_placed_module_is_whole() {
 }
 
 #[test]
+fn a_stopped_restore_names_the_modules_that_still_have_their_old_data() {
+    let mut rig = Rig::new(&[copy("first"), copy("second"), copy("third")]);
+    let waiting = |rig: &Rig| rig.records.waiting_modules();
+    let none = BTreeSet::new();
+    rig.does_all(&[("first", Here), ("second", Here), ("third", Here)]);
+    rig.backup_ready();
+    rig.does_all(&[("first", Prepare), ("second", Prepare), ("third", Prepare)]);
+    rig.does_all(&[("first", Check), ("first", Place), ("first", Start)]);
+    // One is back. Together with the two others its data belongs to no computer.
+    assert_eq!(waiting(&rig), names(&["second", "third"]));
+    rig.does("second", Check);
+    rig.step("second", Place);
+    assert_eq!(waiting(&rig), names(&["third"]));
+    assert_eq!(rig.records.half_modules(), names(&["second"]));
+    rig.stop();
+    // Named although no run is under way any more.
+    assert_eq!(rig.records.active_id(), None);
+    assert!(waiting(&rig).contains("third"), "{:?}", waiting(&rig));
+    rig.take_back();
+    rig.does_all(&[("second", Undo), ("first", Undo)]);
+    assert_eq!(rig.end(), RestoreOutcome::Undone);
+    assert_eq!(waiting(&rig), none);
+}
+
+#[test]
 fn a_forced_stop_takes_back_at_most_the_interrupted_exchange() {
     let mut rig = Rig::new(&[copy("first"), copy("second")]);
     rig.does_all(&[("first", Here), ("second", Here)]);

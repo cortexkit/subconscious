@@ -278,6 +278,17 @@ impl Records {
             .collect()
     }
 
+    /// The modules that an unfinished restore still has to bring back and whose data is
+    /// as it was. Beside the modules that are back already, they belong to another state
+    /// of this computer, so a backup of both together would be a mixture.
+    pub(crate) fn waiting_modules(&self) -> BTreeSet<String> {
+        self.runs
+            .values()
+            .flat_map(Run::waiting_modules)
+            .cloned()
+            .collect()
+    }
+
     pub(crate) fn holds(&self, module: &str) -> bool {
         self.runs.values().any(|run| run.holds.contains(module))
     }
@@ -505,6 +516,12 @@ impl Run {
     fn half_modules(&self) -> impl Iterator<Item = &String> {
         self.placed.iter().filter(|module| {
             self.holds.contains(*module) && self.parts.get(*module).is_some_and(|part| !part.back)
+        })
+    }
+
+    fn waiting_modules(&self) -> impl Iterator<Item = &String> {
+        self.holds.iter().filter(|module| {
+            !self.placed.contains(module) && self.parts.get(*module).is_some_and(|part| !part.back)
         })
     }
 

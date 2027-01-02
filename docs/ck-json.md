@@ -2674,7 +2674,8 @@ Neither `--json` nor `--stream` prompts for a recovery key. If the backup needs
 one, the planning stream stops with the `needs_recovery_key` or
 `recovery_key_wrong` cause and `changed: false`. `--list --json` reports the
 refusal on stderr and exits with status 1. Run `ck restore` in a terminal to
-enter the recovery key; it never appears in JSON or stream output.
+enter the recovery key, or [give it from an app](#restore-keys). It never appears
+in JSON or stream output.
 
 If the vault's part of a restore needs an earlier recovery key,
 `ck restore --status --json` passes on the vault's cause `recovery_key_earlier` with
@@ -2692,6 +2693,58 @@ its file moves in `restores/<run>.jsonl` under the installation root. It is no
 interface, and no line in it authorizes a step.
 
 See [example streams](../vectors/ck-restore-v1/README.md).
+
+### Restore keys
+
+In builds that offer [restore runs](control-plane.md#restore-runs), an app
+gives the vault its answer through `ck`. Do not start the vault helper directly.
+
+| Command | When to use it |
+| --- | --- |
+| `ck restore --key-stdin` | Give the account's recovery key for `needs_recovery_key` or `recovery_key_wrong`, before listing or planning, or for a stopped run. |
+| `ck restore --key-stdin --run <run>` | Give an earlier recovery key for a run with `recovery_key_earlier`. |
+| `ck restore --without-key --run <run>` | Go on without the saved sign-ins and keys when a run needs an earlier key. |
+
+For `--key-stdin`, pipe the 24 words as UTF-8 and close the pipe. Space around
+the words and line breaks between them are fine. Empty input, invalid UTF-8, or
+input longer than the secret buffer are refused as `recovery_key_wrong`.
+Keep the words out of arguments, environment variables, files, and logs.
+Terminal input is a usage error; use `ck restore --continue <run>` in a terminal.
+
+`--json` is optional and has no effect. These commands do not prompt. They
+print exactly one JSON line on stdout and nothing on stderr, except for usage
+errors, which are reported on stderr and exit 2.
+
+- Exit 0: `{"schema":"ck.restore-key/v1","result":"accepted"}`.
+- Exit 1: `{"schema":"ck.restore-key/v1","result":"refused","code":"…","message":"…","causes":[…]}`.
+  The `message` is for the person, and `causes` has the same shape as for
+  [restore runs](control-plane.md#restore-runs). If there are no causes, the
+  member is omitted. If the vault names the wanted key in its refusal, `key_id`
+  is its public ID; otherwise this member is omitted.
+
+Refusal codes are `recovery_key_wrong`, `needs_sign_in`, `vault_locked`,
+`recovery_not_set_up`, `recovery_other_key`, `recovery_uses_old_code`,
+`recovery_incomplete`, `recovery_unreachable`, and `recovery_unavailable`.
+For `recovery_key_wrong`, ask the person to check the 24 words for typos.
+For `recovery_other_key`, the words are a valid key for something else. Tell
+the person to keep them and look for the wanted key. For an earlier key, the
+run's `recovery_key_earlier` cause in `restore.status` or `restore.watch` has
+the wanted public ID in `values.needs_key_id.id`. A backup may not name the
+key. In that case the value is absent.
+
+Giving an answer does not start or resume a restore. After `accepted`, repeat
+`--list` or `--plan`, or call `restore.resume {run}`. The vault can forget an
+accepted key if it restarts. If the list, plan or resumed run asks for the
+account's recovery key again, ask the person for it again and send it before
+retrying. Do not keep the words for a later retry.
+
+For an earlier key, a restart can leave the vault unable to take either answer
+until the step runs again. If the command returns `recovery_unavailable`,
+resume the run once and wait for `recovery_key_earlier` before asking again.
+If the run asks for the earlier key again after an `accepted` reply, it still
+needs that key: `accepted` does not mean the backup has opened.
+
+See [example answers](../vectors/ck-restore-key-v1/README.md).
 
 ### `ck.window.result/v1`
 

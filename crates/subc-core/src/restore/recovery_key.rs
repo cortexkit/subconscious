@@ -23,6 +23,9 @@ use subc_daemon::daemon_config;
 use super::{host::Local, program, Refusal};
 use crate::{machine::vault, secret::Secret};
 
+mod app;
+pub(super) use app::Input;
+
 const CONNECTION_FILE: &str = "SUBC_CONNECTION_FILE";
 const MAX_BYTES: usize = 4096;
 /// The vault answers within 60 seconds. Ending its helper in the same moment would
@@ -81,13 +84,13 @@ impl Key {
 /// The key's public ID. A backup doesn't always say it.
 fn earlier_id(cause: &Cause) -> Option<&str> {
     match cause.values.get("needs_key_id") {
-        Some(CauseValue::Thing { id, .. })
-            if id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit()) =>
-        {
-            Some(id)
-        }
+        Some(CauseValue::Thing { id, .. }) if is_key_id(id) => Some(id),
         _ => None,
     }
+}
+
+fn is_key_id(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 fn opens_with(id: Option<&str>) -> String {
@@ -157,9 +160,13 @@ fn unavailable() -> Refusal {
 }
 
 #[derive(Deserialize)]
-struct Answer {
+struct Answer<'a> {
     result: ResultWord,
     code: Option<Code>,
+    // Borrow even an invalid ID, so a helper that echoes the words here does not
+    // copy them out of the wiped reply buffer.
+    #[serde(borrow)]
+    needs_key_id: Option<&'a serde_json::value::RawValue>,
 }
 
 #[derive(Deserialize)]
@@ -184,6 +191,7 @@ enum Code {
     RecoveryUnavailable,
 }
 
+#[cfg(all(test, unix))]
 fn submit(
     program: &Path,
     args: &[OsString],
@@ -191,8 +199,18 @@ fn submit(
     words: Option<Secret>,
     limit: Duration,
 ) -> Reply {
+    exchange(program, args, env, words, limit).0
+}
+
+fn exchange(
+    program: &Path,
+    args: &[OsString],
+    env: &[(String, String)],
+    words: Option<Secret>,
+    limit: Duration,
+) -> (Reply, Option<String>) {
     let Some((output, exit)) = program::output(program, args, env, limit, words, MAX_BYTES) else {
-        return UNAVAILABLE;
+        return (UNAVAILABLE, None);
     };
     let line = output.as_bytes();
     let line = line
@@ -206,12 +224,12 @@ fn submit(
             .find(|byte| !matches!(byte, b' ' | b'\t'))
             != Some(b'{')
     {
-        return UNAVAILABLE;
+        return (UNAVAILABLE, None);
     }
     let Ok(answer) = serde_json::from_slice::<Answer>(line) else {
-        return UNAVAILABLE;
+        return (UNAVAILABLE, None);
     };
-    match (exit, answer.result, answer.code) {
+    let reply = match (exit, answer.result, answer.code) {
         (0, ResultWord::Accepted, None) => Reply::Accepted,
         (1, ResultWord::Refused, Some(Code::RecoveryKeyWrong)) => Reply::Wrong,
         (1, ResultWord::Refused, Some(Code::NeedsSignIn)) => Reply::Refused("needs_sign_in"),
@@ -233,8 +251,15 @@ fn submit(
         (1, ResultWord::Refused, Some(Code::RecoveryUnreachable)) => {
             Reply::Refused("recovery_unreachable")
         }
-        _ => UNAVAILABLE,
-    }
+        (1, ResultWord::Refused, Some(Code::RecoveryUnavailable)) => UNAVAILABLE,
+        _ => return (UNAVAILABLE, None),
+    };
+    let key_id = answer
+        .needs_key_id
+        .and_then(|id| id.get().strip_prefix('"')?.strip_suffix('"'))
+        .filter(|id| is_key_id(id))
+        .map(str::to_owned);
+    (reply, key_id)
 }
 
 struct Vault {
@@ -246,15 +271,23 @@ impl Vault {
     /// The words of the account's key, or, with a run, those of an earlier key for that
     /// run. Without words, the run goes on without what an earlier key would open.
     async fn tell(&self, run: Option<&str>, words: Option<Secret>) -> Reply {
+        self.tell_with_id(run, words).await.0
+    }
+
+    async fn tell_with_id(
+        &self,
+        run: Option<&str>,
+        words: Option<Secret>,
+    ) -> (Reply, Option<String>) {
         let way = if words.is_some() { "--stdin" } else { "--skip" };
         let mut args = vec![OsString::from("restore-key"), way.into()];
         if let Some(run) = run {
             args.extend(["--run".into(), run.into()]);
         }
         let (program, env) = (self.program.clone(), self.env.clone());
-        tokio::task::spawn_blocking(move || submit(&program, &args, &env, words, HELPER_LIMIT))
+        tokio::task::spawn_blocking(move || exchange(&program, &args, &env, words, HELPER_LIMIT))
             .await
-            .unwrap_or(UNAVAILABLE)
+            .unwrap_or((UNAVAILABLE, None))
     }
 }
 
@@ -550,14 +583,19 @@ fn hidden_line(line: &str) -> io::Result<()> {
     write!(io::stderr(), "{line}\r\n")
 }
 
-fn paste(words: &mut Secret, text: String) -> bool {
-    let text = Secret::new(text);
-    for (index, line) in text.as_str().split(['\r', '\n']).enumerate() {
+fn paste(words: &mut Secret, text: &str) -> bool {
+    for (index, line) in text.split(['\r', '\n']).enumerate() {
         if (index != 0 && !words.push_str(" ")) || !words.push_str(line) {
             return false;
         }
     }
     true
+}
+
+fn finish_line(mut words: Secret) -> Secret {
+    // The vault accepts a recovery key with or without a final newline.
+    let _ = words.push_str("\n");
+    words
 }
 
 async fn next_event() -> io::Result<Event> {
@@ -625,7 +663,7 @@ async fn read_words(question: &[&str]) -> io::Result<Typed> {
     let mut over_limit = false;
     loop {
         let fits = match next_event().await? {
-            Event::Paste(text) => paste(&mut words, text),
+            Event::Paste(text) => paste(&mut words, Secret::new(text).as_str()),
             Event::Key(key) if key.kind != KeyEventKind::Release => match key.code {
                 KeyCode::Char('c' | 'd' | 'z') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                     return Ok(Typed::Stopped)
@@ -677,9 +715,7 @@ async fn read_words(question: &[&str]) -> io::Result<Typed> {
                         count = WORDS;
                     }
                     if count == WORDS {
-                        // The vault accepts a recovery key with or without a final newline.
-                        let _ = words.push_str("\n");
-                        return Ok(Typed::Words(words));
+                        return Ok(Typed::Words(finish_line(words)));
                     }
                     let noun = if count == 1 { "word" } else { "words" };
                     hidden_line(&format!("That's {count} {noun}. A recovery key has 24."))?;

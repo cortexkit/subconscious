@@ -1,0 +1,515 @@
+{
+  "words": "blornik drevlet vazzle plimnox snorfel quibnook trelzik froobit jundlek mavnib zerlop wintack drimble claxen troomik skavlet broonix fennok grelbix quazzit plonker vibrundle yazzlen zintob",
+  "cases": [
+    {
+      "case": "account_key",
+      "args": [
+        "--key-stdin"
+      ],
+      "stdin": "blornik drevlet vazzle plimnox snorfel quibnook trelzik froobit jundlek mavnib zerlop wintack drimble claxen troomik skavlet broonix fennok grelbix quazzit plonker vibrundle yazzlen zintob",
+      "helper": {
+        "args": [
+          "restore-key",
+          "--stdin"
+        ],
+        "reply": {
+          "result": "accepted"
+        },
+        "exit": 0
+      },
+      "stdout": "{\"schema\":\"ck.restore-key/v1\",\"result\":\"accepted\"}\n",
+      "exit": 0
+    },
+    {
+      "case": "paste_with_spaces_and_line_breaks",
+      "args": [
+        "--key-stdin",
+        "--json"
+      ],
+      "stdin": " \tblornik\ndrevlet\rvazzle plimnox snorfel quibnook trelzik froobit jundlek mavnib zerlop wintack drimble claxen troomik skavlet broonix fennok grelbix quazzit plonker vibrundle yazzlen zintob \t\r\n",
+      "helper": {
+        "args": [
+          "restore-key",
+          "--stdin"
+        ],
+        "reply": {
+          "result": "accepted"
+        },
+        "exit": 0
+      },
+      "stdout": "{\"schema\":\"ck.restore-key/v1\",\"result\":\"accepted\"}\n",
+      "exit": 0
+    },
+    {
+      "case": "earlier_key",
+      "args": [
+        "--key-stdin",
+        "--run",
+        "rr_example"
+      ],
+      "stdin": "blornik drevlet vazzle plimnox snorfel quibnook trelzik froobit jundlek mavnib zerlop wintack drimble claxen troomik skavlet broonix fennok grelbix quazzit plonker vibrundle yazzlen zintob",
+      "helper": {
+        "args": [
+          "restore-key",
+          "--stdin",
+          "--run",
+          "rr_example"
+        ],
+        "reply": {
+          "result": "accepted"
+        },
+        "exit": 0
+      },
+      "stdout": "{\"schema\":\"ck.restore-key/v1\",\"result\":\"accepted\"}\n",
+      "exit": 0
+    },
+    {
+      "case": "without_earlier_key",
+      "args": [
+        "--without-key",
+        "--run",
+        "rr_example"
+      ],
+      "stdin": "blornik drevlet vazzle plimnox snorfel quibnook trelzik froobit jundlek mavnib zerlop wintack drimble claxen troomik skavlet broonix fennok grelbix quazzit plonker vibrundle yazzlen zintob",
+      "helper": {
+        "args": [
+          "restore-key",
+          "--skip",
+          "--run",
+          "rr_example"
+        ],
+        "reply": {
+          "result": "accepted"
+        },
+        "exit": 0
+      },
+      "stdout": "{\"schema\":\"ck.restore-key/v1\",\"result\":\"accepted\"}\n",
+      "exit": 0
+    },
+    {
+      "case": "recovery_key_wrong",
+      "args": [
+        "--key-stdin"
+      ],
+      "stdin": "blornik drevlet vazzle plimnox snorfel quibnook trelzik froobit jundlek mavnib zerlop wintack drimble claxen troomik skavlet broonix fennok grelbix quazzit plonker vibrundle yazzlen zintob",
+      "helper": {
+        "args": [
+          "restore-key",
+          "--stdin"
+        ],
+        "reply": {
+          "result": "refused",
+          "code": "recovery_key_wrong"
+        },
+        "exit": 1
+      },
+      "stdout": "{\"schema\":\"ck.restore-key/v1\",\"result\":\"refused\",\"code\":\"recovery_key_wrong\",\"message\":\"That isn't your account's recovery key. Check the 24 words and try again.\",\"causes\":[{\"code\":\"recovery_key_wrong\",\"group\":\"permission\",\"module\":\"ck\"}]}\n",
+      "exit": 1
+    },
+    {
+      "case": "needs_sign_in",
+      "args": [
+        "--key-stdin"
+      ],
+      "stdin": "blornik drevlet vazzle plimnox snorfel quibnook trelzik froobit jundlek mavnib zerlop wintack drimble claxen troomik skavlet broonix fennok grelbix quazzit plonker vibrundle yazzlen zintob",
+      "helper": {
+        "args": [
+          "restore-key",
+          "--stdin"
+        ],
+        "reply": {
+          "result": "refused",
+          "code": "needs_sign_in"
+        },
+        "exit": 1
+      },
+      "stdout": "{\"schema\":\"ck.restore-key/v1\",\"result\":\"refused\",\"code\":\"needs_sign_in\",\"message\":\"Sign in to CortexKit first.\",\"causes\":[{\"code\":\"needs_sign_in\",\"group\":\"sign_in\",\"module\":\"ck\"}]}\n",
+      "exit": 1
+    },
+    {
+      "case": "vault_locked",
+      "args": [
+        "--key-stdin"
+      ],
+      "stdin": "blornik drevlet vazzle plimnox snorfel quibnook trelzik froobit jundlek mavnib zerlop wintack drimble claxen troomik skavlet broonix fennok grelbix quazzit plonker vibrundle yazzlen zintob",
+      "helper": {
+        "args": [
+          "restore-key",
+          "--stdin"
+        ],
+        "reply": {
+          "result": "refused",
+          "code": "vault_locked"
+        },
+        "exit": 1
+      },
+      "stdout": "{\"schema\":\"ck.restore-key/v1\",\"result\":\"refused\",\"code\":\"vault_locked\",\"message\":\"Unlock the vault first.\",\"causes\":[{\"code\":\"vault_locked\",\"group\":\"vault_locked\",\"module\":\"ck\"}]}\n",
+      "exit": 1
+    },
+    {
+      "case": "recovery_not_set_up",
+      "args": [
+        "--key-stdin"
+      ],
+      "stdin": "blornik drevlet vazzle plimnox snorfel quibnook trelzik froobit jundlek mavnib zerlop wintack drimble claxen troomik skavlet broonix fennok grelbix quazzit plonker vibrundle yazzlen zintob",
+      "helper": {
+        "args": [
+          "restore-key",
+          "--stdin"
+        ],
+        "reply": {
+          "result": "refused",
+          "code": "recovery_not_set_up"
+        },
+        "exit": 1
+      },
+      "stdout": "{\"schema\":\"ck.restore-key/v1\",\"result\":\"refused\",\"code\":\"recovery_not_set_up\",\"message\":\"This account has no recovery key, so its backup can't be opened from here.\",\"causes\":[{\"code\":\"recovery_not_set_up\",\"group\":\"settings\",\"module\":\"ck\"}]}\n",
+      "exit": 1
+    },
+    {
+      "case": "recovery_other_key",
+      "args": [
+        "--key-stdin"
+      ],
+      "stdin": "blornik drevlet vazzle plimnox snorfel quibnook trelzik froobit jundlek mavnib zerlop wintack drimble claxen troomik skavlet broonix fennok grelbix quazzit plonker vibrundle yazzlen zintob",
+      "helper": {
+        "args": [
+          "restore-key",
+          "--stdin"
+        ],
+        "reply": {
+          "result": "refused",
+          "code": "recovery_other_key"
+        },
+        "exit": 1
+      },
+      "stdout": "{\"schema\":\"ck.restore-key/v1\",\"result\":\"refused\",\"code\":\"recovery_other_key\",\"message\":\"This is a valid recovery key, but not the one for this account's backups. Keep it, and look for the other one.\",\"causes\":[{\"code\":\"recovery_other_key\",\"group\":\"permission\",\"module\":\"ck\"}]}\n",
+      "exit": 1
+    },
+    {
+      "case": "recovery_uses_old_code",
+      "args": [
+        "--key-stdin"
+      ],
+      "stdin": "blornik drevlet vazzle plimnox snorfel quibnook trelzik froobit jundlek mavnib zerlop wintack drimble claxen troomik skavlet broonix fennok grelbix quazzit plonker vibrundle yazzlen zintob",
+      "helper": {
+        "args": [
+          "restore-key",
+          "--stdin"
+        ],
+        "reply": {
+          "result": "refused",
+          "code": "recovery_uses_old_code"
+        },
+        "exit": 1
+      },
+      "stdout": "{\"schema\":\"ck.restore-key/v1\",\"result\":\"refused\",\"code\":\"recovery_uses_old_code\",\"message\":\"This account's backups still open with your old recovery code, not with the 24 words. They can't be brought back this way.\",\"causes\":[{\"code\":\"recovery_uses_old_code\",\"group\":\"settings\",\"module\":\"ck\"}]}\n",
+      "exit": 1
+    },
+    {
+      "case": "recovery_incomplete",
+      "args": [
+        "--key-stdin"
+      ],
+      "stdin": "blornik drevlet vazzle plimnox snorfel quibnook trelzik froobit jundlek mavnib zerlop wintack drimble claxen troomik skavlet broonix fennok grelbix quazzit plonker vibrundle yazzlen zintob",
+      "helper": {
+        "args": [
+          "restore-key",
+          "--stdin"
+        ],
+        "reply": {
+          "result": "refused",
+          "code": "recovery_incomplete"
+        },
+        "exit": 1
+      },
+      "stdout": "{\"schema\":\"ck.restore-key/v1\",\"result\":\"refused\",\"code\":\"recovery_incomplete\",\"message\":\"The recovery copy of this account lacks a key, so its backup can't be opened from here. Other words don't help.\",\"causes\":[{\"code\":\"recovery_incomplete\",\"group\":\"defect\",\"module\":\"ck\"}]}\n",
+      "exit": 1
+    },
+    {
+      "case": "recovery_unreachable",
+      "args": [
+        "--key-stdin"
+      ],
+      "stdin": "blornik drevlet vazzle plimnox snorfel quibnook trelzik froobit jundlek mavnib zerlop wintack drimble claxen troomik skavlet broonix fennok grelbix quazzit plonker vibrundle yazzlen zintob",
+      "helper": {
+        "args": [
+          "restore-key",
+          "--stdin"
+        ],
+        "reply": {
+          "result": "refused",
+          "code": "recovery_unreachable"
+        },
+        "exit": 1
+      },
+      "stdout": "{\"schema\":\"ck.restore-key/v1\",\"result\":\"refused\",\"code\":\"recovery_unreachable\",\"message\":\"CortexKit's account service can't be reached now. Try again later.\",\"causes\":[{\"code\":\"recovery_unreachable\",\"group\":\"connection\",\"module\":\"ck\"}]}\n",
+      "exit": 1
+    },
+    {
+      "case": "recovery_unavailable",
+      "args": [
+        "--key-stdin"
+      ],
+      "stdin": "blornik drevlet vazzle plimnox snorfel quibnook trelzik froobit jundlek mavnib zerlop wintack drimble claxen troomik skavlet broonix fennok grelbix quazzit plonker vibrundle yazzlen zintob",
+      "helper": {
+        "args": [
+          "restore-key",
+          "--stdin"
+        ],
+        "reply": {
+          "result": "refused",
+          "code": "recovery_unavailable"
+        },
+        "exit": 1
+      },
+      "stdout": "{\"schema\":\"ck.restore-key/v1\",\"result\":\"refused\",\"code\":\"recovery_unavailable\",\"message\":\"The vault couldn't check the key now. Try again later.\",\"causes\":[{\"code\":\"recovery_unavailable\",\"group\":\"other\",\"module\":\"ck\"}]}\n",
+      "exit": 1
+    },
+    {
+      "case": "another_earlier_key",
+      "args": [
+        "--key-stdin",
+        "--run",
+        "rr_example"
+      ],
+      "stdin": "blornik drevlet vazzle plimnox snorfel quibnook trelzik froobit jundlek mavnib zerlop wintack drimble claxen troomik skavlet broonix fennok grelbix quazzit plonker vibrundle yazzlen zintob",
+      "helper": {
+        "args": [
+          "restore-key",
+          "--stdin",
+          "--run",
+          "rr_example"
+        ],
+        "reply": {
+          "result": "refused",
+          "code": "recovery_other_key",
+          "needs_key_id": "1256acde7890abcd1256acde7890abcd"
+        },
+        "exit": 1
+      },
+      "stdout": "{\"schema\":\"ck.restore-key/v1\",\"result\":\"refused\",\"code\":\"recovery_other_key\",\"message\":\"These words belong to another recovery key. Keep them, and look for the key with the ID 1256acde7890abcd1256acde7890abcd.\",\"causes\":[{\"code\":\"recovery_other_key\",\"group\":\"permission\",\"module\":\"ck\"}],\"key_id\":\"1256acde7890abcd1256acde7890abcd\"}\n",
+      "exit": 1
+    },
+    {
+      "case": "another_earlier_key_without_id",
+      "args": [
+        "--key-stdin",
+        "--run",
+        "rr_example"
+      ],
+      "stdin": "blornik drevlet vazzle plimnox snorfel quibnook trelzik froobit jundlek mavnib zerlop wintack drimble claxen troomik skavlet broonix fennok grelbix quazzit plonker vibrundle yazzlen zintob",
+      "helper": {
+        "args": [
+          "restore-key",
+          "--stdin",
+          "--run",
+          "rr_example"
+        ],
+        "reply": {
+          "result": "refused",
+          "code": "recovery_other_key"
+        },
+        "exit": 1
+      },
+      "stdout": "{\"schema\":\"ck.restore-key/v1\",\"result\":\"refused\",\"code\":\"recovery_other_key\",\"message\":\"These words belong to another recovery key. Keep them, and look for the earlier one.\",\"causes\":[{\"code\":\"recovery_other_key\",\"group\":\"permission\",\"module\":\"ck\"}]}\n",
+      "exit": 1
+    },
+    {
+      "case": "earlier_key_typo",
+      "args": [
+        "--key-stdin",
+        "--run",
+        "rr_example"
+      ],
+      "stdin": "blornik drevlet vazzle plimnox snorfel quibnook trelzik froobit jundlek mavnib zerlop wintack drimble claxen troomik skavlet broonix fennok grelbix quazzit plonker vibrundle yazzlen zintob",
+      "helper": {
+        "args": [
+          "restore-key",
+          "--stdin",
+          "--run",
+          "rr_example"
+        ],
+        "reply": {
+          "result": "refused",
+          "code": "recovery_key_wrong"
+        },
+        "exit": 1
+      },
+      "stdout": "{\"schema\":\"ck.restore-key/v1\",\"result\":\"refused\",\"code\":\"recovery_key_wrong\",\"message\":\"That isn't a recovery key. Check the 24 words and try again.\",\"causes\":[{\"code\":\"recovery_key_wrong\",\"group\":\"permission\",\"module\":\"ck\"}]}\n",
+      "exit": 1
+    },
+    {
+      "case": "vault_forgot_the_run",
+      "args": [
+        "--key-stdin",
+        "--run",
+        "rr_example"
+      ],
+      "stdin": "blornik drevlet vazzle plimnox snorfel quibnook trelzik froobit jundlek mavnib zerlop wintack drimble claxen troomik skavlet broonix fennok grelbix quazzit plonker vibrundle yazzlen zintob",
+      "helper": {
+        "args": [
+          "restore-key",
+          "--stdin",
+          "--run",
+          "rr_example"
+        ],
+        "reply": {
+          "result": "refused",
+          "code": "recovery_unavailable"
+        },
+        "exit": 1
+      },
+      "stdout": "{\"schema\":\"ck.restore-key/v1\",\"result\":\"refused\",\"code\":\"recovery_unavailable\",\"message\":\"The vault couldn't check the key now. Try again later.\",\"causes\":[{\"code\":\"recovery_unavailable\",\"group\":\"other\",\"module\":\"ck\"}]}\n",
+      "exit": 1
+    },
+    {
+      "case": "empty",
+      "args": [
+        "--key-stdin"
+      ],
+      "stdin": "",
+      "stdout": "{\"schema\":\"ck.restore-key/v1\",\"result\":\"refused\",\"code\":\"recovery_key_wrong\",\"message\":\"That isn't your account's recovery key. Check the 24 words and try again.\",\"causes\":[{\"code\":\"recovery_key_wrong\",\"group\":\"permission\",\"module\":\"ck\"}]}\n",
+      "exit": 1
+    },
+    {
+      "case": "too_long",
+      "args": [
+        "--key-stdin"
+      ],
+      "stdin": {
+        "pad_words_to_bytes": 4097
+      },
+      "stdout": "{\"schema\":\"ck.restore-key/v1\",\"result\":\"refused\",\"code\":\"recovery_key_wrong\",\"message\":\"That isn't your account's recovery key. Check the 24 words and try again.\",\"causes\":[{\"code\":\"recovery_key_wrong\",\"group\":\"permission\",\"module\":\"ck\"}]}\n",
+      "exit": 1
+    },
+    {
+      "case": "largest_input",
+      "args": ["--key-stdin"],
+      "stdin": {"pad_words_to_bytes": 4096},
+      "helper": {"args": ["restore-key", "--stdin"], "reply": {"result": "accepted"}, "exit": 0},
+      "stdout": "{\"schema\":\"ck.restore-key/v1\",\"result\":\"accepted\"}\n",
+      "exit": 0
+    },
+    {
+      "case": "invalid_utf8",
+      "args": [
+        "--key-stdin"
+      ],
+      "stdin": {
+        "append_byte": 255
+      },
+      "stdout": "{\"schema\":\"ck.restore-key/v1\",\"result\":\"refused\",\"code\":\"recovery_key_wrong\",\"message\":\"That isn't your account's recovery key. Check the 24 words and try again.\",\"causes\":[{\"code\":\"recovery_key_wrong\",\"group\":\"permission\",\"module\":\"ck\"}]}\n",
+      "exit": 1
+    },
+    {
+      "case": "helper_echoes_words",
+      "args": [
+        "--key-stdin"
+      ],
+      "stdin": "blornik drevlet vazzle plimnox snorfel quibnook trelzik froobit jundlek mavnib zerlop wintack drimble claxen troomik skavlet broonix fennok grelbix quazzit plonker vibrundle yazzlen zintob",
+      "helper": {
+        "args": [
+          "restore-key",
+          "--stdin"
+        ],
+        "reply": "echo",
+        "exit": 1
+      },
+      "stdout": "{\"schema\":\"ck.restore-key/v1\",\"result\":\"refused\",\"code\":\"recovery_unavailable\",\"message\":\"The vault couldn't check the key now. Try again later.\",\"causes\":[{\"code\":\"recovery_unavailable\",\"group\":\"other\",\"module\":\"ck\"}]}\n",
+      "exit": 1
+    },
+    {
+      "case": "helper_echoes_words_as_id",
+      "args": [
+        "--key-stdin",
+        "--run",
+        "rr_example"
+      ],
+      "stdin": "blornik drevlet vazzle plimnox snorfel quibnook trelzik froobit jundlek mavnib zerlop wintack drimble claxen troomik skavlet broonix fennok grelbix quazzit plonker vibrundle yazzlen zintob",
+      "helper": {
+        "args": [
+          "restore-key",
+          "--stdin",
+          "--run",
+          "rr_example"
+        ],
+        "reply": "echo_id",
+        "exit": 1
+      },
+      "stdout": "{\"schema\":\"ck.restore-key/v1\",\"result\":\"refused\",\"code\":\"recovery_other_key\",\"message\":\"These words belong to another recovery key. Keep them, and look for the earlier one.\",\"causes\":[{\"code\":\"recovery_other_key\",\"group\":\"permission\",\"module\":\"ck\"}]}\n",
+      "exit": 1
+    },
+    {
+      "case": "terminal_input",
+      "args": [
+        "--key-stdin"
+      ],
+      "stdin": {
+        "terminal": true
+      },
+      "stdout": "",
+      "stderr": "To enter a recovery key in a terminal, run ck restore --continue <run>.\n",
+      "exit": 2
+    },
+    {
+      "case": "without_key_needs_run",
+      "args": [
+        "--without-key"
+      ],
+      "stdin": "",
+      "stdout": "",
+      "stderr": "Choose one restore command and its options. Run ck restore --help.\n",
+      "exit": 2
+    },
+    {
+      "case": "run_needs_an_answer",
+      "args": [
+        "--run",
+        "rr_example"
+      ],
+      "stdin": "",
+      "stdout": "",
+      "stderr": "Choose one restore command and its options. Run ck restore --help.\n",
+      "exit": 2
+    },
+    {
+      "case": "only_one_answer",
+      "args": [
+        "--key-stdin",
+        "--run",
+        "rr_example",
+        "--without-key"
+      ],
+      "stdin": "",
+      "stdout": "",
+      "stderr": "Choose one restore command and its options. Run ck restore --help.\n",
+      "exit": 2
+    },
+    {
+      "case": "answer_does_not_resume",
+      "args": [
+        "--key-stdin",
+        "--continue",
+        "rr_example"
+      ],
+      "stdin": "",
+      "stdout": "",
+      "stderr": "Choose one restore command and its options. Run ck restore --help.\n",
+      "exit": 2
+    },
+    {
+      "case": "answer_does_not_plan",
+      "args": [
+        "--key-stdin",
+        "--plan",
+        "--backup",
+        "backup_example"
+      ],
+      "stdin": "",
+      "stdout": "",
+      "stderr": "Choose one restore command and its options. Run ck restore --help.\n",
+      "exit": 2
+    }
+  ]
+}

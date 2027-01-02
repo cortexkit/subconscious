@@ -3,6 +3,7 @@
 ## 0.25.82
 
 - On Windows, `ck app trust` and `ck app trusted` show a program's path as it is, without doubled backslashes.
+- An app can give `ck restore` recovery words through a pipe, or tell it to go on without saved sign-ins and keys when an earlier key is needed.
 
 ## 0.25.81
 

@@ -640,6 +640,8 @@ without the sign-ins and keys, which leaves the to-do `restore_earlier_recovery_
 A vault that has restarted since its step can't take either answer. `ck` then
 resumes the run once, so that the step runs again, and asks again. Without a
 terminal, `ck` neither asks nor resumes: the run stays as it is.
+An app can [give `ck` the answer on standard input](ck-json.md#restore-keys)
+and then resume the run itself.
 
 | Call | Who | What |
 |---|---|---|

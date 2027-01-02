@@ -7,6 +7,7 @@
 - Settings now recognizes Chat Bots as a standard CortexKit module when installed from a CortexKit release.
 - On Windows and Linux, the running app can ask to be opened again when it exits. The service waits up to 20 seconds and logs the outcome.
 - `restore.active` names in `waiting` the modules that an unfinished restore still has to bring back, so that no backup mixes two computers.
+- On a Linux server, `ck config apply` can ask about a new entry of a group of settings, such as one more provider in AI Model Routing. Until now it said that this computer can't ask about the change.
 
 ## 0.84.14
 

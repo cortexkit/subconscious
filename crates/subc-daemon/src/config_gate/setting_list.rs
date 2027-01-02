@@ -9,7 +9,7 @@
 //! reads a shortened list would approve something they haven't seen.
 
 use serde_json::{Map, Value};
-use subc_config::{ApplyKind, FieldChange, RecordedValue};
+use subc_config::{ApplyKind, FieldChange, Layer, RecordedValue};
 use subc_control::config::ConfigPlanView;
 
 use super::{InputKey, PendingPlan};
@@ -249,6 +249,46 @@ fn differences(
     Some(())
 }
 
+/// Whether this row is a whole group of settings, and every setting in it that
+/// differs has a row of its own with the same values. A question that names those
+/// rows then hides nothing when it leaves out the group, which no line could show.
+pub(super) fn told_by_its_members(group: &FieldChange, fields: &[FieldChange]) -> bool {
+    let (
+        RecordedValue::Value {
+            value: Value::Object(old),
+        },
+        RecordedValue::Value {
+            value: Value::Object(new),
+        },
+    ) = (&group.old, &group.new)
+    else {
+        return false;
+    };
+    if !group.reasons.is_empty() {
+        return false;
+    }
+    let mut members = 0;
+    let all = differences(&group.path, old, new, &mut |path, old, new| {
+        let says = |recorded: &RecordedValue, value: Option<&Value>| {
+            matches!(recorded, RecordedValue::Value { value: told }
+                if told == value.unwrap_or(&Value::Null))
+        };
+        members += 1;
+        fields
+            .iter()
+            .any(|field| {
+                field.module_id == group.module_id
+                    && field.project_id == group.project_id
+                    && field.path == path
+                    && field.apply == group.apply
+                    && says(&field.old, old)
+                    && says(&field.new, new)
+            })
+            .then_some(())
+    });
+    all.is_some() && members > 0
+}
+
 /// One change as a line, if `caller` could also ask for it alone. The same
 /// values can be shown in both questions then.
 fn line(owner: &str, path: &str, change: &str, caller: &CallerIdentity) -> Option<String> {
@@ -296,13 +336,19 @@ fn for_file(project_file: Option<&str>) -> String {
 
 /// A source matters when it is the only thing that changes.
 pub(super) fn field_change(field: &FieldChange) -> Option<String> {
-    fn recorded(value: &RecordedValue) -> Option<&Value> {
+    // The plan writes `null` for a setting that isn't there. One that somebody
+    // wrote has a file as its source, and no question explains what it means.
+    fn recorded(value: &RecordedValue, source: Layer) -> Option<Option<&Value>> {
         match value {
-            RecordedValue::Value { value } => Some(value),
+            RecordedValue::Value { value: Value::Null } if source == Layer::Default => Some(None),
+            RecordedValue::Value { value } => Some(Some(value)),
             _ => None,
         }
     }
-    let (old, new) = shown_values(Some(recorded(&field.old)?), Some(recorded(&field.new)?))?;
+    let (old, new) = shown_values(
+        recorded(&field.old, field.old_source)?,
+        recorded(&field.new, field.new_source)?,
+    )?;
     let values = if field.old == field.new && field.old_source != field.new_source {
         let old_source = serde_json::to_value(field.old_source).ok()?;
         let new_source = serde_json::to_value(field.new_source).ok()?;

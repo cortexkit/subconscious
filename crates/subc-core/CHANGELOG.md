@@ -9,6 +9,7 @@
 - On a Linux computer without a desktop, or over SSH, a part's repair asks for your password in the terminal of `ck doctor --fix`. Until now such a repair was always refused there.
 - `ck doctor --fix` says in plain sentences what happened to each repair and what you can do next.
 - `ck hub move` and `ck hub join` no longer say that the other computer can't be reached when a part of CortexKit on this computer didn't answer. They show what Connected Devices says about it.
+- When the service refuses a restore plan, `ck restore` names the part that doesn't fit, is missing or is too old, and says what to do.
 
 ## 0.25.83
 

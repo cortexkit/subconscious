@@ -519,7 +519,7 @@ pub(super) fn list_text(sources: &[backup::Source]) -> String {
     text
 }
 
-fn part(module: &str) -> &str {
+pub(super) fn part(module: &str) -> &str {
     crate::setup::Component::module_display_name(module).unwrap_or("Another part of CortexKit")
 }
 

@@ -18,20 +18,20 @@ const BACKUP: &str = "engram";
 /// that declares nothing is refused as well. Leaving it out would bring the person's
 /// computer back without its chats, for example.
 const MINIMUM: [(&str, Option<&str>); 14] = [
-    ("entorhinal", Some("0.1.187")),
+    ("entorhinal", Some("0.1.192")),
     ("thalamus-harness", Some("0.1.4")),
-    ("magic-context", Some("1.0.0-alpha9")),
+    ("magic-context", Some("1.0.0-beta.3")),
     (BACKUP, Some("0.2.0")),
     ("cingulate", Some("0.92.0")),
     ("cerebellum", Some("0.4.0")),
     ("plexus", Some("0.1.11")),
-    ("prefrontal", Some("0.1.16")),
+    ("prefrontal", Some("0.1.26")),
     ("fusiform", Some("0.1.3")),
     ("broca", None),
-    ("basal", None),
-    ("astrocyte", None),
+    ("basal", Some("0.1.9")),
+    ("astrocyte", Some("0.1.10")),
     ("occipital", None),
-    ("claustrum", None),
+    ("claustrum", Some("0.20.0")),
 ];
 
 /// Check after all the parts have said what's here. Only a new plan uses this
@@ -118,11 +118,11 @@ mod tests {
     #[test]
     fn restore_minimum_versions_follow_semver_including_prereleases() {
         for (part, version, expected) in [
-            ("entorhinal", Some("0.1.186"), false),
-            ("entorhinal", Some("0.1.187"), true),
-            ("magic-context", Some("1.0.0-alpha8"), false),
-            ("magic-context", Some("1.0.0-alpha9"), true),
-            ("magic-context", Some("1.0.0-beta.1"), true),
+            ("entorhinal", Some("0.1.191"), false),
+            ("entorhinal", Some("0.1.192"), true),
+            ("magic-context", Some("1.0.0-alpha10"), false),
+            ("magic-context", Some("1.0.0-beta.3"), true),
+            ("magic-context", Some("1.0.0-beta.2"), false),
             ("magic-context", Some("1.0.0"), true),
             ("cerebellum", Some("0.3.3"), false),
             ("cerebellum", Some("0.4.0"), true),

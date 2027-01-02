@@ -55,9 +55,10 @@ const RELEASE_ACTIONS = new Set(["published", "edited", "deleted"]);
 // Apple reads this file to let the Alfonso phone app use passkeys for
 // cortexkit.io accounts, and open the address in a new computer's code and the Catalog's package addresses. It must be
 // served directly (no redirect) as JSON.
+// The first entry that matches counts, and a star stands for slashes, too. So the longer address is excluded first.
 // The bytes are pinned: a change here changes which apps may sign in.
 export const APPLE_APP_SITE_ASSOCIATION =
-  '{"applinks":{"details":[{"appIDs":["5R5846NBPW.io.cortexkit.alfonso"],"components":[{"/":"/add"},{"/":"/catalog/@*/*"}]}]},"webcredentials":{"apps":["5R5846NBPW.io.cortexkit.alfonso"]}}';
+  '{"applinks":{"details":[{"appIDs":["5R5846NBPW.io.cortexkit.alfonso"],"components":[{"/":"/add"},{"/":"/catalog/@*/*/*","exclude":true},{"/":"/catalog/@*/*"}]}]},"webcredentials":{"apps":["5R5846NBPW.io.cortexkit.alfonso"]}}';
 // Android's counterpart: the signed Alfonso app may use passkeys of cortexkit.io and open its addresses. Which of them
 // it takes stands in the app.
 // The fingerprint is that of the app's signing certificate, which is public.

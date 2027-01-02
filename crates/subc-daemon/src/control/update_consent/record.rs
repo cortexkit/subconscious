@@ -327,14 +327,18 @@ impl Record {
     pub(super) fn retire_unlisted(&mut self, list: &Approvers) {
         for entry in self.devices.values_mut() {
             if entry.kept.as_ref().is_some_and(|kept| {
-                !approver_keys(list, &kept.request.device, &kept.request.pairing_id).any(
-                    |(id, key)| {
-                        let (since, enrollment) = key.approval_epoch();
-                        *id == kept.signer.key
-                            && since == kept.signer.since_ms
-                            && enrollment == kept.signer.enrollment.as_deref()
-                    },
+                !approver_keys(
+                    list,
+                    &kept.request.device,
+                    &kept.request.pairing_id,
+                    ListedState::Taken,
                 )
+                .any(|(id, key)| {
+                    let (since, enrollment) = key.approval_epoch();
+                    *id == kept.signer.key
+                        && since == kept.signer.since_ms
+                        && enrollment == kept.signer.enrollment.as_deref()
+                })
             }) {
                 entry.kept = None;
             }

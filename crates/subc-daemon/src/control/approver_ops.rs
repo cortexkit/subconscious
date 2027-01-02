@@ -13,10 +13,14 @@ pub(crate) enum Question {
     Pairing(ApproverPairing),
     OwnKey(String),
     StartAnew,
+    PlaceAdder,
 }
 
 /// The service's own sentence after a module's question whose yes starts the list anew.
 const START_ANEW_SENTENCE: &str = "Your devices can't approve here until you allow them again.";
+/// The same for a question whose yes lets another computer add this one with a code.
+const PLACE_ADDER_SENTENCE: &str =
+    "Whoever adds it with this code can then also approve what this computer asks for.";
 
 pub(crate) struct Confirmation {
     question: Question,
@@ -24,19 +28,24 @@ pub(crate) struct Confirmation {
     forwarding: std::sync::Weak<ForwardingTable>,
     runtime: Option<std::sync::Weak<crate::config_gate::runtime::RuntimeOwner>>,
     own_keys: OwnKeys,
-    start_anew: StartAnewYes,
+    start_anew: ListYes,
+    place_adder: ListYes,
 }
 
 impl Confirmation {
     /// What the service adds to the module's question: the English text, and the code by
     /// which the word lists know it.
     pub(crate) fn sentence(&self) -> Option<(&'static str, &'static str)> {
-        matches!(self.question, Question::StartAnew)
-            .then_some((START_ANEW_SENTENCE, "note_approvers_start_anew"))
+        match self.question {
+            Question::StartAnew => Some((START_ANEW_SENTENCE, "note_approvers_start_anew")),
+            Question::PlaceAdder => Some((PLACE_ADDER_SENTENCE, "note_approvers_place_adder")),
+            Question::Pairing(_) | Question::OwnKey(_) => None,
+        }
     }
 
     /// Save what the person confirmed. Only an interactive yes gets here, and for
-    /// [`Question::StartAnew`] only one that was given at this computer.
+    /// [`Question::StartAnew`] and [`Question::PlaceAdder`] only one that was given at this
+    /// computer.
     pub(crate) async fn record(&self, connection: ConnectionId) -> Result<(), &'static str> {
         // The sender was verified before the prompt. A registration that was
         // replaced while the person answered cannot finish the question.
@@ -49,6 +58,7 @@ impl Confirmation {
         let question = self.question.clone();
         let own_keys = self.own_keys.clone();
         let start_anew = self.start_anew.clone();
+        let place_adder = self.place_adder.clone();
         let forwarding = self.forwarding.clone();
         tokio::task::spawn_blocking(move || {
             let revision = runtime.update_approvers(|store| {
@@ -77,7 +87,14 @@ impl Confirmation {
                     Question::StartAnew => {
                         // Without a list there is nothing to start anew.
                         if let Some(computer) = store.approver_computer()? {
-                            start_anew.remember(computer);
+                            start_anew.remember(computer, START_ANEW_WINDOW);
+                        }
+                        Ok(None)
+                    }
+                    Question::PlaceAdder => {
+                        // Before the first take-over nobody knows yet whose list it will be.
+                        if let Some(computer) = store.approver_computer()? {
+                            place_adder.remember(computer, PLACE_ADDER_WINDOW);
                         }
                         Ok(None)
                     }
@@ -133,24 +150,26 @@ impl OwnKeys {
 }
 
 const START_ANEW_WINDOW: Duration = Duration::from_secs(10 * 60);
+/// A code is read out or typed on another computer, which takes longer.
+const PLACE_ADDER_WINDOW: Duration = Duration::from_secs(30 * 60);
 
-/// A person's yes to starting the approval list anew, given in a question of Connected
+/// A person's yes to one later change of the approval list, given in a question of Connected
 /// Devices: the `computer` that the list belonged to at that moment, and until when the yes
 /// counts, on the clock that keeps running while the computer sleeps. It is for one use and
 /// never outlives this process.
 #[derive(Clone, Default)]
-pub(super) struct StartAnewYes(Arc<Mutex<Option<(String, Duration)>>>);
+pub(super) struct ListYes(Arc<Mutex<Option<(String, Duration)>>>);
 
-impl StartAnewYes {
+impl ListYes {
     fn lock(&self) -> std::sync::MutexGuard<'_, Option<(String, Duration)>> {
         self.0.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    fn remember(&self, computer: String) {
-        *self.lock() = Some((computer, crate::clock::monotonic_now() + START_ANEW_WINDOW));
+    fn remember(&self, computer: String, window: Duration) {
+        *self.lock() = Some((computer, crate::clock::monotonic_now() + window));
     }
 
-    /// The `computer` whose list a yes that still counts gives up.
+    /// The `computer` whose list a yes that still counts is about.
     fn computer(&self) -> Option<String> {
         self.lock()
             .as_ref()
@@ -205,6 +224,7 @@ fn refusal(code: &'static str) -> subc_protocol::ErrorBody {
         LIST_FULL => "The approval list is full.",
         STORE_UNAVAILABLE => "The approval list cannot be read or written now.",
         SENDER_NOT_ALLOWED => "This connection can't access the approval list.",
+        NOT_CONFIRMED => "Nobody has confirmed at this computer that another device adds it.",
         client::REVISION_OLD => "The approval list has changed. Read the list again.",
         client::ID_UNKNOWN => "That device isn't in the approval list.",
         client::LOCAL_REQUIRED => "You can't remove this computer's approval key. The desktop app uses it to sign approvals you give here.",
@@ -339,6 +359,7 @@ impl ControlHandler {
             runtime: self.config_runtime.as_ref().map(Arc::downgrade),
             own_keys: self.approver_own_keys.clone(),
             start_anew: self.approver_start_anew.clone(),
+            place_adder: self.approver_place_adder.clone(),
         }
     }
 
@@ -370,7 +391,7 @@ impl ControlHandler {
             if !handler.approver_sender_allowed(connection) {
                 return refuse(&frame, SENDER_NOT_ALLOWED);
             }
-            if matches!(op.as_str(), OFFER_OP | END_OP | READ_OP)
+            if matches!(op.as_str(), OFFER_OP | PLACE_OP | END_OP | READ_OP)
                 && !handler
                     .registry
                     .approver_take_over_answered(ACCOUNT_BRIDGE, connection)
@@ -445,13 +466,44 @@ impl ControlHandler {
                                 {
                                     return Err(TAKE_OVER_FIRST);
                                 }
-                                store.offer_approver(
+                                store.offer_approver_added_by(
                                     request.device,
+                                    request.added_by.as_ref(),
                                     |key| handler.approver_own_keys.confirmed(key),
                                     wall_time_ms(),
                                 )
                             })
                             .map(OfferReply::new)
+                    }),
+                ),
+                PLACE_OP => reply(
+                    &frame,
+                    read::<PlaceRequest>(&frame).and_then(|request| {
+                        let place = request.clone();
+                        let revision = runtime.update_approvers(|store| {
+                            if !handler
+                                .registry
+                                .approver_take_over_answered(ACCOUNT_BRIDGE, connection)
+                            {
+                                return Err(TAKE_OVER_FIRST);
+                            }
+                            let now = wall_time_ms();
+                            let yes = handler.approver_place_adder.computer();
+                            let (used, revision) = store.track_approver_change(now, |store| {
+                                store.place_approver(place, yes.as_deref(), now)
+                            })?;
+                            // Only now: a yes must survive a list that can't be saved.
+                            if used {
+                                handler.approver_place_adder.clear();
+                            }
+                            Ok(revision)
+                        })?;
+                        if let Some(revision) = revision {
+                            handler
+                                .forwarding
+                                .send_approver_changed(&handler.registry, revision);
+                        }
+                        Ok(request)
                     }),
                 ),
                 END_OP => reply(
@@ -518,6 +570,7 @@ impl ControlHandler {
                 }
                 // The yes is used up only now: it must survive a list that can't be saved.
                 self.approver_start_anew.clear();
+                self.approver_place_adder.clear();
                 self.approver_own_keys.clear();
                 store.take_over_approvers(take_over, now_ms).map(Some)
             })
@@ -649,6 +702,7 @@ impl ControlHandler {
                 if started {
                     handler.approver_own_keys.clear();
                     handler.approver_start_anew.clear();
+                    handler.approver_place_adder.clear();
                     handler
                         .registry
                         .note_approver_reset(ACCOUNT_BRIDGE, connection);

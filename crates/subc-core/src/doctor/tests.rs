@@ -28,6 +28,7 @@ use crate::{
     window::{
         journal::{self, Action, Liveness, Locked, Owner, Record, Step},
         sweep::{LowSpaceBlocked, SweepReport},
+        update::UpdateMetadata,
         RevertOutcome, RevertResult,
     },
 };
@@ -43,6 +44,7 @@ use super::{
 mod placement;
 mod plain_tests;
 mod programs;
+mod undo_order;
 
 struct Fixture {
     scratch: ScratchDir,
@@ -84,6 +86,7 @@ struct Fixture {
     total_space: u64,
     disk_path: Mutex<Option<PathBuf>>,
     windows: Mutex<Vec<WindowRow>>,
+    updates: Mutex<BTreeMap<String, UpdateMetadata>>,
     window_gate: Option<Arc<Gate>>,
     module_log_gate: Option<(String, Arc<Gate>)>,
     sweep: Option<Box<dyn Fn() -> SweepReport + Send + Sync>>,
@@ -143,6 +146,7 @@ impl Fixture {
             total_space: 20 << 30,
             disk_path: Mutex::new(None),
             windows: Mutex::new(Vec::new()),
+            updates: Mutex::default(),
             window_gate: None,
             module_log_gate: None,
             sweep: None,
@@ -389,6 +393,7 @@ impl DoctorHost for Fixture {
         }
         WindowScan {
             rows: self.windows.lock().unwrap().clone(),
+            metadata: self.updates.lock().unwrap().clone(),
             ..WindowScan::default()
         }
     }

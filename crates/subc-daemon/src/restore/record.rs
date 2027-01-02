@@ -143,6 +143,9 @@ pub(super) struct Part {
     pub(super) undo_identity: Option<String>,
     /// The process was let go before Stop interrupted the wait for its answer.
     pub(super) stopped_waiting_for_start: bool,
+    /// The process must give a new answer after a start cut off by a locked vault.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) retry_start: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) sentence: Option<String>,
 }

@@ -92,29 +92,31 @@ ck doctor --fix
 
 With `--fix`, it does two kinds of repair.
 
-**After an update.** When an update left something unhealthy, `ck doctor --fix` can first offer to bring back the state from before it. Say no if a login only needs signing in again, or if the vault waits for its password. If you say yes, `ck doctor` skips module repairs this time; run `ck doctor --fix` again to apply them.
-
-**Module repairs.** Each repair a module offers is either safe or risky. `ck doctor --fix` offers the safe repairs first and the risky ones after them, one at a time. For each, it shows the module, the problem, the steps it will take and whether the module must stop:
+**Repairs of the parts.** These come first. Each repair a part offers is either safe or risky. `ck doctor --fix` offers the safe repairs first and the risky ones after them, one at a time. For each, it shows the part, the problem, the steps it will take and whether the part must stop:
 
 ```text
-broca: <the problem>
+Backup and Restore: <the problem>
   - <step>
   - <step>
-The module must be stopped before applying this fix.
+CortexKit stops this part for the fix and starts it again afterwards.
 Apply this fix? [y/N]
 ```
 
-The name in front is the module's id. For a risky repair, the question is `Apply this risky fix? [y/N]`.
+For a risky repair, the question is `Apply this risky fix? [y/N]`.
 
 Nothing happens unless you type `y`. Read the steps before you answer, especially for a risky repair.
 
-If the module must stop, `ck doctor` stops it, applies the repair, and starts it again. Stopping or starting a module may itself ask for your approval.
+If the part must stop, `ck doctor` stops it, applies the repair, and starts it again. Stopping or starting a part may itself ask for your approval.
 
-You need a terminal to answer. Without one, repairs are skipped (`no_terminal`). On Windows, type the answer in a console window.
+The repair then asks whether it's you. On a computer with a desktop, a window asks. On a Linux computer without one, or over SSH, the question for your password appears in the same terminal.
 
-At the end, `ck doctor` prints one line per repair: whether you applied, declined or skipped it, the result (`fixed`, `refused` or `failed`), and whether the module was started again. If a repair is refused with `plan_changed`, the module changed while you were deciding; run `ck doctor` again.
+You need a terminal to answer. Without one, no repair starts. On Windows, type the answer in a console window.
+
+At the end, `ck doctor` prints one line per repair. It says what happened and, if the repair didn't start or didn't work, what you can do next.
 
 If the problem was found by a deep check, the finding suggests `ck doctor --full --fix`; run that to repair it.
+
+**Undoing an update.** If a part worked before an update and still fails after the repairs, `ck doctor --fix` can offer to bring back the state from before the update. It doesn't offer that when the part itself says that something else is wrong, for example a damaged database, a full disk, a sign-in or a vault that waits for its password: an older version would have the same trouble. Only when an update stopped halfway does the undo come first. Run `ck doctor --fix` again after it for the repairs.
 
 `--fix` checks only this computer's own CortexKit service. It can't be combined with `--subc`.
 

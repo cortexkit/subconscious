@@ -5,7 +5,7 @@
 {"schema":"ck.doctor.event/v1","seq":5,"type":"fix_started","key":"vault/first"}
 {"schema":"ck.doctor.event/v1","seq":6,"type":"fix_progress","key":"vault/first","sentence":"Reading the chat index."}
 {"schema":"ck.doctor.event/v1","seq":7,"type":"fix_progress","done":3,"key":"vault/first","of":5,"sentence":"Checking the chats."}
-{"schema":"ck.doctor.event/v1","seq":8,"type":"fix_result","causes":[{"code":"fix_applied","group":"other","module":"ck","started":"yes"}],"key":"vault/first","outcome":"fixed","part_sentence":"Repaired. Two chats are missing an earlier part here.","sentence":"The module reported the fix was applied."}
+{"schema":"ck.doctor.event/v1","seq":8,"type":"fix_result","causes":[{"code":"fix_applied","group":"other","module":"ck","started":"yes"}],"key":"vault/first","outcome":"fixed","part_sentence":"Repaired. Two chats are missing an earlier part here.","sentence":"The repair worked."}
 {"schema":"ck.doctor.event/v1","seq":9,"type":"group_start","group":"install","phase":"after"}
 {"schema":"ck.doctor.event/v1","seq":10,"type":"group_start","group":"service","phase":"after"}
 {"schema":"ck.doctor.event/v1","seq":11,"type":"group_start","group":"daemon","phase":"after"}

@@ -1284,7 +1284,8 @@ pub struct OperatorConfirmRequest {
     pub approver_key: Option<String>,
     /// What the yes also does to the list of approval keys. Only from Connected Devices, not
     /// together with `review`, `approver_pairing` or `approver_key`, and only to a service
-    /// that advertises [`LIST_START_ANEW_V1`](crate::approver::LIST_START_ANEW_V1). The
+    /// that advertises [`LIST_START_ANEW_V1`](crate::approver::LIST_START_ANEW_V1) or
+    /// [`LIST_PLACE_ADDER_V1`](crate::approver::LIST_PLACE_ADDER_V1) for the value. The
     /// question is then asked and answered as with [`Self::answer_at`].
     #[serde(
         default,
@@ -1406,7 +1407,7 @@ fn present_answer_at<'de, D: serde::Deserializer<'de>>(
 }
 
 // A JSON null must fail to decode. Read as an absent member, it would let the
-// module take a yes for one that also starts the approval list anew.
+// module take a yes for one that also changes the approval list.
 fn present_approver_list<'de, D: serde::Deserializer<'de>>(
     d: D,
 ) -> Result<Option<crate::approver::ApproverListChange>, D::Error> {

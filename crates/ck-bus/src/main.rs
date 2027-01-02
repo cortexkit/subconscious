@@ -380,7 +380,7 @@ async fn run_supervised() -> Result<(), Box<dyn Error + Send + Sync>> {
     let manifest =
         federation::hub::handler::advertise(federation::leaf::handler::advertise(wired.manifest));
     let handler = federation::leaf::handler::LeafHandler::new(
-        federation::hub::handler::HubHandler::new(wired.handler, hub, leaf.clone()),
+        federation::hub::handler::HubHandler::new(wired.handler, hub.clone(), leaf.clone()),
         leaf,
         module_id.clone(),
     )
@@ -406,7 +406,11 @@ async fn run_supervised() -> Result<(), Box<dyn Error + Send + Sync>> {
         bootstrap.ready(),
         std::time::Duration::from_millis(sentinel_period_ms),
     );
-    bootstrap.serve(manifest, handler).await?;
+    bootstrap
+        .serve(manifest, handler, move |handle| {
+            hub.set_restarter(Arc::new(handle))
+        })
+        .await?;
     Ok(())
 }
 

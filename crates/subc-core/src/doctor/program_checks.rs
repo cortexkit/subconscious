@@ -88,7 +88,7 @@ pub(super) struct ProgramChecks {
 }
 
 pub(super) struct CompletedCheck {
-    id: String,
+    pub(super) id: String,
     path: PathBuf,
     job: Job,
     mode: Option<Mode>,

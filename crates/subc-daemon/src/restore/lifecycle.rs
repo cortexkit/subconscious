@@ -116,6 +116,11 @@ impl Records {
         self.finish(id, RestoreOutcome::Stopped, now_ms)
     }
 
+    pub(crate) fn stopped_at_vault(&mut self, id: &str) -> Result<()> {
+        self.run_mut(id)?.sentence = Some(super::STOPPED_AT_VAULT.into());
+        Ok(())
+    }
+
     pub(super) fn finish(
         &mut self,
         id: &str,

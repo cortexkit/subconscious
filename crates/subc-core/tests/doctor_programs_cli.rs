@@ -23,6 +23,9 @@ use std::os::unix::fs::{symlink, PermissionsExt};
 mod full_stream;
 #[path = "common/inspecting_program/mod.rs"]
 mod inspecting_program;
+#[cfg(target_os = "linux")]
+#[path = "doctor_programs_cli/part_asks.rs"]
+mod part_asks;
 #[path = "common/redirected_terminal.rs"]
 mod redirected_terminal;
 #[path = "doctor_programs_cli/restart_loop.rs"]
@@ -566,12 +569,12 @@ fn doctor_module_prompt_uses_the_terminal_with_stdout_redirected() {
     let plan = tty.read_terminal();
     assert!(plan.contains("safe: The fixture state needs repair."));
     assert!(plan.contains("Reset the fixture state.\n  - Verify the fixture state."));
-    assert!(plan.contains("No module stop is needed."));
+    assert!(plan.contains("The part keeps running meanwhile."));
     tty.send("n\n");
     let (stdout, _) = tty.finish(1);
     assert!(stdout.contains("safe: The fixture state needs repair."));
     assert!(stdout.contains("Run: ck doctor --fix"));
-    assert!(stdout.contains("Module fix module.failed [safe]: declined"));
+    assert!(stdout.contains("safe: You said no, so the repair didn't start."));
     for only_tty in [FIX_PROMPT, "Verify the fixture state.", "Nothing to fix."] {
         assert!(!stdout.contains(only_tty), "{stdout}");
     }
@@ -581,7 +584,7 @@ fn doctor_module_prompt_uses_the_terminal_with_stdout_redirected() {
     tty.expect(FIX_PROMPT, 1);
     tty.send("yes\n");
     let (stdout, _) = tty.finish(1);
-    assert!(stdout.contains("Module fix module.failed [safe]: applied; fixed"));
+    assert!(stdout.contains("safe: The repair worked."));
     assert!(!stdout.contains("safe: The fixture state needs repair."));
     assert!(rig.stage(&program, "recheck.finished").exists());
 }
@@ -605,12 +608,7 @@ fn doctor_part_fix_shows_its_sentence_in_plain_output_and_the_report() {
         tty.expect("Checking the fixture. 3 of 5", 1);
         fs::write(rig.stage(&program, "fix.release"), "").unwrap();
         let (stdout, dialogue) = tty.finish(1);
-        assert!(
-            stdout.contains(&format!(
-                "Part fix module.failed [safe]: applied; {sentence}\n"
-            )),
-            "{stdout}"
-        );
+        assert!(stdout.contains(&format!("safe: {sentence}\n")), "{stdout}");
         assert!(!stdout.contains("Checking the fixture."), "{stdout}");
         #[cfg(unix)]
         assert!(
@@ -627,18 +625,28 @@ fn doctor_part_fix_shows_its_sentence_in_plain_output_and_the_report() {
 
 #[test]
 fn doctor_explains_a_fix_refused_for_lack_of_an_os_prompt() {
-    let mut rig = Rig::new();
-    rig.program("safe", json!({"fix": "no_presence_prompt"}));
-    let mut tty = Tty::start(&rig.command(&["doctor", "--fix"]));
-    tty.expect(FIX_PROMPT, 1);
-    tty.send("yes\n");
-    let (stdout, _) = tty.finish(1);
-    assert!(
-        stdout.contains(
-            "Module fix module.failed [safe]: applied; refused no_presence_prompt (this computer can't show the Verify it's you prompt; do the fix steps by hand)"
+    for (here, next) in [
+        (
+            "ready",
+            "Sign in to this computer with your own account and run `ck doctor --fix` in a terminal there.",
         ),
-        "{stdout}"
-    );
+        ("rule", "Verify it's you isn't set up on this computer; run `ck setup operator-prompt`."),
+    ] {
+        let mut rig = Rig::new();
+        rig.program("safe", json!({"fix": "no_presence_prompt"}));
+        let mut command = rig.command(&["doctor", "--fix"]);
+        command.env("CK_TEST_OPERATOR_PROMPT", here);
+        let mut tty = Tty::start(&command);
+        tty.expect(FIX_PROMPT, 1);
+        tty.send("yes\n");
+        let (stdout, _) = tty.finish(1);
+        assert!(
+            stdout.contains(&format!(
+                "\nsafe: The repair didn't start: nobody could confirm it on this computer. {next}\n"
+            )),
+            "{stdout}"
+        );
+    }
 }
 
 #[test]
@@ -649,10 +657,10 @@ fn doctor_plain_fix_prompt_labels_a_risky_fix() {
     tty.expect(RISKY_FIX_PROMPT, 1);
     let plan = tty.read_terminal();
     assert!(plan.contains("risky: The fixture state needs repair."));
-    assert!(plan.contains("No module stop is needed."));
+    assert!(plan.contains("The part keeps running meanwhile."));
     tty.send("n\n");
     let (stdout, _) = tty.finish(1);
-    assert!(stdout.contains("Module fix module.failed [risky]: declined"));
+    assert!(stdout.contains("risky: You said no, so the repair didn't start."));
     assert!(!rig.stage(&program, "fix.started").exists());
 }
 
@@ -703,7 +711,7 @@ fn doctor_module_fix_refuses_rescue_terminal_and_missing_terminal() {
         command.env("CK_TEST_REDIRECT_STDIN", "1");
         let (out, dialogue) = Tty::start(&command).finish(1);
         assert!(
-            out.contains("skipped no_terminal; the answer must be typed in a console window"),
+            out.contains("safe: The repair didn't start: it asks you first, and the answer must be typed in a console window."),
             "{out}"
         );
         assert!(!dialogue.contains(FIX_PROMPT));

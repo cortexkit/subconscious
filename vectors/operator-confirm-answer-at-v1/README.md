@@ -22,6 +22,13 @@ Devices asks. It is answered as if `answer_at` were there:
 | `refused-start-anew-with-pairing.json`, `refused-start-anew-with-review.json` | The member together with `approver_pairing` or `review`. |
 | `refused-start-anew-from-another-module.json` | The member from a module that isn't Connected Devices. |
 
+The other value, `approver_list: "place_adder"`, follows the same rules:
+
+| File | Body |
+| --- | --- |
+| `place-adder-confirmed.json` | A person confirmed. The service's own sentence says that the device that uses the code can then also approve what this computer asks for. |
+| `refused-place-adder-with-pairing.json` | The member together with `approver_pairing`. |
+
 In the refused ones, `question` is `null`: nobody was asked.
 
 Except for `request.json`, each file holds the request body and the reply, with the

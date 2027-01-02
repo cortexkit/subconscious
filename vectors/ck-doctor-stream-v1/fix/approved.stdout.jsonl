@@ -3,9 +3,9 @@
 {"schema":"ck.doctor.event/v1","seq":3,"type":"confirm_wait","prompt":"Apply CortexKit doctor fixes: vault/first, vault/second?"}
 {"schema":"ck.doctor.event/v1","seq":4,"type":"confirm_result","outcome":"approved"}
 {"schema":"ck.doctor.event/v1","seq":5,"type":"fix_started","key":"vault/first"}
-{"schema":"ck.doctor.event/v1","seq":6,"type":"fix_result","causes":[{"code":"fix_applied","group":"other","module":"ck","started":"yes"}],"key":"vault/first","outcome":"fixed","sentence":"The module reported the fix was applied."}
+{"schema":"ck.doctor.event/v1","seq":6,"type":"fix_result","causes":[{"code":"fix_applied","group":"other","module":"ck","started":"yes"}],"key":"vault/first","outcome":"fixed","sentence":"The repair worked."}
 {"schema":"ck.doctor.event/v1","seq":7,"type":"fix_started","key":"vault/second"}
-{"schema":"ck.doctor.event/v1","seq":8,"type":"fix_result","causes":[{"code":"fix_refused","group":"other","module":"ck"}],"key":"vault/second","outcome":"refused","sentence":"The module refused the fix."}
+{"schema":"ck.doctor.event/v1","seq":8,"type":"fix_result","causes":[{"code":"fix_refused","group":"other","module":"ck"}],"key":"vault/second","outcome":"refused","sentence":"The repair didn't start: the part refused it."}
 {"schema":"ck.doctor.event/v1","seq":9,"type":"group_start","group":"install","phase":"after"}
 {"schema":"ck.doctor.event/v1","seq":10,"type":"group_start","group":"service","phase":"after"}
 {"schema":"ck.doctor.event/v1","seq":11,"type":"group_start","group":"daemon","phase":"after"}

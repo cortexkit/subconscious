@@ -15,7 +15,7 @@ use crate::{
     restore::{
         self,
         seen::{CONNECTED_DEVICES, INVALID_REQUEST},
-        Refusal, UNAVAILABLE,
+        Refusal, CREDENTIAL_VAULT, UNAVAILABLE,
     },
     supervise::SupervisorHandle,
 };
@@ -27,10 +27,12 @@ use super::{
 
 #[cfg(test)]
 mod tests;
+mod vault;
 mod worker;
 
+use vault::Vault;
+
 const BACKUP_MODULE: &str = "engram";
-const CREDENTIAL_VAULT: &str = "claustrum";
 /// How soon the driver asks again while modules are still stopping.
 const WAIT_MS: u64 = 250;
 /// How often the service looks whether an open restore has lost its worker.
@@ -228,6 +230,17 @@ impl ControlHandler {
                 pending_worker_end = true;
             }
             let now = crate::clock::wall_now_ms();
+            if let Some(module) = owner.restore.boot_start() {
+                if !matches!(self.restore_vault(&owner), Vault::AvailableOrAbsent)
+                    && edit(&owner, move |records| records.recover_start(&module))
+                        .await
+                        .is_err()
+                {
+                    unreadable = true;
+                    continue;
+                }
+                owner.restore.boot_start_checked();
+            }
             if count_time {
                 let _ = edit(&owner, move |records| records.expire(now)).await;
             }
@@ -754,6 +767,13 @@ impl ControlHandler {
                 let request = read::<RestoreDoneRequest>(frame)?;
                 require_driver(owner, ctx, &request.run)?;
                 if let RestoreDoneResult::Refused { code, causes, .. } = &request.result {
+                    if code != "stopped" && matches!(self.restore_vault(owner), Vault::Locked(_)) {
+                        let retry = request.clone();
+                        if edit(owner, move |records| records.retry_locked_start(&retry)).await? {
+                            owner.restore.wake.notify_one();
+                            return ack(op);
+                        }
+                    }
                     let causes: Vec<_> =
                         causes.iter().flat_map(|causes| causes.as_slice()).collect();
                     tracing::warn!(
@@ -807,7 +827,11 @@ impl ControlHandler {
                         return Err(ALREADY_DRIVEN);
                     }
                     let run = id.clone();
+                    let locked = matches!(self.restore_vault(owner), Vault::Locked(_));
                     edit(owner, move |records| {
+                        if locked {
+                            records.recover_locked_start(&run)?;
+                        }
                         records.drive(&run, request.journal_rows)
                     })
                     .await?;
@@ -827,8 +851,22 @@ impl ControlHandler {
             RESTORE_STOP => {
                 let id = read::<RestoreStopRequest>(frame)?.run;
                 let worker_alive = owner.restore.has_worker(&id);
-                let release =
-                    edit(owner, move |records| records.stop(&id, worker_alive, now)).await?;
+                let waiting = owner
+                    .restore
+                    .live()
+                    .waiting_for_vault
+                    .is_some_and(|(run, _)| run == id);
+                let locked = matches!(self.restore_vault(owner), Vault::Locked(_));
+                let release = edit(owner, move |records| {
+                    let stopped_at_vault =
+                        locked && (waiting || records.waiting_for_vault(&id, false)?);
+                    let release = records.stop(&id, worker_alive, now)?;
+                    if stopped_at_vault {
+                        records.stopped_at_vault(&id)?;
+                    }
+                    Ok(release)
+                })
+                .await?;
                 if !worker_alive {
                     self.apply_release(owner, release).await;
                 }
@@ -873,12 +911,35 @@ impl ControlHandler {
                 None => (),
             }
             let storage = self.start_settings.get().storage_config.clone();
+            let vault = self.restore_vault(owner);
+            let (might_wait, locked) = match &vault {
+                Vault::Locked(_) => (true, true),
+                Vault::Starting => (true, false),
+                Vault::AvailableOrAbsent => (false, false),
+            };
             let (run, install) = (id.clone(), root.clone());
+            let storage_for_step = storage.clone();
             let next = edit(owner, move |records| {
-                let storage = |module: &str| Some(storage.as_ref()?.descriptor_for(module));
-                records.next(&run, &install, storage, now)
+                if might_wait && records.waiting_for_vault(&run, locked)? {
+                    return Ok(None);
+                }
+                let storage =
+                    |module: &str| Some(storage_for_step.as_ref()?.descriptor_for(module));
+                records.next(&run, &install, storage, now).map(Some)
             })
             .await?;
+            let Some(next) = next else {
+                let (notice, why) = match vault {
+                    Vault::Locked(summary) => (Some((id, summary)), WAITING_FOR_VAULT),
+                    _ => (None, "vault_starting"),
+                };
+                owner.restore.vault_wait(notice);
+                return Ok(RestoreNext::Wait {
+                    ms: WAIT_MS,
+                    why: why.into(),
+                });
+            };
+            owner.restore.vault_wait(None);
             match next {
                 restore::Next::Hold => self.hold_restore_modules(owner, &root, &id).await?,
                 restore::Next::Stop(modules) => {
@@ -886,6 +947,20 @@ impl ControlHandler {
                     owner.restore.stop_in_background(stop);
                 }
                 restore::Next::Ready(opening) => return Ok(RestoreNext::Ready { opening }),
+                restore::Next::RetryStart(module) => {
+                    if let Some(crate::daemon_config::StorageConfig::Sqlite { data_home }) = storage
+                    {
+                        let data = data_home.join("cortexkit").join(&module);
+                        tokio::task::spawn_blocking(move || vault::clear_start_answer(&data))
+                            .await.map_err(|_| UNAVAILABLE)?
+                            .map_err(|error| {
+                                tracing::warn!(%module, %error, "could not discard the answer to an earlier restore start");
+                                UNAVAILABLE
+                            })?;
+                    }
+                    let id = id.clone();
+                    edit(owner, move |records| records.retried_start(&id, &module)).await?;
+                }
                 restore::Next::Step { step, start } => {
                     let start = BTreeSet::from_iter(start);
                     if self.start_restore_modules(owner, start).await {
@@ -899,7 +974,14 @@ impl ControlHandler {
                         causes: subc_protocol::session::Causes::new(vec![cause]).ok(),
                     };
                     let done = RestoreDoneRequest::new(id.clone(), step.opening, refused);
-                    edit(owner, move |records| records.done(done, now)).await?;
+                    let locked = matches!(self.restore_vault(owner), Vault::Locked(_));
+                    edit(owner, move |records| {
+                        if !locked || !records.retry_locked_start(&done)? {
+                            records.done(done, now)?;
+                        }
+                        Ok(())
+                    })
+                    .await?;
                 }
                 restore::Next::End(outcome, release) => {
                     self.apply_release(owner, release).await;
@@ -1192,6 +1274,7 @@ struct StatusSnapshot {
     now: RestoreStatusNow,
     backup_days: BTreeMap<String, u64>,
     sentences: restore::Sentences,
+    waiting_for_vault: bool,
 }
 
 impl StatusSnapshot {
@@ -1209,6 +1292,9 @@ impl StatusSnapshot {
         };
         if let Some(run) = status.get_mut("run") {
             add(run);
+            if self.waiting_for_vault {
+                run["notice"] = WAITING_FOR_VAULT.into();
+            }
             if let Some(sentence) = &self.sentences.run {
                 run["sentence"] = sentence.as_str().into();
             }
@@ -1266,10 +1352,17 @@ async fn status_snapshot(owner: &Arc<RuntimeOwner>) -> restore::Result<StatusSna
                 refusal.with_detail(serde_json::json!({ "blocks_update": blocks }))
             })?;
         now.facts.blocks_update |= blocks;
+        let waiting_for_vault = now.status.run.as_ref().is_some_and(|run| {
+            run.state == RestoreStatusState::Running
+                && live
+                    .waiting_for_vault
+                    .is_some_and(|(waiting, _)| run.run == waiting)
+        });
         Ok(StatusSnapshot {
             now,
             backup_days,
             sentences,
+            waiting_for_vault,
         })
     })
     .await

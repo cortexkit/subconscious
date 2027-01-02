@@ -46,6 +46,10 @@ const CANCEL: &str = "hub.cancel_move";
 /// Connected Devices moves the hub as one step: it asks, holds back Fonso moves,
 /// and writes the choice only if the main computer is still the one that was shown.
 const MOVE_CAPABILITY: &str = "hub-move/v1";
+/// Something on this computer didn't answer Connected Devices, or has changed since
+/// the person saw it. For the operations that change the main computer, it never says
+/// that the other computer can't be reached.
+const TARGET_UNAVAILABLE: &str = "fed_target_unavailable";
 const HUB_MOVE: &str = "callosum.hub_move";
 const HUB_MOVE_READ: &str = "callosum.hub_move_read";
 const HUB_LEAVE_CAPABILITY: &str = "hub-leave/v1";
@@ -338,7 +342,10 @@ fn admit_failure(error: CallFailure) -> CkError {
 /// these are whole sentences for a person.
 fn said_by(refusal: &ErrorBody) -> Option<String> {
     let said = subc_core::terminal_text::one_line(refusal.message.trim());
-    (!said.is_empty()).then_some(said)
+    // Connected Devices up to 0.1.24 has a few inside words with this code.
+    let for_a_person = refusal.code != TARGET_UNAVAILABLE
+        || (said.starts_with(char::is_uppercase) && said.ends_with('.'));
+    (!said.is_empty() && for_a_person).then_some(said)
 }
 
 fn switch_failure(action: &str, error: &CallFailure) -> CkError {
@@ -363,7 +370,6 @@ fn switch_failure(action: &str, error: &CallFailure) -> CkError {
             "fed_not_ready" => "Connected Devices isn't ready. Try again shortly.",
             "fed_not_authorized" => "Connected Devices did not authorize this computer.",
             "fed_not_paired" => "the target is not a verified paired computer.",
-            "fed_target_unavailable" => "the target is unavailable. Try again when it reconnects.",
             _ => match said_by(refusal) {
                 Some(said) => return message(format!("{action}: {said}")),
                 None => "Connected Devices refused the hub change.",

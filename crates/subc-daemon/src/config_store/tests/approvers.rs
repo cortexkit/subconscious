@@ -1,11 +1,11 @@
 use super::*;
-use crate::config_store::approvers::WaitingKey;
+use crate::config_store::approvers::{Refusal, WaitingKey};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use p256::ecdsa::SigningKey;
 use serde_json::{json, Value};
 use subc_protocol::approver::{
     self, ApproverAlg, ApproverKey, ApproverKind, ApproverPairing, EndWhat, ListedState,
-    TakeOverReply, TakeOverRequest, TakeOverResult,
+    PlaceRequest, TakeOverReply, TakeOverRequest, TakeOverResult,
 };
 
 const DAY_MS: u64 = 86_400_000;
@@ -42,6 +42,32 @@ fn pairing(store: &mut ConfigStore, device: u8, time: u64) {
             time,
         )
         .unwrap();
+}
+
+/// The place for the device that adds this computer. `yes` is the person's remembered yes.
+fn place(store: &mut ConfigStore, device: u8, yes: bool, time: u64) -> Result<bool, Refusal> {
+    let computer = device_key(1);
+    store.place_approver(
+        PlaceRequest::new(device_key(device), vec!["phone".into(), "app".into()]),
+        yes.then_some(computer.as_str()),
+        time,
+    )
+}
+
+/// The key of an app on the computer `device`, which the computer `adder` vouches for.
+fn app(key: u8, device: u8) -> ApproverKey {
+    let mut app = phone(key, device);
+    app.kind = ApproverKind::PairedDesktop;
+    app
+}
+
+fn offer_app(
+    store: &mut ConfigStore,
+    app: ApproverKey,
+    adder: u8,
+    time: u64,
+) -> Result<ListedState, Refusal> {
+    store.offer_approver_added_by(app, Some(&device_key(adder)), |_| false, time)
 }
 
 fn body(rig: &Rig) -> Value {
@@ -592,4 +618,314 @@ fn approver_taken_requires_a_durable_publication() {
             .result,
         TakeOverResult::AlreadyTaken
     );
+}
+
+#[test]
+fn approver_place_on_a_new_computer_ends_after_a_day() {
+    for (taken_over, now, open) in [
+        (1, 1, true),
+        (1, DAY_MS + 1, true),
+        (1, DAY_MS + 2, false),
+        // The clock was turned back.
+        (1, 0, false),
+    ] {
+        let rig = Rig::new();
+        let mut store = rig.open(true);
+        let request = TakeOverRequest::new(device_key(1), vec![]);
+        store
+            .take_over_approvers(&serde_json::to_vec(&request).unwrap(), taken_over)
+            .unwrap();
+        let before = rig.bytes();
+        let expected = if open {
+            Ok(true)
+        } else {
+            Err(approver::NOT_CONFIRMED)
+        };
+        assert_eq!(place(&mut store, 2, false, now), expected, "{now}");
+        assert_eq!(rig.bytes() == before, !open, "{now}");
+        if open {
+            // It is one place, for the named device and its first key.
+            let mut store = rig.open(true);
+            assert_eq!(
+                place(&mut store, 3, false, now),
+                Err(approver::NOT_CONFIRMED)
+            );
+            for (key, device, state) in [
+                (3, 3, ListedState::Waits),
+                (2, 2, ListedState::Taken),
+                (4, 2, ListedState::Waits),
+            ] {
+                assert_eq!(
+                    store.offer_approver(phone(key, device), |_| false, now),
+                    Ok(state)
+                );
+            }
+        }
+    }
+}
+
+/// What ended a computer's newness stays true after the key or the place is gone.
+#[test]
+fn approver_place_knows_that_a_key_was_once_taken_after_its_end() {
+    let end = |store: &mut ConfigStore| {
+        store
+            .end_approver(EndWhat::DeviceKey(device_key(2)))
+            .unwrap();
+    };
+    for history in [
+        "nothing",
+        "waited",
+        "question",
+        "refused",
+        "pairing",
+        "pairing and key",
+        "place",
+        "brought a key",
+        "started anew",
+        "older service",
+    ] {
+        let rig = Rig::new();
+        let mut store = rig.open(true);
+        take_over(
+            &mut store,
+            if history == "brought a key" {
+                vec![phone(2, 2)]
+            } else {
+                vec![]
+            },
+        );
+        match history {
+            "waited" | "question" | "refused" => {
+                store.offer_approver(phone(2, 2), |_| false, 2).unwrap();
+                let asked = waiting(&mut store);
+                if history != "waited" {
+                    let allow = history == "question";
+                    assert_eq!(store.answer_waiting_key(&asked, allow), Ok(true));
+                }
+            }
+            "pairing" => pairing(&mut store, 2, 2),
+            "pairing and key" => {
+                pairing(&mut store, 2, 2);
+                store.offer_approver(phone(2, 2), |_| false, 2).unwrap();
+            }
+            "place" => assert_eq!(place(&mut store, 2, false, 2), Ok(true)),
+            "started anew" => {
+                let started = store.reset_approvers(&device_key(1), device_key(1), 2);
+                assert_eq!(started, Ok(true));
+            }
+            "older service" => {
+                // It knows no member for a new computer and writes the record without one.
+                let list = store.body().unwrap().approvers.clone().unwrap();
+                let mut written = serde_json::to_value(list).unwrap();
+                let known = written.as_object_mut().unwrap().remove("untouched");
+                assert_eq!(known, Some(json!(true)));
+                store.envelope.body.approvers = Some(serde_json::from_value(written).unwrap());
+            }
+            _ => {}
+        }
+        end(&mut store);
+        let left = store.body().unwrap().approvers.as_ref().unwrap();
+        assert!(left.keys.is_empty(), "{history}");
+        let expected = if matches!(history, "nothing" | "waited") {
+            Ok(true)
+        } else {
+            Err(approver::NOT_CONFIRMED)
+        };
+        assert_eq!(place(&mut store, 3, false, 3), expected, "{history}");
+        // A person's yes opens it in every case.
+        assert_eq!(place(&mut store, 4, true, 3), Ok(true), "{history}");
+    }
+}
+
+#[test]
+fn approver_place_takes_the_only_waiting_key_of_its_device() {
+    let rig = Rig::new();
+    let mut store = rig.open(true);
+    take_over(&mut store, vec![phone(9, 9)]);
+    store.offer_approver(phone(2, 2), |_| false, 10).unwrap();
+    store.offer_approver(phone(3, 3), |_| false, 10).unwrap();
+    assert_eq!(
+        place(&mut store, 2, false, 20),
+        Err(approver::NOT_CONFIRMED)
+    );
+    assert_eq!(place(&mut store, 2, true, 20), Ok(true));
+    let reply = take_over(&mut rig.open(true), vec![]);
+    assert!(reply.open_devices.is_empty(), "the key has the place");
+    for key in &reply.keys {
+        let waits = key.device_key == Some(device_key(3));
+        assert_eq!(key.state == ListedState::Waits, waits);
+    }
+    // The list tells since when the key counts, not since when it waited.
+    let list = store
+        .list_approvers(subc_control::approver::ApproverOp::List)
+        .unwrap();
+    assert!(list.keys.iter().any(|row| row.since_ms == Some(20)));
+    assert_eq!(
+        store.offer_approver(phone(4, 2), |_| false, 21),
+        Ok(ListedState::Waits)
+    );
+
+    // None of these changes anything or uses up the yes.
+    let other = vec![phone(5, 5), phone(6, 5)];
+    for key in other {
+        store.offer_approver(key, |_| false, 22).unwrap();
+    }
+    let revision = |store: &mut ConfigStore| {
+        store
+            .list_approvers(subc_control::approver::ApproverOp::List)
+            .unwrap()
+            .revision
+    };
+    store.offer_approver(phone(7, 7), |_| false, 22).unwrap();
+    let id = take_over(&mut store, vec![])
+        .keys
+        .into_iter()
+        .find(|key| key.device_key == Some(device_key(7)))
+        .unwrap()
+        .key;
+    let before = revision(&mut store);
+    store.decide_approver(&id, false, &before).unwrap();
+    let before = rig.bytes();
+    for (device, why) in [(9, "taken"), (5, "two keys"), (7, "removed")] {
+        assert_eq!(place(&mut store, device, true, 23), Ok(false), "{why}");
+        assert_eq!(rig.bytes(), before, "{why}");
+    }
+}
+
+#[test]
+fn approver_place_refuses_a_key_or_a_kind_of_another_form() {
+    let rig = Rig::new();
+    let mut store = rig.open(true);
+    take_over(&mut store, vec![]);
+    let before = rig.bytes();
+    for (device, may_add) in [
+        ("02".repeat(31), vec![]),
+        ("0A".repeat(32), vec![]),
+        (device_key(2), vec![String::new()]),
+        (device_key(2), vec!["a\nb".to_owned()]),
+        (
+            device_key(2),
+            vec!["a".repeat(approver::NAME_MAX_BYTES + 1)],
+        ),
+    ] {
+        let request = PlaceRequest::new(device, may_add);
+        assert_eq!(
+            store.place_approver(request, Some(&device_key(1)), 2),
+            Err(approver::KEY_INVALID)
+        );
+    }
+    assert_eq!(rig.bytes(), before);
+}
+
+/// The question about a waiting key can still be open when a place takes the key.
+#[test]
+fn approver_question_refusal_counts_for_a_key_that_got_a_place_meanwhile() {
+    let rig = Rig::new();
+    let mut store = rig.open(true);
+    take_over(&mut store, vec![]);
+    store.offer_approver(phone(2, 2), |_| false, 10).unwrap();
+    let asked = waiting(&mut store);
+    assert_eq!(place(&mut store, 2, false, 20), Ok(true));
+    assert_eq!(store.answer_waiting_key(&asked, true), Ok(false));
+    assert_eq!(store.answer_waiting_key(&asked, false), Ok(true));
+    let keys = take_over(&mut store, vec![]).keys;
+    assert!(keys[0].removed && keys[0].state == ListedState::Waits);
+}
+
+#[test]
+fn approver_app_place_takes_one_app_within_a_day_of_the_adders_pairing() {
+    use ListedState::{Taken, Waits};
+
+    for by_place in [false, true] {
+        let open = |store: &mut ConfigStore| {
+            take_over(store, vec![]);
+            if by_place {
+                assert_eq!(place(store, 2, false, 10), Ok(true));
+            } else {
+                pairing(store, 2, 10);
+            }
+        };
+        let rig = Rig::new();
+        let mut store = rig.open(true);
+        open(&mut store);
+        // A phone, the adder's own second key, another adder, and no adder.
+        store.offer_approver(app(2, 2), |_| false, 11).unwrap();
+        assert_eq!(offer_app(&mut store, phone(3, 3), 2, 11), Ok(Waits));
+        assert_eq!(offer_app(&mut store, app(4, 2), 2, 11), Ok(Waits));
+        assert_eq!(offer_app(&mut store, app(5, 5), 9, 11), Ok(Waits));
+        assert_eq!(store.offer_approver(app(6, 6), |_| false, 11), Ok(Waits));
+        // The key waits already, and the last moment of the day still counts. The offer's
+        // own word for another pairing doesn't.
+        let mut store = rig.open(true);
+        let mut other = app(5, 5);
+        other.pairing_id = Some("another-pairing".into());
+        assert_eq!(offer_app(&mut store, other, 2, 12), Ok(Waits));
+        assert_eq!(offer_app(&mut store, app(5, 5), 2, DAY_MS + 9), Ok(Taken));
+        assert_eq!(offer_app(&mut store, app(6, 6), 2, DAY_MS + 9), Ok(Waits));
+        assert_eq!(offer_app(&mut store, app(7, 7), 2, DAY_MS + 9), Ok(Waits));
+        // Ending the adder leaves the app, which has a pairing of its own.
+        store
+            .end_approver(EndWhat::DeviceKey(device_key(2)))
+            .unwrap();
+        assert_eq!(offer_app(&mut store, app(5, 5), 2, DAY_MS + 9), Ok(Taken));
+
+        for closed in [
+            "a day",
+            "earlier",
+            "adder ended",
+            "adder refused",
+            "app refused",
+        ] {
+            let rig = Rig::new();
+            let mut store = rig.open(true);
+            open(&mut store);
+            let now = match closed {
+                "a day" => DAY_MS + 10,
+                "earlier" => 9,
+                _ => 12,
+            };
+            let refuse = |store: &mut ConfigStore, key| {
+                store.offer_approver(key, |_| false, 11).unwrap();
+                let list = store
+                    .list_approvers(subc_control::approver::ApproverOp::List)
+                    .unwrap();
+                let id = list.keys[0].id.clone();
+                store.decide_approver(&id, false, &list.revision).unwrap();
+            };
+            match closed {
+                "adder ended" => {
+                    store
+                        .end_approver(EndWhat::DeviceKey(device_key(2)))
+                        .unwrap();
+                }
+                "adder refused" => refuse(&mut store, app(2, 2)),
+                "app refused" => refuse(&mut store, app(8, 8)),
+                _ => {}
+            }
+            assert_eq!(
+                offer_app(&mut store, app(8, 8), 2, now),
+                Ok(Waits),
+                "{closed}"
+            );
+        }
+    }
+}
+
+#[test]
+fn approver_app_place_needs_the_word_app_and_a_well_formed_adder() {
+    let rig = Rig::new();
+    let mut store = rig.open(true);
+    take_over(&mut store, vec![]);
+    let pairing = ApproverPairing::new(device_key(2), vec!["phone".into()]);
+    store.confirm_approver_pairing(pairing, 10).unwrap();
+    assert_eq!(
+        offer_app(&mut store, app(3, 3), 2, 11),
+        Ok(ListedState::Waits)
+    );
+    let bad = "another computer".to_owned();
+    assert_eq!(
+        store.offer_approver_added_by(app(4, 4), Some(&bad), |_| false, 11),
+        Err(approver::KEY_INVALID)
+    );
+    assert_eq!(take_over(&mut store, vec![]).keys.len(), 1);
 }

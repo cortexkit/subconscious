@@ -305,6 +305,8 @@ pub const RESTORE_DRIVE: &str = "restore.drive";
 pub const WAITING_FOR_RESTORE_COMMAND: &str = "waiting_for_restore_command";
 /// A part hasn't reported progress since it was let go with the restored data.
 pub const WAITING_FOR_RESTORE_START: &str = "waiting_for_restore_start";
+/// A restore is paused until the Credential Vault opens.
+pub const WAITING_FOR_VAULT: &str = "waiting_for_vault";
 pub const RESTORE_START_LIMIT: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

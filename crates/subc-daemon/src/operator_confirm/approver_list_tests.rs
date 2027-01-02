@@ -1,15 +1,18 @@
-//! Questions of Connected Devices whose yes also starts the approval list anew.
+//! Questions of Connected Devices whose yes also changes the approval list.
 
 use super::*;
 use crate::config_gate::runtime::RuntimeOwner;
 use subc_protocol::approver::{
-    ApproverAlg, ApproverKey, ApproverKind, ApproverListChange, OfferRequest, TakeOverRequest,
-    CHANGED_V1, COMPUTER_CHANGED,
+    ApproverAlg, ApproverKey, ApproverKind, ApproverListChange, OfferRequest, PlaceRequest,
+    TakeOverRequest, CHANGED_V1, COMPUTER_CHANGED, NOT_CONFIRMED,
 };
 
 const NEW_IDENTITY: &str =
     "Give this computer a new identity in Connected Devices? Every pairing on it ends.";
 const SENTENCE: &str = "Your devices can't approve here until you allow them again.";
+const SHOW_A_CODE: &str = "Show a code to add this computer?";
+const ADDER_SENTENCE: &str =
+    "Whoever adds it with this code can then also approve what this computer asks for.";
 const QUESTION_OF_THE_SERVICE: &str = "This computer has a new identity in your account.";
 
 /// The prompt of this computer. It keeps each question and gives the answer that is set.
@@ -122,6 +125,19 @@ impl World {
         request
     }
 
+    /// The question before Connected Devices shows a code for adding this computer.
+    fn place_adder(&self) -> OperatorConfirmRequest {
+        let mut request = self.question();
+        request.summary = SHOW_A_CODE.into();
+        request.approver_list = Some(ApproverListChange::PlaceAdder);
+        request
+    }
+
+    async fn place(&self, device: u8) -> serde_json::Value {
+        let request = PlaceRequest::new(computer(device), vec!["app".into()]);
+        body(&self.send(request).await[0])
+    }
+
     async fn send(&self, request: impl serde::Serialize) -> Vec<Frame> {
         let request = frame(
             FrameType::Request,
@@ -204,6 +220,39 @@ async fn approver_list_one_yes_here_also_empties_the_list_and_only_once() {
 }
 
 #[tokio::test]
+async fn approver_list_one_yes_here_lets_one_device_that_adds_the_computer_answer() {
+    let desk = Desk::new(ProviderResult::Approved, true);
+    let mut world = World::new(&desk).await;
+    assert_eq!(world.place(3).await["code"], NOT_CONFIRMED);
+    assert!(world.send(world.place_adder()).await.is_empty());
+    assert_eq!(
+        body(&world.pushed().await),
+        json!({"op":"operator.confirm", "outcome":"confirmed",
+            "answered_at":"this_computer", "interactive":true})
+    );
+    assert_eq!(
+        desk.shown(),
+        [format!(
+            "approve a request from Connected Devices: {SHOW_A_CODE} {ADDER_SENTENCE} (requested by a local program)"
+        )]
+    );
+    // This yes doesn't give the list away, and a take-over doesn't use it up.
+    assert_eq!(world.take_over(1).await["open_devices"], json!(null));
+    let place = world.place(3).await;
+    assert_eq!(
+        place,
+        json!({"op":"approver.place", "device_key":computer(3), "may_add":["app"]})
+    );
+    assert_eq!(body(&world.pushed().await)["op"], "approver.changed");
+    assert_eq!(
+        world.take_over(1).await["open_devices"],
+        json!([computer(3)])
+    );
+    assert_eq!(world.place(4).await["code"], NOT_CONFIRMED);
+    assert_eq!(desk.shown().len(), 1);
+}
+
+#[tokio::test]
 async fn approver_list_take_over_without_a_yes_is_refused_and_the_service_asks() {
     for asked_without_the_member in [false, true] {
         let desk = Desk::new(ProviderResult::Approved, true);
@@ -230,7 +279,10 @@ async fn approver_list_take_over_without_a_yes_is_refused_and_the_service_asks()
 /// The device answers whatever it is asked with a yes, and this computer can't ask.
 #[tokio::test]
 async fn approver_list_yes_of_a_device_or_without_a_person_is_not_remembered() {
-    for route in ["local", "fed-phone", "fed-app", "no-person"] {
+    for (route, place) in ["local", "fed-phone", "fed-app", "no-person"]
+        .into_iter()
+        .flat_map(|route| [(route, false), (route, true)])
+    {
         let result = if route == "no-person" {
             ProviderResult::Approved
         } else {
@@ -241,7 +293,12 @@ async fn approver_list_yes_of_a_device_or_without_a_person_is_not_remembered() {
         if route.starts_with("fed-") {
             stamp_device_route(&world.f, &world.devices, route, Some("production"));
         }
-        assert!(world.send(world.question()).await.is_empty(), "{route}");
+        let question = if place {
+            world.place_adder()
+        } else {
+            world.question()
+        };
+        assert!(world.send(question).await.is_empty(), "{route}");
         let answer = loop {
             let received = world.pushed().await;
             if received.header.ty != FrameType::Request {
@@ -261,11 +318,15 @@ async fn approver_list_yes_of_a_device_or_without_a_person_is_not_remembered() {
                 .unwrap();
         };
         // The list is what counts, so look at it before the answer to the question.
-        assert_eq!(
-            world.take_over(9).await["code"],
-            COMPUTER_CHANGED,
-            "{route}"
-        );
+        if place {
+            assert_eq!(world.place(3).await["code"], NOT_CONFIRMED, "{route}");
+        } else {
+            assert_eq!(
+                world.take_over(9).await["code"],
+                COMPUTER_CHANGED,
+                "{route}"
+            );
+        }
         assert_eq!(world.list(), (computer(1), 1), "{route}");
         assert_unavailable(&answer, "no_presence");
     }
@@ -273,15 +334,26 @@ async fn approver_list_yes_of_a_device_or_without_a_person_is_not_remembered() {
 
 #[tokio::test]
 async fn approver_list_member_is_refused_before_anybody_is_asked() {
+    for place in [false, true] {
+        refused_before_anybody_is_asked(place).await;
+    }
+}
+
+async fn refused_before_anybody_is_asked(place: bool) {
     let desk = Desk::new(ProviderResult::Approved, true);
     let world = World::new(&desk).await;
     let other = world.f.module("workspace-tools", 44, "other").await;
+    let (question, sentence) = if place {
+        (world.place_adder(), ADDER_SENTENCE)
+    } else {
+        (world.question(), SENTENCE)
+    };
     let own = |member: &str, value: serde_json::Value| {
-        let mut request = serde_json::to_value(world.question()).unwrap();
+        let mut request = serde_json::to_value(&question).unwrap();
         request[member] = value;
         request
     };
-    let mut foreign = serde_json::to_value(world.question()).unwrap();
+    let mut foreign = serde_json::to_value(&question).unwrap();
     foreign["route_channel"] = json!(other.key.channel);
     foreign["route_epoch"] = json!(other.epoch);
     let review = json!({"format":"operator-review/v1", "title":NEW_IDENTITY,
@@ -331,8 +403,8 @@ async fn approver_list_member_is_refused_before_anybody_is_asked() {
     }
 
     // Both texts together must fit into the summary's limit.
-    let room = 200 - SENTENCE.chars().count() - 1;
-    let mut long = world.question();
+    let room = 200 - sentence.chars().count() - 1;
+    let mut long = question.clone();
     long.summary = format!("{}.", "x".repeat(room));
     let refusal = world.send(long.clone()).await;
     assert_eq!(body(&refusal[0])["code"], "operator_summary_invalid");
@@ -363,6 +435,7 @@ async fn approver_list_sentence_follows_the_words_of_the_module() {
             match (owner, phrase.code.as_str()) {
                 ("callosum", "new_identity") => Some(NEW_IDENTITY.into()),
                 ("subc", "note_approvers_start_anew") => Some(SENTENCE.into()),
+                ("callosum", "show_a_code") => Some(SHOW_A_CODE.into()),
                 _ => None,
             }
         }
@@ -379,6 +452,18 @@ async fn approver_list_sentence_follows_the_words_of_the_module() {
         SENTENCE
     };
     assert_eq!(shown, format!("{NEW_IDENTITY} {sentence}"));
+
+    // These lists don't know the other sentence. The window then shows the English texts of
+    // both, and never the question without the sentence.
+    let mut question = world.place_adder();
+    question.words = Some(json!({"code":"show_a_code"}));
+    assert!(world.send(question).await.is_empty());
+    world.pushed().await;
+    assert!(
+        desk.shown()[1].contains(&format!("{SHOW_A_CODE} {ADDER_SENTENCE}")),
+        "{:?}",
+        desk.shown()
+    );
 }
 
 /// Recorded exchanges, with fixed numbers for the route that the service hands out.
@@ -390,15 +475,22 @@ pub(super) async fn samples() -> Vec<(&'static str, serde_json::Value)> {
         "refused-start-anew-with-pairing.json",
         "refused-start-anew-with-review.json",
         "refused-start-anew-from-another-module.json",
+        "place-adder-confirmed.json",
+        "refused-place-adder-with-pairing.json",
     ] {
         let desk = Desk::new(ProviderResult::Approved, true);
         let mut world = World::new(&desk).await;
         let other = world.f.module("workspace-tools", 44, "other").await;
-        let mut request = serde_json::to_value(world.question()).unwrap();
+        let question = if name.contains("place-adder") {
+            world.place_adder()
+        } else {
+            world.question()
+        };
+        let mut request = serde_json::to_value(question).unwrap();
         let mut ctx = world.devices.ctx.clone();
         match name {
             "refused-start-anew-unknown-value.json" => request["approver_list"] = json!("empty"),
-            "refused-start-anew-with-pairing.json" => {
+            "refused-start-anew-with-pairing.json" | "refused-place-adder-with-pairing.json" => {
                 request["approver_pairing"] = json!({"device_key": computer(2)});
             }
             "refused-start-anew-with-review.json" => {

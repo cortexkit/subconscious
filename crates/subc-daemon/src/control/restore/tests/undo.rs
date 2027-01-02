@@ -94,6 +94,7 @@ fn placed_and_stopped(f: &Fixture) {
                         records.modules_stopped(RUN, true)?;
                         continue;
                     }
+                    restore::Next::RetryStart(_) => unreachable!("this start has no prior answer"),
                     restore::Next::Ready(opening) => {
                         records.backup_ready(RUN, "sample-backup", &"a".repeat(64))?;
                         opening

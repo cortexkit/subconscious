@@ -99,7 +99,7 @@ fn repair(start: Start) {
     tty.expect(RISKY_FIX_PROMPT, 1);
     assert!(tty
         .read_terminal()
-        .contains("The module must be stopped before applying this fix."));
+        .contains("CortexKit stops this part for the fix and starts it again afterwards."));
     let before = module_row(&kit);
     assert_eq!(
         before["state"],
@@ -176,13 +176,14 @@ fn check_result(report: &Value, stdout: &str, should_restart: bool) {
     let result = &fixes[0];
     assert_eq!(result["result"]["outcome"], "fixed", "{result}");
     let restart = if should_restart {
-        "; restart: enabled"
+        " The part was started again."
     } else {
         ""
     };
     assert!(
-        stdout.lines().any(|line| line.trim()
-            == format!("Module fix module.failed [{MODULE}]: applied; fixed{restart}")),
+        stdout
+            .lines()
+            .any(|line| line.trim() == format!("{MODULE}: The repair worked.{restart}")),
         "{stdout}"
     );
     if !should_restart {

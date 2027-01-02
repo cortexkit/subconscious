@@ -1,8 +1,11 @@
 use super::*;
 use crate::control::approver_ops::tests::{call, register, ReadFixture};
+use crate::operator_confirm::{
+    LocalProgram, OperatorProvider, OperatorWithdraw, ProviderAnswer, ProviderResult,
+};
 use p256::ecdsa::{signature::Signer, Signature, SigningKey};
 use subc_protocol::approver::{
-    ApproverAlg, ApproverKey, ApproverKind, EndRequest, EndWhat, TakeOverRequest,
+    ApproverAlg, ApproverKey, ApproverKind, EndRequest, EndWhat, OfferRequest, TakeOverRequest,
 };
 
 const COMPUTER: &str = "0101010101010101010101010101010101010101010101010101010101010101";
@@ -70,6 +73,86 @@ async fn report(rig: &ReadFixture, plan: &str, no_room: bool) {
         "plan_digest":plan, "app":null, "unmanaged":[], "held":[], "backup_fits":!no_room,
         "updates":[{"id":"core","name":"CortexKit","from":"0.25.80","to":"0.25.81","finish":"service_restart","notes_url":null}]
     })).unwrap()).await;
+}
+
+/// The prompt of this computer: a question stays open until the test answers it.
+struct Desk {
+    asked: tokio::sync::mpsc::UnboundedSender<()>,
+    answers: std::sync::Mutex<std::sync::mpsc::Receiver<ProviderResult>>,
+}
+
+impl OperatorProvider for Desk {
+    fn prompt(
+        &self,
+        _: &str,
+        _: Box<dyn FnOnce(Arc<dyn OperatorWithdraw>) + Send>,
+    ) -> ProviderResult {
+        ProviderResult::Unavailable
+    }
+
+    fn ask(
+        &self,
+        _: &str,
+        _: Option<&LocalProgram>,
+        _: bool,
+        _: Box<dyn FnOnce(Arc<dyn OperatorWithdraw>) + Send>,
+    ) -> ProviderAnswer {
+        let _ = self.asked.send(());
+        let answer = self.answers.lock().unwrap().recv();
+        ProviderAnswer {
+            result: answer.unwrap_or(ProviderResult::Unavailable),
+            interactive: true,
+        }
+    }
+}
+
+struct Person {
+    questions: tokio::sync::mpsc::UnboundedReceiver<()>,
+    answers: std::sync::mpsc::Sender<ProviderResult>,
+}
+
+impl Person {
+    fn at(rig: &ReadFixture) -> Self {
+        let (asked, questions) = tokio::sync::mpsc::unbounded_channel();
+        let (answers, receiver) = std::sync::mpsc::channel();
+        rig.handler.forwarding.operator_confirms().configure(
+            Arc::new(Desk {
+                asked,
+                answers: std::sync::Mutex::new(receiver),
+            }),
+            Default::default(),
+        );
+        Self { questions, answers }
+    }
+
+    async fn is_asked(&mut self) -> bool {
+        tokio::time::timeout(Duration::from_secs(5), self.questions.recv())
+            .await
+            .is_ok()
+    }
+
+    async fn is_left_alone(&mut self) -> bool {
+        tokio::time::timeout(Duration::from_millis(100), self.questions.recv())
+            .await
+            .is_err()
+    }
+}
+
+/// A device that registered its key, which waits for the person.
+async fn waiting_device(rig: &ReadFixture) -> Device {
+    let device = Device::new(4);
+    let offered = rig.call(json!(OfferRequest::new(device.key()))).await;
+    assert_eq!(offered.unwrap()["result"], "waits");
+    device
+}
+
+fn state_of(rig: &ReadFixture, device: &Device) -> ListedState {
+    let list = rig.owner.read_approvers().unwrap();
+    let key = list
+        .keys
+        .values()
+        .find(|key| key.device_key.as_ref() == Some(&device.static_key));
+    key.unwrap().state
 }
 
 async fn rig() -> (ReadFixture, Device, Device) {
@@ -189,6 +272,110 @@ async fn update_consent_checks_signature_row_party_freshness_eligibility_and_pla
         rig.call(json!(a.accept(COMPUTER, PLAN, now))).await,
         Err(STALE.0.into())
     );
+}
+
+#[tokio::test]
+async fn update_consent_of_a_waiting_key_asks_once_and_the_same_approval_counts_after_the_yes() {
+    let (rig, _, _) = rig().await;
+    let device = waiting_device(&rig).await;
+    let mut person = Person::at(&rig);
+    let approval = json!(device.accept(COMPUTER, PLAN, crate::clock::wall_now_ms()));
+    let waiting = Err(WAITING.0.into());
+    assert_eq!(rig.call(approval.clone()).await, waiting);
+    assert!(person.is_asked().await);
+    assert_eq!(rig.call(approval.clone()).await, waiting);
+    assert_eq!(state_of(&rig, &device), ListedState::Waits);
+    let record = Record::load(
+        &rig.handler.consent_path().unwrap(),
+        crate::clock::wall_now_ms(),
+    )
+    .unwrap();
+    assert!(!record.devices.contains_key(&device.fingerprint));
+    // Nobody answers. The key keeps waiting, and the repeat had no question of its own.
+    person.answers.send(ProviderResult::NoPresence).unwrap();
+    assert!(person.is_left_alone().await);
+
+    assert_eq!(rig.call(approval.clone()).await, waiting);
+    assert!(person.is_asked().await);
+    person.answers.send(ProviderResult::Approved).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while state_of(&rig, &device) != ListedState::Taken {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the yes allows the key");
+    // The yes was about the key. The update needs the approval once more.
+    assert_eq!(
+        rig.call(device.start(PLAN)).await,
+        Err(NOT_ACCEPTED.0.into())
+    );
+    assert_eq!(rig.call(approval).await.unwrap()["accepted"], true);
+    assert!(person.is_left_alone().await);
+}
+
+#[tokio::test]
+async fn update_consent_that_does_not_fit_asks_nobody_about_a_waiting_key() {
+    let (rig, _, _) = rig().await;
+    let device = waiting_device(&rig).await;
+    let mut person = Person::at(&rig);
+    let now = crate::clock::wall_now_ms();
+    let good = json!(device.accept(COMPUTER, PLAN, now));
+    let with = |pointer: &str, value: &str| {
+        let mut request = good.clone();
+        *request.pointer_mut(pointer).unwrap() = json!(value);
+        request
+    };
+    let mut foreign = json!(Device::new(5).accept(COMPUTER, PLAN, now));
+    foreign["device"] = json!(device.fingerprint);
+    for (why, request, code) in [
+        (
+            "signature",
+            with("/approval/signature", "bm90LWEtc2lnbmF0dXJl"),
+            BAD_APPROVAL,
+        ),
+        ("another device's signature", foreign, BAD_APPROVAL),
+        (
+            "pairing",
+            with("/pairing_id", "earlier-pairing"),
+            NOT_APPROVER,
+        ),
+        (
+            "computer",
+            json!(device.accept(CHANGED, PLAN, now)),
+            BAD_APPROVAL,
+        ),
+        ("plan", json!(device.accept(COMPUTER, CHANGED, now)), STALE),
+        (
+            "too old",
+            json!(device.accept(COMPUTER, PLAN, now - FRESH_MS - SKEW_MS - 1)),
+            EXPIRED,
+        ),
+        (
+            "from the future",
+            json!(device.accept(COMPUTER, PLAN, now + SKEW_MS + 60_000)),
+            CLOCKS,
+        ),
+    ] {
+        assert_eq!(rig.call(request).await, Err(code.0.into()), "{why}");
+    }
+    let withdraw = WithdrawRequest::new(&device.fingerprint, PLAN);
+    rig.call(json!(withdraw.with_issued_at_ms(now.to_string())))
+        .await
+        .unwrap();
+    assert_eq!(rig.call(good).await, Err(EXPIRED.0.into()));
+
+    // The person took the key off the list.
+    rig.owner
+        .update_approvers(|store| {
+            let list = store.list_approvers(subc_control::approver::ApproverOp::List)?;
+            let id = list.keys.iter().find(|row| row.state == "waiting").unwrap();
+            store.decide_approver(&id.id, false, &list.revision)
+        })
+        .unwrap();
+    let later = json!(device.accept(COMPUTER, PLAN, now + 1));
+    assert_eq!(rig.call(later).await, Err(NOT_APPROVER.0.into()));
+    assert!(person.is_left_alone().await);
 }
 
 #[tokio::test]
@@ -654,6 +841,7 @@ fn update_consent_vectors() {
         "nothing_to_withdraw": {"request":WithdrawRequest::new(&device.fingerprint, PLAN),"reply":reply(WITHDRAW_OP,json!(WithdrawReply::new(false)))},
         "refusals":{
             "not_detached":refusal(NOT_DETACHED), "not_an_approver":refusal(NOT_APPROVER),
+            "approver_waiting":refusal(WAITING),
             "bad_approval":refusal(BAD_APPROVAL), "approval_expired":refusal(EXPIRED),
             "clocks_differ":refusal(CLOCKS),
             "not_accepted":refusal(NOT_ACCEPTED), "plan_stale":refusal(STALE),

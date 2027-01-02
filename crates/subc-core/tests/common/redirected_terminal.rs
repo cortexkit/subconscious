@@ -135,6 +135,21 @@ impl Tty {
             .map(|pid| pid.as_raw_pid() as u32)
     }
 
+    /// Whether the terminal shows what is typed. It doesn't while a password is read.
+    #[cfg(target_os = "linux")]
+    pub(super) fn shows_typing(&self) -> bool {
+        let name = self.master.as_ref().unwrap().tty_name().unwrap();
+        let output = Command::new("stty")
+            .arg("-F")
+            .arg(name)
+            .arg("-a")
+            .output()
+            .unwrap();
+        text(&output.stdout)
+            .split_whitespace()
+            .any(|word| word == "echo")
+    }
+
     pub(super) fn interrupt(&mut self) {
         #[cfg(unix)]
         self.signal(Signal::INT);

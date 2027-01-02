@@ -815,6 +815,11 @@
       ]
     },
     {
+      "code": "note_approvers_place_adder",
+      "as": "sentence",
+      "about": "The service adds this to the question of Connected Devices before it shows a code with which another computer or phone can add this computer. The device that uses the code may then approve what this computer asks for. One whole sentence, which follows the question in the same window."
+    },
+    {
       "code": "note_approvers_start_anew",
       "as": "sentence",
       "about": "The service adds this to the question of Connected Devices whose yes also empties the list of approving devices on this computer. One whole sentence, which follows the question in the same window."

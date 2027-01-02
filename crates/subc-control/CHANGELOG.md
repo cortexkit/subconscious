@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.52.47
+
+- `WAITING_FOR_VAULT`, the notice of a restore that waits for the Credential Vault.
+
 ## 0.52.46
 
 - `app.open` can request `after_exit` and report that the running copy will be reopened after it exits.

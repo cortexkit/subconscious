@@ -246,6 +246,9 @@ impl Rig {
             place(fixture, binary);
             let stands_in = matches!(*name, "engram" | "callosum");
             let mut entry = json!({"program": self.program(binary), "args": [], "enabled": true});
+            if *name == "claustrum" {
+                entry["health"] = json!({"cadence_ms": 250});
+            }
             if ["copier", "keeper"].contains(name) {
                 // As Setup writes it. Their second connection then proves itself.
                 entry["registration_channel"] = true.into();
@@ -1131,8 +1134,17 @@ fn a_refusal_in_any_phase_leaves_that_module_as_it_was() {
             String::from_utf8_lossy(&refused.stderr)
         );
         if phase == "source" {
-            assert!(stdout.contains("could not verify the prepared backup files"));
+            assert!(stdout.contains(&format!(
+                "\n  {module}: CortexKit could not verify the prepared backup files"
+            )));
         }
+        // `mover` comes after `copier`. A refused first look at this computer ends it all.
+        assert_eq!(
+            stdout.contains("\n  Not tried because of that: mover.\n"),
+            module == "copier",
+            "{}: {stdout}",
+            rig.case
+        );
         rig.unflag(&flag);
         let run = rig.status().await;
         let left_out = |part: &str| {
@@ -1609,6 +1621,7 @@ async fn the_plan_names_the_lost_computer_and_the_restore_works_after_it_is_remo
     let questions = rig.questions();
     assert_eq!(questions.len(), 1);
     assert!(questions[0].starts_with("Bring back the backup of "));
+    assert!(questions[0].contains("? 4 parts come back."));
     assert!(!questions[0].contains("Study"));
     rig.see_through(false).await;
     assert_eq!(rig.files(), restored());
@@ -1620,11 +1633,32 @@ async fn restore_undo_names_the_backup_without_using_its_unconfirmed_name_in_the
     rig.backup_computer("22222222222222222222222222222222", '2');
     rig.start_service().await;
     rig.ready_for_restore().await;
-    assert!(rig.ck(&["--backup", BACKUP]).status.success());
+    let started = rig.ck(&["--backup", BACKUP]);
+    assert!(started.status.success());
     let status = rig.status().await;
     assert_eq!(status.lost.name, "Study");
     assert!(!status.lost_removed);
-    assert!(!rig.questions()[0].contains("Study"));
+    let question = &rig.questions()[0];
+    assert!(!question.contains("Study"));
+    // The terminal says the name instead, at the top of the plan and right above the question.
+    let when = question
+        .strip_prefix("Bring back the backup of ")
+        .and_then(|rest| rest.split_once(", onto this computer? "))
+        .unwrap()
+        .0;
+    let text = String::from_utf8_lossy(&started.stdout);
+    assert!(text.starts_with(&format!(
+        "Bring back the backup of Study from {when}, onto this computer\n"
+    )));
+    let (plan, _) = text
+        .split_once("CortexKit is bringing the backup back.")
+        .unwrap();
+    assert!(
+        plan.ends_with(&format!(
+            "\nNext, confirm that the backup of Study from {when}, comes back onto this computer.\n"
+        )),
+        "{text}"
+    );
     assert!(rig.ck(&["--undo", &status.run]).status.success());
     assert!(rig.questions()[1].starts_with("Take back the restore of “Study” from "));
 }
@@ -1824,6 +1858,209 @@ async fn restore_blocks_upgrade_and_undo_before_questions_and_uninstall_names_st
 
 const RECOVERY_QUESTION: &str = "Type the 24 words of your recovery key.";
 
+const VAULT_WAIT: &str = "The Credential Vault is locked. Enter its password with `ck auth unlock`. The restore then goes on by itself.";
+
+async fn vault_run_status(rig: &Rig, ready: impl Fn(&Value) -> bool) -> Value {
+    let service = rig.service().await;
+    let deadline = Instant::now() + LIMIT;
+    loop {
+        let run = service.restore_status().await.unwrap()["run"].clone();
+        if ready(&run) {
+            return run;
+        }
+        assert!(
+            run.is_null() || run["state"] == "running",
+            "unexpected outcome: {run}"
+        );
+        assert!(Instant::now() < deadline, "last run status: {run}");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+async fn vault_health_is(rig: &Rig, reason: Option<&str>) {
+    let service = rig.service().await;
+    let deadline = Instant::now() + LIMIT;
+    loop {
+        let reports = service.supervisor_health_reports().await.unwrap();
+        if reports.into_modules().iter().any(|module| {
+            let entry = module.entry();
+            entry.module_id == "claustrum"
+                && entry.last_probe_ms.is_some()
+                && entry
+                    .metrics
+                    .as_ref()
+                    .and_then(|metrics| metrics["locked"].as_str())
+                    == reason
+        }) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "vault never reported {reason:?}");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+fn waiting_for_vault(run: &Value) -> bool {
+    run["notice"] == WAITING_FOR_VAULT
+}
+
+fn assert_no_restore_refusal(run: &Value) {
+    assert!(run["causes"].as_array().is_none_or(Vec::is_empty), "{run}");
+    for module in run["modules"].as_array().unwrap() {
+        assert!(
+            module["causes"].as_array().is_none_or(Vec::is_empty),
+            "{module}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn restore_waits_for_vault_past_silence_and_a_service_restart() {
+    let mut rig = Rig::install_with_vault(true);
+    let silence_ms = 3000;
+    rig.patience = Some(silence_ms);
+    rig.flag("locked-health-claustrum", "password_needed");
+    let before = rig.files();
+    rig.start_service().await;
+    vault_health_is(&rig, Some("password_needed")).await;
+    let _shown = rig.show(&["--backup", BACKUP]);
+    let wait = vault_run_status(&rig, waiting_for_vault).await;
+    assert_eq!(wait["summary"], VAULT_WAIT);
+    assert!(wait["step"].is_null(), "no step was opened: {wait}");
+    rig.wait_for_fixture_output("ck.log", VAULT_WAIT).await;
+    tokio::time::sleep(Duration::from_millis(silence_ms + 500)).await;
+    let status = rig.service().await.restore_status().await.unwrap();
+    assert!(waiting_for_vault(&status["run"]));
+    assert_eq!(status["run"]["alive"], true);
+    assert_eq!(rig.files(), before);
+
+    rig.kill_service();
+    rig.start_service().await;
+    let after_boot = vault_run_status(&rig, waiting_for_vault).await;
+    assert_eq!(after_boot["run"], wait["run"]);
+    assert_eq!(rig.files(), before);
+    rig.unflag("locked-health-claustrum");
+    let done = vault_run_status(&rig, |run| run["state"] == "done").await;
+    assert_no_restore_refusal(&done);
+    assert_eq!(rig.files(), restored());
+}
+
+#[tokio::test]
+async fn restore_waits_for_vault_but_can_stop_while_the_login_keyring_is_locked() {
+    let mut rig = Rig::install_with_vault(true);
+    rig.flag("locked-health-claustrum", "keyring_locked");
+    let before = rig.files();
+    rig.start_service().await;
+    vault_health_is(&rig, Some("keyring_locked")).await;
+    let _shown = rig.show(&["--backup", BACKUP]);
+    let wait = vault_run_status(&rig, waiting_for_vault).await;
+    assert_eq!(
+        wait["summary"],
+        "The login keyring isn't open yet. The restore goes on by itself when the vault is open."
+    );
+    let id = wait["run"].as_str().unwrap();
+    let stop = rig.ck(&["--stop", id]);
+    assert!(stop.status.success());
+    assert!(String::from_utf8_lossy(&stop.stdout)
+        .contains("The restore stopped while the Credential Vault was locked."));
+    let stopped = vault_run_status(&rig, |run| run["state"] == "stopped").await;
+    assert_no_restore_refusal(&stopped);
+    assert_eq!(rig.files(), before);
+}
+
+#[tokio::test]
+async fn restore_waits_for_vault_and_retries_a_refused_start() {
+    let mut rig = Rig::install_with_vault(true);
+    rig.flag("park-start-copier", "");
+    rig.start_service().await;
+    let (_shown, run) = rig.begin_until("copier", Phase::Start).await;
+    rig.wait_for_fixture_output("fixture/log", r#""at":"parked""#)
+        .await;
+    rig.flag("locked-health-claustrum", "password_needed");
+    vault_health_is(&rig, Some("password_needed")).await;
+    rig.unflag("park-start-copier");
+    rig.wait_for_fixture_output("fixture/log", r#""at":"vault-locked""#)
+        .await;
+    let wait = vault_run_status(&rig, waiting_for_vault).await;
+    assert_eq!(wait["run"], run);
+    assert_no_restore_refusal(&wait);
+    assert!(rig
+        .data("copier")
+        .join(cortexkit_restore::folder::REFUSED_NAME)
+        .is_file());
+
+    rig.unflag("locked-health-claustrum");
+    let done = vault_run_status(&rig, |run| run["state"] == "done").await;
+    assert_no_restore_refusal(&done);
+    assert_eq!(rig.files(), restored());
+    assert_eq!(fixture_steps(&rig, "copier", "run", "begin"), 3);
+    assert_eq!(fixture_steps(&rig, "copier", "taken-over", "end"), 1);
+}
+
+#[tokio::test]
+async fn restore_waits_for_vault_before_releasing_an_open_start_at_boot() {
+    let mut rig = Rig::install_with_vault(true);
+    rig.flag("park-start-copier", "");
+    rig.start_service().await;
+    let (_shown, id) = rig.begin_until("copier", Phase::Start).await;
+    rig.wait_for_fixture_output("fixture/log", r#""at":"parked""#)
+        .await;
+    assert_eq!(fixture_steps(&rig, "copier", "run", "begin"), 2);
+    rig.kill_service();
+    rig.flag("locked-health-claustrum", "password_needed");
+    rig.unflag("park-start-copier");
+    rig.start_service().await;
+
+    let wait = vault_run_status(&rig, waiting_for_vault).await;
+    assert_eq!(wait["run"], id);
+    assert_no_restore_refusal(&wait);
+    assert_eq!(fixture_steps(&rig, "copier", "run", "begin"), 2);
+    rig.unflag("locked-health-claustrum");
+    let done = vault_run_status(&rig, |run| run["state"] == "done").await;
+    assert_no_restore_refusal(&done);
+    assert_eq!(rig.files(), restored());
+    assert_eq!(fixture_steps(&rig, "copier", "run", "begin"), 3);
+}
+
+#[tokio::test]
+async fn restore_waits_for_vault_only_on_forward_steps_not_undo() {
+    let mut rig = Rig::install_with_vault(true);
+    let before = rig.files();
+    rig.start_service().await;
+    vault_health_is(&rig, None).await;
+    assert!(rig.ck(&["--backup", BACKUP]).status.success());
+    let done = rig.status().await;
+    rig.flag("locked-health-claustrum", "password_needed");
+    vault_health_is(&rig, Some("password_needed")).await;
+    assert!(rig.ck(&["--undo", &done.run]).status.success());
+    assert_eq!(rig.files(), taken_back(before));
+    assert_eq!(fixture_steps(&rig, "copier", "start", "vault-locked"), 0);
+}
+
+#[tokio::test]
+async fn restore_waits_for_vault_does_not_hide_a_start_failure_with_an_open_vault() {
+    let mut rig = Rig::install_with_vault(true);
+    rig.flag("refuse-start-copier", "");
+    rig.start_service().await;
+    vault_health_is(&rig, None).await;
+    let output = rig.ck(&["--backup", BACKUP]);
+    assert_eq!(output.status.code(), Some(1));
+    let run = rig.status().await;
+    assert_eq!(run.state, RestoreStatusState::Partial);
+    let copier = run
+        .modules
+        .iter()
+        .find(|row| row.module == "copier")
+        .unwrap();
+    assert!(copier
+        .causes
+        .as_ref()
+        .unwrap()
+        .as_slice()
+        .iter()
+        .any(|cause| cause.code == "fixture_refused"));
+    assert_eq!(fixture_steps(&rig, "copier", "taken-over", "end"), 0);
+}
+
 #[tokio::test]
 async fn restore_vault_without_recovery_has_no_line_and_later_parts_finish() {
     restore_vault_without_recovery(false).await;
@@ -1959,7 +2196,7 @@ async fn restore_status_shows_empty_running_stopped_and_finished_without_changin
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     let stopped = check(&["--status"]);
-    assert!(stopped.contains("The test asked for this refusal."));
+    assert!(stopped.contains("  mover: The test asked for this refusal.\n"));
     assert!(!stopped.contains("fixture_refused"));
     assert!(stopped.contains(&format!("ck restore --continue {run}")));
     assert!(stopped.contains(&format!("ck restore --undo {run}")));

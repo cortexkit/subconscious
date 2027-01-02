@@ -204,6 +204,24 @@ the same again; what is done already isn't repeated. Meanwhile `ckbus.hub_identi
 answers `not_ready`, never the old pin, because Callosum tells every other computer the first
 pin it gets. `fed.hub_setup` and `fed.hub_setup_error` in health say what the hub waits for.
 
+After a restore or undo, the store module can also ask to make the hub new. The
+hub row must name this computer, and no other computer may have a login. An
+expired login still counts; a removed one does not. A row pinned to an earlier
+hub during a return must settle first. ck-bus saves the request before answering
+and rechecks the row and logins before moving any streams. If they no longer
+allow the request, ck-bus drops it without moving the streams or changing the id.
+It waits for a locked or unreachable vault. It refuses a vault that does not
+support TLS rotation.
+
+The requested renewal uses the same steps and keeps the same inboxes, ports,
+accounts and revocations. It leaves behind both the recorded TLS key and the
+vault's key when work starts. A restore may have placed the lost computer's key
+in the vault, and its id must not be used for the empty hub. A restart picks up
+the saved work without repeating a rotation. When the new hub comes online,
+ck-bus asks the service once for a planned restart so Connected Devices reads
+the new id. If the service doesn't schedule it, ck-bus logs a warning and keeps
+running.
+
 ## Constraints
 
 Evidence currency and citation form. Every citation is a repository-relative path plus
@@ -619,7 +637,8 @@ Credentials (design D; foundation amendment `48c83a68e`, `0eb12229f`, `b9e827c69
     a generation. `linked` is true only for a live leaf link to the current hub; the
     old link does not count during a move. `state` is the same as `fed.hub_state`.
     A local command can read it as a `Direct` caller, and Connected Devices as
-    `reserved:callosum` (from 0.13.116 on also for itself). A peer computer can read it
+    `reserved:callosum` (from 0.13.116 on also for itself). Fonsos and Projects can read it
+    as `reserved:entorhinal` from 0.13.125 on, without `hub_setup_error`. A peer computer can read it
     through `reserved:callosum` when the daemon stamps the route's harness with a
     `fed-computer:` prefix to identify a forwarded computer call. When a hub answers a
     computer it issued a leaf credential to, the answer also has `leaf_grant_digest`, the
@@ -645,6 +664,17 @@ Credentials (design D; foundation amendment `48c83a68e`, `0eb12229f`, `b9e827c69
     earlier ck-bus). It answers the retryable `not_ready` while the hub is being made new,
     and `hub_record_unreadable` if the record is damaged. A ck-bus before 0.13.116 doesn't
     have it.
+  - `ckbus.hub_renew {"request_key":"…","expected_hub_id":"<64 lowercase hex>","reason":"restored"}`
+    is only for `reserved:entorhinal`. ck-bus advertises `bus-hub-renew/v1`.
+    The key must be 1–128 printable ASCII characters. The reason is `restored` or
+    `restore_undone` and is only logged. The pin must be the one from
+    `ckbus.hub_identity_read`. The answer is `{"state":"renewing"}` once the
+    request is saved. Retry with the same key: the last finished request returns
+    `{"state":"renewed","hub_id":"…"}` even after a restart. Another key while
+    work is pending gets retryable `hub_renewing`. An unknown view or a return
+    still in progress gets retryable `not_ready`. The other refusals are
+    `hub_elsewhere`, `hub_in_use`, `hub_changed` (with the current pin in
+    `detail.hub_id`) and `vault_too_old`.
   - <a id="shared-memory-change-over"></a>**Shared-memory change-over.** ck-bus advertises
     `hub-memory-box/v1` and serves `ckbus.hub_memory` only to `reserved:magic-context`.
     `{}` reads the state of this computer's hub. `{"step":"change_over"}` starts or

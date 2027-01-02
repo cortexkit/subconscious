@@ -60,6 +60,8 @@ pub const OWN_HUB_READ_OP: &str = "ckbus.own_hub_read";
 pub const HUB_LEAF_ISSUE_OP: &str = "ckbus.hub_leaf_issue";
 pub const HUB_STATUS_OP: &str = "ckbus.hub_status";
 pub const HUB_MEMORY_OP: &str = "ckbus.hub_memory";
+pub const HUB_RENEW_OP: &str = "ckbus.hub_renew";
+pub const HUB_RENEW_CAPABILITY: &str = "bus-hub-renew/v1";
 
 /// The role a module declares its peer shares under.
 pub const PEER_SHARING_ROLE: &str = "peer-sharing/v1";

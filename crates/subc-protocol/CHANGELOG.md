@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.40.35
+
+- `approver.place` (`PlaceRequest`): after a computer was added with a code, Connected Devices names the device that added it, so that this device's first key may approve there.
+- `approver_list: "place_adder"` in `operator.confirm`, for services that advertise `approver-list-place-adder/v1`: a person allows that beforehand, when the computer shows the code.
+- `added_by` in `approver.offer`: the computer that vouches for an app whose key is offered.
+
 ## 0.40.34
 
 - Add the `update-consent/v1` capability and optional `issued_at_ms` on `updates.withdraw`, so a withdrawal can precede its approval.

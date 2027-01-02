@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.52.57
+
+- `terminal_confirm::while_program_asks` lets "Verify it's you" ask in this terminal about a program that the command starts, when that program asks polkit itself. Only on Linux; elsewhere it just runs the program.
+- Connected Devices can tell the service which device added this computer with a code (`approver_place`, `supports_approver_place`), ask the person for that beforehand (`OperatorQuestion::place_adder`, `supports_approver_list_place_adder`), and name the computer that vouches for an app (`approver_offer_added_by`).
+
 ## 0.52.56
 
 - `SubcConsumer::app_open_after_exit` lets the running app ask the service to open it again after it exits.

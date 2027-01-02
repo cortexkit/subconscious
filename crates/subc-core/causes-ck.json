@@ -382,7 +382,7 @@
     {
       "code": "data_on_other_disk",
       "group": "disk",
-      "about": "A module's data is on a different disk and cannot be moved to its undo folder.",
+      "about": "This part's data is on a different disk and cannot be moved to its undo folder.",
       "values": [
         {
           "name": "module",
@@ -399,7 +399,7 @@
     {
       "code": "delete_last_backup",
       "group": "settings",
-      "about": "The person can delete the lost computer's last backup when they no longer need it.",
+      "about": "When you no longer need the old computer's last backup, delete it: open Backup and Restore in Alfonso.",
       "values": [
         {
           "name": "computer",
@@ -480,7 +480,7 @@
     {
       "code": "download_models",
       "group": "settings",
-      "about": "A local model for enabled search or speech is not on this computer."
+      "about": "Search or voice messages need a local model that isn't on this computer. Run ck setup to download it."
     },
     {
       "code": "download_timed_out",
@@ -915,7 +915,7 @@
     {
       "code": "interrupted",
       "group": "other",
-      "about": "The worker ended while placing a module's data."
+      "about": "The restore was cut off while it placed this part's data."
     },
     {
       "code": "issue_no_targets",
@@ -1018,7 +1018,7 @@
     {
       "code": "look_at_permissions",
       "group": "permission",
-      "about": "The person needs to review permissions on the new computer."
+      "about": "Look at the permissions on this computer, and give the ones again that you still want: open Permissions in Alfonso."
     },
     {
       "code": "loss_changed",
@@ -1296,7 +1296,7 @@
     {
       "code": "module_restore_failed",
       "group": "defect",
-      "about": "A module's restore program did not return a valid answer."
+      "about": "This part's restore program did not return a valid answer."
     },
     {
       "code": "module_setting_invalid",
@@ -1386,7 +1386,7 @@
     {
       "code": "module_start_failed",
       "group": "defect",
-      "about": "A module failed when starting with the backup's data."
+      "about": "This part failed when starting with the backup's data."
     },
     {
       "code": "module_starting",
@@ -1554,7 +1554,7 @@
     {
       "code": "new_recovery_key",
       "group": "settings",
-      "about": "The person needs to set a new recovery key."
+      "about": "Make a new recovery key: open Sign-ins & keys in Alfonso."
     },
     {
       "code": "new_version_not_proved",
@@ -1731,7 +1731,7 @@
     {
       "code": "pair_phone",
       "group": "sign_in",
-      "about": "The person needs to pair a phone with this computer."
+      "about": "If you use Alfonso on a phone, pair the phone with this computer: run ck callosum pair --qr here, then scan the code with the phone."
     },
     {
       "code": "pair_with_hub",
@@ -2126,7 +2126,7 @@
     {
       "code": "remove_lost_computer",
       "group": "sign_in",
-      "about": "The backup does not say which computer it came from, so the person may have to remove the old computer from the account."
+      "about": "The backup doesn't say which computer it is from. If you no longer use the old computer, remove it from your account: open Computers in Alfonso, or run ck account devices remove."
     },
     {
       "code": "remove_lost_unavailable",
@@ -2480,7 +2480,7 @@
     {
       "code": "start_timed_out",
       "group": "wait",
-      "about": "The module did not finish starting with the restored data."
+      "about": "This part did not finish starting with the restored data."
     },
     {
       "code": "status_unread",
@@ -2503,7 +2503,7 @@
     {
       "code": "still_writing",
       "group": "wait",
-      "about": "A module's program from an earlier attempt still changes its data."
+      "about": "This part's program from an earlier attempt still changes its data."
     },
     {
       "code": "system_too_old",
@@ -2818,7 +2818,7 @@
     {
       "code": "update_required",
       "group": "update",
-      "about": "An installed module is too old for a format in the backup."
+      "about": "An installed part is too old for a format in the backup."
     },
     {
       "code": "update_run_not_found",

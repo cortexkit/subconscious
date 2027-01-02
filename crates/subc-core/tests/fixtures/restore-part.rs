@@ -1024,7 +1024,15 @@ impl ModuleHandler for Shared {
     }
 
     async fn health(&self) -> HealthReport {
-        HealthReport::ok()
+        let mut report = HealthReport::ok();
+        if self.0.name == "claustrum" {
+            if let Some(reason) = flag("locked", "health", "claustrum") {
+                report.status = subc_protocol::session::HealthStatus::Degraded;
+                report.summary = Some("The login keyring isn't open yet.".into());
+                report.metrics = Some(json!({"locked": reason.trim()}));
+            }
+        }
+        report
     }
 }
 
@@ -1037,8 +1045,21 @@ async fn take_over(module: &str) {
     let Ok(Some(restored)) = Restored::take(data(module)) else {
         return;
     };
+    if flag("park", "start", module).is_some() {
+        log(module, "start", "parked");
+        while flag("park", "start", module).is_some() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
     let refused = data(module).join(cortexkit_restore::folder::REFUSED_NAME);
     if refused.exists() || flag("stuck", "start", module).is_some() {
+        return;
+    }
+    if flag("locked", "health", "claustrum").is_some() {
+        restored
+            .refuse_with(&Refusal::new("module_start_failed"))
+            .unwrap();
+        log(module, "start", "vault-locked");
         return;
     }
     if flag("refuse", "start", module).is_some() {

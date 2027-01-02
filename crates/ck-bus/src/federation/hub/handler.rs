@@ -11,6 +11,7 @@ use std::{
 };
 
 use async_trait::async_trait;
+use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use subc_client_rs::{
     BindDecision, HandlerOutcome, ModuleHandle, ModuleHandler, RequestCtx, ResumeRefused,
@@ -26,10 +27,13 @@ use subc_protocol::{
 };
 
 use super::{
-    area::{HubArea, MemoryStep, Refusal, MEMORY_NOT_READY},
+    area::{
+        HubArea, MemoryStep, Refusal, RenewRefusal, RenewReply, RenewRequest, MEMORY_NOT_READY,
+    },
     hub_share, issue_code, tls_code, CALLOSUM_MODULE, FED_COMPUTER_HARNESS_PREFIX,
-    HUB_IDENTITY_READ_OP, HUB_LEAF_ISSUE_OP, HUB_MEMORY_OP, HUB_PORT_TAKEN_OP, HUB_SERVER_MODULE,
-    HUB_SERVER_WATCH_OP, HUB_STATUS_OP, HUB_TLS_SIGN_OP, OWN_HUB_READ_OP, PEER_SHARING_ROLE,
+    HUB_IDENTITY_READ_OP, HUB_LEAF_ISSUE_OP, HUB_MEMORY_OP, HUB_PORT_TAKEN_OP,
+    HUB_RENEW_CAPABILITY, HUB_RENEW_OP, HUB_SERVER_MODULE, HUB_SERVER_WATCH_OP, HUB_STATUS_OP,
+    HUB_TLS_SIGN_OP, OWN_HUB_READ_OP, PEER_SHARING_ROLE,
 };
 use crate::federation::leaf::{
     area::{log_event, LeafArea},
@@ -43,6 +47,7 @@ const HUB_IDENTITY_NOT_READY: &str = "not_ready";
 const OWN_HUB_UNREADABLE: &str = "hub_record_unreadable";
 /// The view and record normally load within a second of a start.
 const HUB_IDENTITY_RETRY_AFTER_MS: u64 = 1_000;
+const FONSOS_MODULE: &str = "entorhinal";
 
 /// Who opened a route: the daemon's principal and the opener's harness.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,6 +88,10 @@ pub fn advertise(mut manifest: ModuleManifest) -> ModuleManifest {
                 ),
                 (HUB_STATUS_OP, "the selected hub and its leaf link state"),
                 (
+                    HUB_RENEW_OP,
+                    "make a hub with no other computer logins new, for reserved:entorhinal",
+                ),
+                (
                     HUB_MEMORY_OP,
                     "manage the shared-memory streams, for reserved:magic-context",
                 ),
@@ -103,7 +112,7 @@ pub fn advertise(mut manifest: ModuleManifest) -> ModuleManifest {
             must_never_reach: Vec::new(),
         })
         .provides
-        .push("hub-memory-box/v1".into());
+        .extend(["hub-memory-box/v1".into(), HUB_RENEW_CAPABILITY.into()]);
     manifest
         .operation_delivery
         .insert(HUB_SERVER_WATCH_OP.to_string(), OperationDelivery::WATCH);
@@ -164,6 +173,9 @@ pub async fn answer(
             }
             Some(serve_watch(area, ctx).await)
         }
+        // Parse the original bytes for renewal. Parsing into a Value first would silently
+        // collapse duplicate members, including duplicate expected hub ids.
+        HUB_RENEW_OP => Some(renew_answer(area, caller, body).await),
         _ => query(area, leaf, caller, &request).await,
     }
 }
@@ -191,18 +203,21 @@ fn refuse(caller: Option<&Caller>, method: &str, who: &str) -> Option<HandlerOut
 fn status(area: &HubArea, leaf: &LeafArea, caller: Option<&Caller>) -> Option<HandlerOutcome> {
     let callosum =
         caller.is_some_and(|caller| reserved(caller.principal.as_ref(), CALLOSUM_MODULE));
+    // Fonsos and Projects asks which hub this computer has chosen, also while that hub
+    // can't be reached.
+    let fonsos = caller.is_some_and(|caller| reserved(caller.principal.as_ref(), FONSOS_MODULE));
     let direct = caller.is_some_and(|caller| matches!(caller.principal, Some(Principal::Direct)));
-    if !direct && !callosum {
+    if !direct && !callosum && !fonsos {
         return refuse(
             caller,
             HUB_STATUS_OP,
-            "a direct caller or reserved:callosum",
+            "a direct caller, reserved:callosum or reserved:entorhinal",
         );
     }
     let mut status = leaf.hub_status().to_json();
     let for_another_computer = caller
         .is_some_and(|caller| callosum && caller.harness.starts_with(FED_COMPUTER_HARNESS_PREFIX));
-    if !for_another_computer {
+    if !for_another_computer && !fonsos {
         if let Some(error) = area.setup_failure() {
             status["hub_setup_error"] = json!(error);
         }
@@ -222,6 +237,79 @@ fn not_ready() -> HandlerOutcome {
                   a new key first; try again shortly"
             .to_string(),
         detail: json!({ "retry_after_ms": HUB_IDENTITY_RETRY_AFTER_MS }),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RenewEnvelope {
+    method: String,
+    params: RenewRequest,
+}
+
+pub(crate) async fn renew_answer(
+    area: &HubArea,
+    caller: Option<&Caller>,
+    body: &[u8],
+) -> HandlerOutcome {
+    hub_renew(area, caller, || serde_json::from_slice(body).ok()).await
+}
+
+async fn hub_renew(
+    area: &HubArea,
+    caller: Option<&Caller>,
+    parse: impl FnOnce() -> Option<RenewEnvelope>,
+) -> HandlerOutcome {
+    let refused = |code: &str, outcome| {
+        log_event(
+            "ckbus.federation.hub_renew_refused",
+            json!({ "code": code }),
+        );
+        outcome
+    };
+    if !reserved(
+        caller.and_then(|caller| caller.principal.as_ref()),
+        FONSOS_MODULE,
+    ) {
+        return refused(
+            issue_code::NOT_ADMITTED,
+            error(
+                issue_code::NOT_ADMITTED,
+                format!("{HUB_RENEW_OP} answers only reserved:{FONSOS_MODULE}"),
+            ),
+        );
+    }
+    let Some(request) =
+        parse().filter(|request| request.method == HUB_RENEW_OP && request.params.valid())
+    else {
+        return refused(issue_code::BAD_REQUEST, error(issue_code::BAD_REQUEST,
+            "ckbus.hub_renew requires a printable request_key, a lowercase hub pin and a restore reason"));
+    };
+    match area.request_renewal(request.params).await {
+        Ok(RenewReply::Renewing) => answer_json(json!({ "state": "renewing" })),
+        Ok(RenewReply::Renewed(id)) => answer_json(json!({ "state": "renewed", "hub_id": id })),
+        Err(refusal) => {
+            let code = refusal.code();
+            let outcome = match refusal {
+                RenewRefusal::NotReady => not_ready(),
+                RenewRefusal::Renewing => HandlerOutcome::ErrorWithDetail {
+                    code: code.into(),
+                    message: "another hub renewal is in progress; try again shortly".into(),
+                    detail: json!({ "retry_after_ms": HUB_IDENTITY_RETRY_AFTER_MS }),
+                },
+                RenewRefusal::Elsewhere => error(code, "the hub row does not name this computer"),
+                RenewRefusal::InUse => error(code, "another computer has a login for this hub"),
+                RenewRefusal::Changed(hub_id) => HandlerOutcome::ErrorWithDetail {
+                    code: code.into(),
+                    message: "the hub id has changed".into(),
+                    detail: json!({ "hub_id": hub_id }),
+                },
+                RenewRefusal::VaultTooOld => {
+                    error(code, "the vault does not support hub TLS rotation")
+                }
+            };
+            refused(code, outcome)
+        }
     }
 }
 
@@ -280,6 +368,12 @@ pub async fn query(
     match method {
         HUB_STATUS_OP => status(area, leaf, caller),
         HUB_MEMORY_OP => hub_memory(area, caller, params).await,
+        HUB_RENEW_OP => Some(
+            hub_renew(area, caller, || {
+                serde_json::from_value(request.clone()).ok()
+            })
+            .await,
+        ),
         HUB_TLS_SIGN_OP => {
             if !reserved(principal, HUB_SERVER_MODULE) {
                 return not_admitted("reserved:nats-hub");

@@ -229,7 +229,7 @@
           "run": "rr_9da95001c17845e88500869270afb3aa",
           "started_at_ms": 1798289999000,
           "state": "partial",
-          "summary": "Some modules weren't brought back."
+          "summary": "Some parts didn't come back."
         }
       }
     },

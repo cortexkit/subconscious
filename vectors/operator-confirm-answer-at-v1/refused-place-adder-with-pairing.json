@@ -1,0 +1,20 @@
+{
+  "question": null,
+  "reply": {
+    "body": {
+      "code": "invalid_control_body",
+      "message": "operator confirmation refused"
+    },
+    "type": "ERROR"
+  },
+  "request": {
+    "approver_list": "place_adder",
+    "approver_pairing": {
+      "device_key": "0202020202020202020202020202020202020202020202020202020202020202"
+    },
+    "op": "operator.confirm",
+    "route_channel": 3,
+    "route_epoch": 1,
+    "summary": "Show a code to add this computer?"
+  }
+}

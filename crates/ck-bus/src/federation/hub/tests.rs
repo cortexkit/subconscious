@@ -1332,7 +1332,7 @@ async fn each_op_answers_only_its_admitted_caller() {
 }
 
 #[tokio::test]
-async fn hub_status_answers_only_direct_callers_and_callosum() {
+async fn hub_status_answers_only_direct_callers_callosum_and_entorhinal() {
     let fixture = Fixture::new();
     let request = json!({"method": "ckbus.hub_status", "params": {}});
     let (leaf, _store_dir) = crate::federation::leaf::tests::test_area();
@@ -1342,6 +1342,7 @@ async fn hub_status_answers_only_direct_callers_and_callosum() {
         caller(Some(Principal::Direct), "ck"),
         caller(reserved("callosum"), "callosum"),
         caller(reserved("callosum"), &fed),
+        caller(reserved("entorhinal"), "entorhinal"),
     ] {
         let Some(HandlerOutcome::Response(body)) =
             query(&fixture.area, &leaf, Some(&admitted), &request).await

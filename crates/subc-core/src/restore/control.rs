@@ -2,6 +2,7 @@
 
 use std::{collections::BTreeMap, time::Duration};
 
+use serde_json::Value;
 use subc_client_rs::{CallError, SubcConsumer};
 use subc_control::restore::{
     Cause, RestoreDoneRequest, RestoreDoneResult, RestoreNext, RestoreNextRequest,
@@ -24,7 +25,7 @@ pub(super) fn explain(error: CallError) -> Refusal {
     let body = error_body(&error);
     let code = body.map_or("service_unavailable", |body| body.code.as_str());
     let detail = body.and_then(|body| body.detail.as_ref());
-    Refusal::new(code, match code {
+    let mut refusal = Refusal::new(code, match code {
         "operator_declined" => "The restore wasn't approved. Nothing has changed.",
         "plan_not_confirmed" if detail.is_some_and(|detail| detail["module"] == "callosum") => "Connected Devices hasn't sent your account's list of computers yet. Try again.",
         "plan_not_confirmed" => "CortexKit couldn't confirm the backup or the computers in your account. Make a new restore plan.",
@@ -35,7 +36,39 @@ pub(super) fn explain(error: CallError) -> Refusal {
         "review_too_long" => "This restore would delete more here than one question can show. Delete some of it yourself first.",
         "service_unavailable" => "CortexKit could not check what the service recorded. Check the restore's status before trying again.",
         _ => "The service didn't let CortexKit do the next restore step. Check the restore's status before trying again.",
-    }).with_causes_from(detail)
+    }).with_causes_from(detail);
+    if let Some(said) = about_parts(code, detail) {
+        refusal.message = said.into();
+    }
+    refusal
+}
+
+/// The refusals of a plan that name parts. `None` if this one names none.
+fn about_parts(code: &str, detail: Option<&Value>) -> Option<String> {
+    let parts = |member: &str| -> Option<String> {
+        let ids: Vec<_> = match &detail?[member] {
+            Value::String(id) => vec![id.as_str()],
+            Value::Array(ids) => ids.iter().filter_map(Value::as_str).collect(),
+            _ => return None,
+        };
+        let names: Vec<_> = ids.into_iter().map(super::cli::part).collect();
+        (!names.is_empty()).then(|| names.join(", "))
+    };
+    Some(match code {
+        "plan_not_genuine" => format!(
+            "The plan doesn't fit the version of {} that is installed here. Nothing has changed. Update this computer with `ck upgrade`, then make a new plan.",
+            parts("module")?
+        ),
+        "not_installed" => format!(
+            "The backup needs parts that aren't installed here: {}. Nothing has changed. Install them with `ck setup --choose`, then make a new plan.",
+            parts("modules")?
+        ),
+        "update_first" => format!(
+            "These parts are too old for this backup: {}. Nothing has changed. Update this computer with `ck upgrade`, then make a new plan.",
+            parts("modules")?
+        ),
+        _ => return None,
+    })
 }
 
 /// Why taking back didn't begin, in words about taking back.
@@ -187,6 +220,29 @@ mod tests {
             assert_eq!(&*refusal.message, text);
             assert_eq!(serde_json::to_value(refusal.cause_rows()).unwrap(), causes);
         }
+    }
+
+    /// "The service didn't let CortexKit do the next restore step" left a person with
+    /// nothing to do, although the service had named the part.
+    #[test]
+    fn restore_a_refused_plan_names_the_parts_and_the_way_on() {
+        let said = |code: &str, detail| {
+            let error = ErrorBody::new(code, "refused").with_detail(detail);
+            explain(CallError::Module(error)).message.to_string()
+        };
+        assert_eq!(
+            said("plan_not_genuine", json!({"module": "entorhinal"})),
+            "The plan doesn't fit the version of Fonsos and Projects that is installed here. Nothing has changed. Update this computer with `ck upgrade`, then make a new plan."
+        );
+        for code in ["not_installed", "update_first"] {
+            let said = said(code, json!({"modules": ["entorhinal", "broca"]}));
+            assert!(
+                said.contains(": Fonsos and Projects, Model Runner. "),
+                "{said}"
+            );
+        }
+        // An older service names none.
+        assert!(said("update_first", json!({})).contains("next restore step"));
     }
 
     #[test]

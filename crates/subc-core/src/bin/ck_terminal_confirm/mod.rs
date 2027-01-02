@@ -142,6 +142,16 @@ pub(super) fn prepare_for_request() {
     *active() = Some(terminal_confirm::enable());
 }
 
+/// Run `work`, which starts one program that asks by itself, with the terminal ready
+/// for that question. See [`terminal_confirm::while_program_asks`].
+pub(super) fn while_program_asks(work: impl FnOnce() + Send) {
+    #[cfg(feature = "test-support")]
+    if let Some(agent) = std::env::var_os("CK_TEST_PKTTYAGENT") {
+        return terminal_confirm::while_program_asks_with_agent(agent.as_ref(), work);
+    }
+    terminal_confirm::while_program_asks(work);
+}
+
 /// The same, unless the terminal is ready already.
 pub(super) fn ensure_ready() {
     if active().is_none() {

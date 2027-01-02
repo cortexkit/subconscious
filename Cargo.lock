@@ -634,7 +634,7 @@ dependencies = [
 
 [[package]]
 name = "ck-bus"
-version = "0.13.124"
+version = "0.13.125"
 dependencies = [
  "async-nats",
  "async-trait",
@@ -657,6 +657,7 @@ dependencies = [
  "nkeys",
  "rand_core 0.9.5",
  "rusqlite",
+ "serde",
  "serde_json",
  "sha2",
  "subc-client-rs",
@@ -1633,7 +1634,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -2053,7 +2054,7 @@ dependencies = [
  "gobject-sys",
  "libc",
  "system-deps",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3752,7 +3753,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -4238,7 +4239,7 @@ dependencies = [
 
 [[package]]
 name = "subc-client-rs"
-version = "0.52.56"
+version = "0.52.57"
 dependencies = [
  "async-trait",
  "cortexkit-paths",
@@ -4275,7 +4276,7 @@ dependencies = [
 
 [[package]]
 name = "subc-control"
-version = "0.52.46"
+version = "0.52.47"
 dependencies = [
  "serde",
  "serde_json",
@@ -4286,7 +4287,7 @@ dependencies = [
 
 [[package]]
 name = "subc-core"
-version = "0.25.83"
+version = "0.25.84"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -4357,7 +4358,7 @@ dependencies = [
 
 [[package]]
 name = "subc-daemon"
-version = "0.84.15"
+version = "0.84.16"
 dependencies = [
  "async-io",
  "async-trait",
@@ -4370,6 +4371,7 @@ dependencies = [
  "cortexkit-paths",
  "cortexkit-project-identity",
  "cortexkit-release-index",
+ "cortexkit-restore",
  "cortexkit-test-support",
  "cortexkit-trust",
  "ed25519-dalek",
@@ -4470,7 +4472,7 @@ dependencies = [
 
 [[package]]
 name = "subc-os"
-version = "0.1.106"
+version = "0.1.107"
 dependencies = [
  "cortexkit-test-support",
  "libc",
@@ -4520,7 +4522,7 @@ dependencies = [
 
 [[package]]
 name = "subc-protocol"
-version = "0.40.34"
+version = "0.40.35"
 dependencies = [
  "base64 0.22.1",
  "cortexkit-causes",
@@ -4654,10 +4656,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]

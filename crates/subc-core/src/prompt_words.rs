@@ -97,6 +97,9 @@ fn approver_question(phrase: &Phrase, form: PromptForm) -> Option<String> {
         "note_approvers_start_anew" => {
             Some("Your devices can't approve here until you allow them again.".into())
         }
+        "note_approvers_place_adder" => Some(
+            "Whoever adds it with this code can then also approve what this computer asks for.".into(),
+        ),
         "ask_approver_device" | "ask_approver_key" => {
             let Value::Quote { text: name, .. } = phrase.values.get("device")? else { return None };
             let Value::String(kind) = phrase.values.get("kind")? else { return None };
@@ -191,6 +194,7 @@ mod tests {
             ("ask_update_service", "update the CortexKit service without restarting it.", "Update the CortexKit service without restarting it?"),
             // A whole sentence after a module's question, the same in both forms.
             ("note_approvers_start_anew", "Your devices can't approve here until you allow them again.", "Your devices can't approve here until you allow them again."),
+            ("note_approvers_place_adder", "Whoever adds it with this code can then also approve what this computer asks for.", "Whoever adds it with this code can then also approve what this computer asks for."),
         ];
         let list = CauseList::parse(subc_daemon::CAUSES_JSON).unwrap();
         assert_eq!(list.phrases.len(), cases.len());
@@ -236,7 +240,8 @@ mod tests {
                 | "ask_approver_key"
                 | "ask_delete_account"
                 | "ask_reset_approvers"
-                | "note_approvers_start_anew" => &[("", "")],
+                | "note_approvers_start_anew"
+                | "note_approvers_place_adder" => &[("", "")],
                 "ask_control_parts" | "ask_protection_off" => &[
                     ("alfonso", "Requested by Alfonso"),
                     ("program", "Requested by the program “/opt/bin/ck”"),

@@ -46,6 +46,7 @@
 //!
 //! Rig 13 runs the pair as a hub that comes back after another computer was the hub, and
 //! looks at what is left of its streams. It needs only the two binaries.
+//! Rig 14 renews a single computer's hub on request after the vault's TLS key changed.
 //!
 //! The standalone `tests/hub-module-rig` measures shared hub streams.
 
@@ -1295,6 +1296,7 @@ mod leaf_link {
             admin_port: conf::url_port(&server.url()),
             role_generation: None,
             memory_change: None,
+            last_renewal: None,
         };
 
         let desired = config_for(&HubStream::Memory).unwrap();
@@ -1483,6 +1485,7 @@ mod leaf_link {
                 admin_port,
                 role_generation: None,
                 memory_change: None,
+                last_renewal: None,
             },
             account,
         }
@@ -3161,6 +3164,194 @@ mod leaf_link {
         for stream in ["HUB_IDLOG", "KV_residence"] {
             assert!(kept[0].join(stream).join("msgs").is_dir(), "{stream}");
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore = "needs the engine pair (CK_NATS_SERVER_BIN, CK_NATS_ENGINE_BIN)"]
+    async fn rig14_requested_renewal_reopens_the_real_hub_with_new_empty_streams() {
+        use crate::federation::hub::{
+            handler::{renew_answer, Caller},
+            HUB_RENEW_OP,
+        };
+        use subc_client_rs::HandlerOutcome;
+        use subc_protocol::Principal;
+
+        let _serial = RIG_LOCK.lock().await;
+        let root = tempfile::tempdir().unwrap();
+        let vault = Arc::new(KeyVault::default());
+        for (root, pair) in [
+            (RootCredential::BusHubOperator, KeyPair::new_operator()),
+            (RootCredential::BusHubAccount, KeyPair::new_account()),
+            (RootCredential::BusHubTls, KeyPair::new_user()),
+        ] {
+            vault.mint(&root.credential_id().unwrap(), pair);
+        }
+        vault.can_rotate.store(true, Ordering::SeqCst);
+        let files = HubFiles {
+            store_root: root.path().join("ckbus"),
+            hub_dir: root.path().join("nats-hub"),
+        };
+        let hub = HubArea::new(
+            HubDeps {
+                callosum: Arc::new(OneHub {
+                    body: Vec::new(),
+                    bridge_port: None,
+                }),
+                devices: Arc::new(RigDevices {
+                    body: StdMutex::new(paired(&[])),
+                    notices: StdMutex::new(None),
+                }),
+                vault: vault.clone(),
+                server: Arc::new(NatsHubServer::new(Arc::new(Credentials::new(
+                    vault.clone(),
+                )))),
+                own: Arc::new(RigOwn),
+                files: files.clone(),
+                local_server_url: None,
+                account: subc_os::FIRST_ACCOUNT,
+                port_is_free: |port| {
+                    ![conf::HUB_LEAF_PORT, conf::HUB_ADMIN_PORT].contains(&port)
+                        && conf::port_is_free(port)
+                },
+            },
+            HubTiming::default(),
+        );
+        hub.apply_hub(crate::federation::leaf::hub::HubView::SelfHub {
+            fingerprint: HUB_FINGERPRINT.into(),
+            generation: Some("1".into()),
+            resume_hub_id: None,
+        });
+        hub.step(tokio::time::Instant::now()).await;
+        let _pair = HubPair::start(
+            &root.path().join("hub-pair"),
+            &files.server_conf(),
+            hub.clone(),
+        )
+        .await;
+        let until_ready = || async {
+            let started = std::time::Instant::now();
+            loop {
+                hub.step(tokio::time::Instant::now()).await;
+                if hub.health_metrics()["fed.hub_setup"] == "ready" && hub.identity_json().is_some()
+                {
+                    return;
+                }
+                assert!(
+                    started.elapsed() < Duration::from_secs(90),
+                    "{:?}",
+                    hub.health_metrics()
+                );
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        };
+        until_ready().await;
+        let record = || match crate::federation::hub::record::read(&files.store_root) {
+            crate::federation::hub::record::RecordFile::Present(record) => record,
+            _ => panic!("missing hub record"),
+        };
+        let old = record();
+        let old_server = hub_server_id(old.ports().admin).await;
+        let user = Arc::new(KeyPair::new_user());
+        let claims = UserJwt {
+            user_public: &user.public_key(),
+            issuer_account: &old.hub_account,
+            name: "renew-rig",
+            issued_at: unix_now(),
+            expires_at: unix_now() + JWT_LIFETIME,
+            publish: &[">".into()],
+            subscribe: &[">".into()],
+            answers_within: None,
+        };
+        let jwt = sign_claims(
+            vault.as_ref(),
+            &RootCredential::BusHubAccount.credential_id().unwrap(),
+            NkeyRole::Account,
+            |issuer| claims.claims(issuer),
+        )
+        .await
+        .unwrap()
+        .jwt;
+        let connect = || {
+            let (jwt, user, admin) = (jwt.clone(), user.clone(), old.ports().admin);
+            async move {
+                let client = async_nats::ConnectOptions::with_jwt(jwt, move |nonce| {
+                    let user = user.clone();
+                    async move { user.sign(&nonce).map_err(async_nats::AuthError::new) }
+                })
+                .connect(admin_url(admin))
+                .await
+                .unwrap();
+                async_nats::jetstream::new(client)
+            }
+        };
+        let js = connect().await;
+        js.publish("ck.fleet.idlog", "old".into())
+            .await
+            .unwrap()
+            .await
+            .unwrap();
+        assert_eq!(
+            js.get_stream("HUB_IDLOG")
+                .await
+                .unwrap()
+                .cached_info()
+                .state
+                .messages,
+            1
+        );
+        drop(js);
+
+        let tls = RootCredential::BusHubTls.credential_id().unwrap();
+        vault.mint(&tls, KeyPair::new_user());
+        let restored = crate::federation::hub::cert::spki_sha256_hex(&vault.raw_public(&tls));
+        let caller = Caller {
+            principal: Some(Principal::Reserved {
+                module_id: "entorhinal".into(),
+            }),
+            harness: "restore-rig".into(),
+        };
+        let request = serde_json::to_vec(&json!({"method": HUB_RENEW_OP, "params": {
+            "request_key": "restore", "expected_hub_id": old.spki_sha256, "reason": "restored"
+        }}))
+        .unwrap();
+        let ask = || async {
+            let HandlerOutcome::Response(body) = renew_answer(&hub, Some(&caller), &request).await
+            else {
+                panic!("renewal refused");
+            };
+            serde_json::from_slice::<Value>(&body).unwrap()["result"].clone()
+        };
+        assert_eq!(ask().await, json!({"state": "renewing"}));
+        assert_eq!(hub.identity_json(), None);
+        until_ready().await;
+        let new = record();
+        assert_eq!(
+            ask().await,
+            json!({"state": "renewed", "hub_id": new.spki_sha256})
+        );
+        assert_ne!(new.spki_sha256, old.spki_sha256);
+        assert_ne!(new.spki_sha256, restored);
+        assert_eq!(new.ports(), old.ports());
+        assert_eq!(new.hub_account, old.hub_account);
+        assert_eq!(vault.rotations.load(Ordering::SeqCst), 1);
+        assert_ne!(hub_server_id(new.ports().admin).await, old_server);
+        let js = connect().await;
+        assert_eq!(
+            js.get_stream("HUB_IDLOG")
+                .await
+                .unwrap()
+                .cached_info()
+                .state
+                .messages,
+            0
+        );
+        let sent = js
+            .publish("ck.fleet.idlog", "new".into())
+            .await
+            .unwrap()
+            .await
+            .unwrap();
+        assert_eq!(sent.sequence, 1);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

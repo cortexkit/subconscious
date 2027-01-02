@@ -1,6 +1,7 @@
 [
   "approver.take_over",
   "approver.offer",
+  "approver.place",
   "approver.end",
   "approver.read",
   "approver.announced"

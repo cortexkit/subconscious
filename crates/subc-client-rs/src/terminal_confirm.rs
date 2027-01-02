@@ -34,6 +34,11 @@
 //!   printing. After `exec`, the agent stays until the new program ends. It also
 //!   ends when the command is killed.
 //!
+//! Some programs that a command starts ask polkit themselves, for example the
+//! repair of a part of CortexKit. polkit then asks about *that* process, and the
+//! agent of the command doesn't serve it. Start such a program inside
+//! [`while_program_asks`].
+//!
 //! The agent only carries the question. Nothing here can confirm anything: polkit
 //! checks the password itself, and the service accepts only polkit's answer.
 
@@ -115,17 +120,52 @@ pub fn enable_with_agent(program: &std::path::Path) -> TerminalConfirm {
     }
 }
 
+/// Run `work`, which starts one program in the foreground of this terminal and
+/// waits for it, so that "Verify it's you" can ask here about that program.
+///
+/// The program is held for a moment at its very start, until polkit knows the
+/// agent for it, and the agent is gone when this returns. Call it on the main
+/// thread, as [`enable`]. Where the question can't appear in this terminal, and on
+/// every other system, `work` just runs.
+///
+/// The program must become the leader of a process group of its own and take the
+/// terminal over, as `cortexkit_doctor::runner::fix` does it. Otherwise the agent
+/// couldn't read the password either, and none is started.
+pub fn while_program_asks<T: Send>(work: impl FnOnce() -> T + Send) -> T {
+    while_program_asks_with_agent(std::path::Path::new(PKTTYAGENT), work)
+}
+
+/// [`while_program_asks`] with a stand-in for polkit's agent, for tests.
+#[doc(hidden)]
+pub fn while_program_asks_with_agent<T: Send>(
+    program: &std::path::Path,
+    work: impl FnOnce() -> T + Send,
+) -> T {
+    #[cfg(target_os = "linux")]
+    return linux::beside_program(program, work);
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = program;
+        work()
+    }
+}
+
 #[cfg(target_os = "linux")]
 mod linux {
     use std::{
         ffi::OsString,
         io,
-        os::fd::{AsFd, AsRawFd},
+        os::{
+            fd::{AsFd, AsRawFd},
+            unix::process::CommandExt,
+        },
         path::Path,
         process::{Command, Stdio},
-        time::Duration,
+        thread,
+        time::{Duration, Instant},
     };
 
+    use rustix::process::{kill_process, Pid, Signal};
     use subc_os::{
         login_session::has_graphical_session,
         terminal_agent::{wait_until_closed, BoundHelper, ForegroundTerminal},
@@ -143,28 +183,131 @@ mod linux {
 
     impl Agent {
         pub(super) fn start(program: &Path) -> Option<Self> {
-            // Root is never asked. After `sudo ck …`, polkit would say yes to
-            // anything, so the service refuses instead.
-            if subc_os::effective_uid() == 0 {
-                return None;
-            }
-            let terminal = ForegroundTerminal::open()?;
-            let placement = Placement::choose(
-                |name| std::env::var_os(name),
-                || has_graphical_session(subc_os::effective_uid()),
-            );
+            let (terminal, placement) = own_terminal()?;
             let started_before =
                 std::env::var(super::AGENT_ENV).is_ok_and(|pid| belongs_here(&pid));
             let helper = if started_before {
                 None
             } else {
-                Some(register(program, placement)?)
+                Some(register(program, placement, std::process::id())?)
             };
             Some(Self {
                 helper,
                 terminal,
                 placement,
             })
+        }
+    }
+
+    /// This command's terminal, and where a question appears. `None` where nobody
+    /// is to be asked in it.
+    fn own_terminal() -> Option<(ForegroundTerminal, Placement)> {
+        // Root is never asked. After `sudo ck …`, polkit would say yes to
+        // anything, so the service refuses instead.
+        if subc_os::effective_uid() == 0 {
+            return None;
+        }
+        let terminal = ForegroundTerminal::open()?;
+        let placement = Placement::choose(
+            |name| std::env::var_os(name),
+            || has_graphical_session(subc_os::effective_uid()),
+        );
+        Some((terminal, placement))
+    }
+
+    /// See [`while_program_asks`](super::while_program_asks).
+    pub(super) fn beside_program<T: Send>(program: &Path, work: impl FnOnce() -> T + Send) -> T {
+        let Some((terminal, placement)) = own_terminal() else {
+            return work();
+        };
+        // The agent has to start on this thread, because it ends with the thread that
+        // started it. So the work, which waits for its program, goes to another one.
+        let result = thread::scope(|scope| {
+            let worker = scope.spawn(work);
+            let helper = started_program(|| worker.is_finished()).and_then(|pid| {
+                // Otherwise the program could ask before polkit knows the agent, and
+                // polkit would answer at once that nobody can be asked.
+                let _held = Held::new(pid)?;
+                register(
+                    program,
+                    placement,
+                    pid.as_raw_nonzero().get().unsigned_abs(),
+                )
+            });
+            let _agent = helper.map(|helper| Agent {
+                helper: Some(helper),
+                terminal,
+                placement,
+            });
+            worker.join()
+        });
+        result.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    }
+
+    /// The program that this process has just started and given the terminal to.
+    /// Gives up when `ended` says so: the program could then not be started.
+    fn started_program(ended: impl Fn() -> bool) -> Option<Pid> {
+        let deadline = Instant::now() + READY_LIMIT;
+        while !ended() && Instant::now() < deadline {
+            // Every process in the foreground is in the group of the program, whose
+            // number is the program's own.
+            let foreground = ProcessStat::read("self")?.foreground_group;
+            if foreground != ProcessStat::own_group()? {
+                let found = ProcessStat::read(&foreground.to_string())?;
+                // After Ctrl-Z, it is the shell that has the terminal.
+                return (found.parent == std::process::id().cast_signed())
+                    .then(|| Pid::from_raw(foreground))
+                    .flatten();
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        None
+    }
+
+    /// What `/proc/<pid>/stat` says about how a process belongs to others.
+    #[derive(Debug, PartialEq, Eq)]
+    struct ProcessStat {
+        parent: i32,
+        group: i32,
+        /// The group in the foreground of the terminal that controls the process.
+        foreground_group: i32,
+    }
+
+    impl ProcessStat {
+        fn read(process: &str) -> Option<Self> {
+            Self::parse(&std::fs::read_to_string(format!("/proc/{process}/stat")).ok()?)
+        }
+
+        fn parse(stat: &str) -> Option<Self> {
+            // The name of the program comes before and can hold spaces and brackets.
+            let (_, rest) = stat.rsplit_once(')')?;
+            let mut fields = rest.split_whitespace().skip(1);
+            let mut number = |skipped| fields.nth(skipped)?.parse().ok();
+            Some(Self {
+                parent: number(0)?,
+                group: number(0)?,
+                foreground_group: number(2)?,
+            })
+        }
+
+        fn own_group() -> Option<i32> {
+            Self::read("self").map(|own| own.group)
+        }
+    }
+
+    /// A program that doesn't run until this value is dropped. If this process
+    /// ends before that, the kernel lets the program go on and tells it to end.
+    struct Held(Pid);
+
+    impl Held {
+        fn new(pid: Pid) -> Option<Self> {
+            kill_process(pid, Signal::STOP).ok().map(|()| Self(pid))
+        }
+    }
+
+    impl Drop for Held {
+        fn drop(&mut self) {
+            let _ = kill_process(self.0, Signal::CONT);
         }
     }
 
@@ -216,10 +359,10 @@ mod linux {
         }
     }
 
-    /// Start the agent for this process and wait until polkit knows it.
-    fn register(program: &Path, placement: Placement) -> Option<BoundHelper> {
+    /// Start the agent for questions about the process `pid`, this one or a program
+    /// that it started, and wait until polkit knows it.
+    fn register(program: &Path, placement: Placement, pid: u32) -> Option<BoundHelper> {
         let (ready, notify) = io::pipe().ok()?;
-        let pid = std::process::id();
         let start_time = subc_os::start_time(pid)?;
         let mut command = Command::new(program);
         command
@@ -234,6 +377,11 @@ mod linux {
             .stderr(Stdio::null());
         if placement == Placement::WindowFirst {
             command.arg("--fallback");
+        }
+        if pid != std::process::id() {
+            // The terminal belongs to the program's group now. From any other group,
+            // reading the password would stop the agent.
+            command.process_group(pid.cast_signed());
         }
         let mut helper = BoundHelper::spawn(command, &[notify.as_fd()]).ok()?;
         drop(notify);
@@ -278,6 +426,19 @@ mod linux {
                 Placement::Terminal
             );
             assert_eq!(choose(&[("SSH_TTY", "")], true), Placement::WindowFirst);
+        }
+
+        #[test]
+        fn a_process_is_read_whatever_its_program_is_called() {
+            assert_eq!(
+                ProcessStat::parse("42 (a) R 1 (b)) S 7 42 40 34816 43 4194560 1 2 3\n"),
+                Some(ProcessStat {
+                    parent: 7,
+                    group: 42,
+                    foreground_group: 43,
+                })
+            );
+            assert_eq!(ProcessStat::parse("42 (sh) S 7"), None);
         }
 
         #[test]

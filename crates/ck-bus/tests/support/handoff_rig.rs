@@ -1124,6 +1124,7 @@ impl PurgeHub {
             admin_port: url_port(&self.server.url()),
             role_generation: None,
             memory_change: None,
+            last_renewal: None,
         };
         let specs: Vec<_> = boxes
             .iter()

@@ -57,6 +57,20 @@ struct Wait {
     quiet: Quiet<String>,
 }
 
+/// The refusals below that come again however often the restore goes on, because they are
+/// about the confirmed plan: it has to be taken back or planned anew. A new refusal whose
+/// sentence says so belongs here, too.
+pub(super) const NEEDS_NEW_PLAN: &[&str] = &[
+    "loss_changed",
+    "programs_changed",
+    "remove_lost_unavailable",
+    "settings_unavailable",
+    "update_first",
+];
+/// What says that the plan no longer shows all that would be lost. The last two come from
+/// a part. As long as nothing has changed here, `ck` doesn't go on after one of them.
+pub(super) const LOSS_DIFFERS: &[&str] = &["loss_changed", "plan_changed", "undelivered"];
+
 const START_NOTICE_AFTER: Duration = Duration::from_secs(60);
 
 fn start_notice(answered: bool, elapsed: Duration, after: Duration) -> Option<&'static str> {
@@ -518,7 +532,7 @@ impl Worker<'_> {
             .modules
             .into_iter()
             .find(|part| part.module == row.module && part.version == row.version)
-            .ok_or_else(|| Refusal::new("update_first", "CortexKit could not verify the installed data formats. Update it before continuing.").in_module(&row.module))?;
+            .ok_or_else(|| Refusal::new("update_first", "CortexKit could not verify the installed data formats. Update CortexKit and make a new plan.").in_module(&row.module))?;
         let formats = installed
             .formats
             .into_iter()

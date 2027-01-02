@@ -1,0 +1,1 @@
+{"code":"bad request","message":"ckbus.hub_renew requires a printable request_key, a lowercase hub pin and a restore reason"}

@@ -31,7 +31,7 @@ against scripted replies of the modules. "Studio" is the other computer. The
 | `bad-answer.jsonl` | Three malformed answers, then a good one to the same question. |
 | `declined.jsonl` | "Verify it's you" is declined when the hub is chosen. Nothing has changed. |
 | `declined-join.jsonl` | It is declined when the join is confirmed. |
-| `computer-not-there.jsonl` | The other computer can't be reached. |
+| `part-not-answering.jsonl` | A part of CortexKit on this computer didn't answer when the hub was chosen. Nothing has changed. |
 | `other-computer-names-its-hub.jsonl` | Right after a pairing, the other computer first has to say which main computer it uses. |
 | `other-computer-silent.jsonl` | It doesn't say it and isn't connected. |
 | `no-report-in-time.jsonl` | The hub is chosen, but no other computer lets this one in within three minutes. |

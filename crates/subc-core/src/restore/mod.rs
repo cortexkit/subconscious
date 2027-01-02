@@ -22,7 +22,12 @@ mod wait;
 
 pub use cli::dispatch;
 
-use std::{borrow::Cow, collections::BTreeMap, fmt, sync::LazyLock};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+    sync::LazyLock,
+};
 
 use cortexkit_causes::CauseList;
 use serde_json::{json, Value};
@@ -32,6 +37,9 @@ use crate::terminal_text::one_line;
 
 const CAUSE_OWNER: &str = "ck";
 const CAUSE_LIST: &str = include_str!("../../causes-ck.json");
+/// How many names a list for people has before it's shortened, and how many it keeps then.
+const MOST_NAMES: usize = 3;
+const SHORTENED_NAMES: usize = 2;
 /// The refusals that every part shares, with a sentence for each.
 static SHARED_REFUSALS: LazyLock<CauseList> = LazyLock::new(|| {
     CauseList::parse(cortexkit_restore::causes::CAUSE_LIST_JSON).expect("valid restore causes")
@@ -171,6 +179,34 @@ fn part_name(module: &str) -> String {
         .map_or_else(|| one_line(module), str::to_owned)
 }
 
+/// Several parts in the middle of a sentence: every name if they are few, else the
+/// first ones and how many more there are.
+fn part_names<'a>(modules: impl IntoIterator<Item = &'a str>) -> String {
+    let names: BTreeSet<_> = modules.into_iter().map(part_name).collect();
+    let mut names: Vec<_> = names.into_iter().collect();
+    let last = if names.len() > MOST_NAMES {
+        let more = names.len() - SHORTENED_NAMES;
+        names.truncate(SHORTENED_NAMES);
+        format!("{more} more")
+    } else {
+        names.pop().unwrap_or_default()
+    };
+    if names.is_empty() {
+        last
+    } else {
+        format!("{} and {last}", names.join(", "))
+    }
+}
+
+/// The words for a refusal that every part shares. The published list says "module",
+/// which means nothing to a person.
+fn shared_refusal(code: &str) -> Option<String> {
+    let mut shared = SHARED_REFUSALS.causes.iter();
+    shared
+        .find(|cause| cause.code == code)
+        .map(|cause| cause.about.replace("module", "part"))
+}
+
 impl fmt::Display for Refusal {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         use crate::setup::presentation::rough_size;
@@ -187,9 +223,8 @@ impl fmt::Display for Refusal {
             _ => out.write_str(&self.message)?,
         }
         if self.module_owns_cause && !self.in_its_words && self.part_sentence.is_none() {
-            let mut shared = SHARED_REFUSALS.causes.iter();
-            match shared.find(|cause| cause.code == self.code) {
-                Some(cause) => write!(out, " {}", cause.about)?,
+            match shared_refusal(&self.code) {
+                Some(about) => write!(out, " {about}")?,
                 None => write!(out, " Reason: {}.", one_line(&self.code))?,
             }
         }

@@ -12,16 +12,20 @@ use std::{
 use cortexkit_restore::plan::Plan;
 use serde_json::Value;
 use subc_control::restore::{
-    Cause, RestoreAction, RestoreBeginRequest, RestoreModuleState, RestoreRunStatus, RestoreStatus,
-    RestoreStatusState, RestoreStopRequest, RestoreTodoList, RestoreTodoRow, RestoreUndoRequest,
+    Cause, CauseValue, RestoreAction, RestoreBeginRequest, RestoreModuleState, RestoreRunStatus,
+    RestoreStatus, RestoreStatusState, RestoreStopRequest, RestoreTodoList, RestoreTodoRow,
+    RestoreUndoRequest, WAITING_FOR_VAULT,
 };
 use subc_control::{SupervisorEntry, SupervisorHealthStatus};
+
+use crate::setup::presentation::alfonso_is_installed;
 
 use super::{
     control::{explain, undo_refusal},
     drive,
     host::Local,
-    journal, one_line, recovery_key, Refusal, CAUSE_CATALOG, CAUSE_OWNER, SHARED_REFUSALS,
+    journal, one_line, part_name, part_names, recovery_key, shared_refusal, Refusal, CAUSE_CATALOG,
+    CAUSE_OWNER,
 };
 
 pub(super) enum Action {
@@ -106,7 +110,7 @@ pub(super) async fn action(
                 if current.state == RestoreStatusState::Running {
                     crate::cli_output::println!("The restore stops first.");
                     stop(host, &run).await?;
-                    ended(host, &run, |_| ()).await?;
+                    ended(host, &run, |_, _| ()).await?;
                 }
                 crate::cli_output::println!("What you've done on this computer since {} is taken back, too. It's kept for 30 days.", super::cli::date(current.started_at_ms));
                 crate::cli_output::println!(
@@ -157,8 +161,8 @@ async fn status_command(host: &Local, id: Option<&str>, json: bool) -> Result<i3
     } else {
         let text = if let Some(run) = current {
             if run.state == RestoreStatusState::Running {
-                let mut text = running_status(run);
-                write_todo(&mut text, &reply["todo"], &run.run);
+                let mut text = running_status(run, &reply["run"]);
+                write_todo(&mut text, &reply["todo"], &run.run, alfonso_is_installed());
                 text
             } else {
                 ending(&host.root, &run.run, &status, &reply, &run.state)
@@ -173,7 +177,7 @@ async fn status_command(host: &Local, id: Option<&str>, json: bool) -> Result<i3
     Ok(0)
 }
 
-fn running_status(run: &RestoreRunStatus) -> String {
+fn running_status(run: &RestoreRunStatus, wire: &Value) -> String {
     let mut text = if run.undoing {
         "CortexKit is taking the restore back.\n".to_owned()
     } else {
@@ -182,7 +186,9 @@ fn running_status(run: &RestoreRunStatus) -> String {
     if let Some(module) = run.step.as_ref().and_then(|step| step.module.as_deref()) {
         let _ = writeln!(text, "Current part: {}.", name(module));
     }
-    if let Some((_, summary)) = start_summary(run) {
+    if let Some(summary) =
+        vault_summary(run, wire).or_else(|| start_summary(run).map(|(_, summary)| summary))
+    {
         let _ = writeln!(text, "{summary}");
     }
     if run.can.contains(&RestoreAction::Stop) {
@@ -200,6 +206,13 @@ fn start_summary(run: &RestoreRunStatus) -> Option<(&str, String)> {
     Some((step.module.as_deref()?, one_line(run.summary.as_deref()?)))
 }
 
+fn vault_summary(run: &RestoreRunStatus, wire: &Value) -> Option<String> {
+    (wire["notice"] == WAITING_FOR_VAULT)
+        .then_some(run.summary.as_deref())
+        .flatten()
+        .map(one_line)
+}
+
 fn read_status(wire: &Value) -> Option<RestoreStatus> {
     let mut snapshot = wire.clone();
     // A bad to-do row must not hide whether the restore itself finished.
@@ -208,15 +221,7 @@ fn read_status(wire: &Value) -> Option<RestoreStatus> {
 }
 
 fn continue_key(status: &RestoreRunStatus) -> Result<Option<recovery_key::Key>, Refusal> {
-    if !status.changed
-        && !status.undoing
-        && causes(status).any(|(_, cause)| {
-            matches!(
-                cause.code.as_str(),
-                "undelivered" | "loss_changed" | "plan_changed"
-            )
-        })
-    {
+    if loss_differs(status) {
         return Err(Refusal::new("new_plan_needed", "Nothing changed on this computer. Make a new restore plan to check what would be lost now."));
     }
     let all = || causes(status).map(|(_, cause)| cause.clone()).collect();
@@ -231,6 +236,32 @@ fn continue_key(status: &RestoreRunStatus) -> Result<Option<recovery_key::Key>, 
         return Ok(None);
     }
     Ok(causes(status).find_map(|(_, cause)| recovery_key::Key::earlier(cause, all())))
+}
+
+/// Whether the plan no longer shows all that would be lost, and nothing has changed yet.
+/// Then `--continue` refuses before it asks the service.
+fn loss_differs(run: &RestoreRunStatus) -> bool {
+    !run.changed
+        && !run.undoing
+        && causes(run).any(|(_, cause)| drive::LOSS_DIFFERS.contains(&cause.code.as_str()))
+}
+
+/// Whether going on would only bring the same refusals again. As long as one part failed
+/// for another reason, going on may still bring that one back.
+fn needs_new_plan(run: &RestoreRunStatus) -> bool {
+    let hopeless = |causes: &[Cause]| {
+        causes.iter().any(|cause| {
+            cause.module.as_deref() == Some(CAUSE_OWNER)
+                && drive::NEEDS_NEW_PLAN.contains(&cause.code.as_str())
+        })
+    };
+    let parts = run.modules.iter().filter_map(|row| row.causes.as_ref());
+    let mut refusals = parts
+        .map(|causes| causes.as_slice())
+        .chain([run.causes.as_slice()])
+        .filter(|causes| !causes.is_empty())
+        .peekable();
+    loss_differs(run) || (!run.undoing && refusals.peek().is_some() && refusals.all(hopeless))
 }
 
 async fn resume(host: &Local, run: &str) -> Result<(), Refusal> {
@@ -293,7 +324,7 @@ fn causes(run: &RestoreRunStatus) -> impl Iterator<Item = (Option<&str>, &Cause)
 async fn ended(
     host: &Local,
     run: &str,
-    mut show: impl FnMut(&RestoreRunStatus),
+    mut show: impl FnMut(&RestoreRunStatus, &Value),
 ) -> Result<(RestoreStatus, Value, RestoreStatusState), Refusal> {
     let lost = || {
         Refusal::new(
@@ -310,7 +341,7 @@ async fn ended(
                 };
                 reached = Instant::now();
                 if let Some(current) = status.run.as_ref().filter(|current| current.run == run) {
-                    show(current);
+                    show(current, &wire["run"]);
                     if current.state != RestoreStatusState::Running {
                         let state = current.state.clone();
                         return Ok((status, wire, state));
@@ -339,7 +370,15 @@ async fn follow(
     let mut said = BTreeMap::<String, String>::new();
     let mut back = BTreeSet::new();
     let mut asked = BTreeSet::new();
-    let mut show = |current: &RestoreRunStatus| {
+    let mut waiting = None;
+    let mut show = |current: &RestoreRunStatus, wire: &Value| {
+        let summary = vault_summary(current, wire);
+        if summary != waiting {
+            if let Some(summary) = &summary {
+                crate::cli_output::println!("{summary}");
+            }
+            waiting = summary;
+        }
         if let Some((part, summary)) = start_summary(current) {
             if asked.insert(part.to_owned()) {
                 crate::cli_output::println!("{summary}");
@@ -356,7 +395,7 @@ async fn follow(
                     let notes = notes.get_or_insert_with(|| journal::place_notes(&host.root, run));
                     match notes.get(&row.module) {
                         Some(sentence) if current.state == RestoreStatusState::Running => {
-                            sentence.clone()
+                            sentence.as_ref().map(|line| of_part(&row.module, line))
                         }
                         Some(_) => None, // A note on the last watch event is printed in the ending.
                         None => Some(format!("{name} is back.")),
@@ -568,10 +607,10 @@ fn ending(
         RestoreStatusState::Done => "Your backup is back.",
         RestoreStatusState::Partial => "Some parts didn't come back. The others are ready.",
         RestoreStatusState::Undone => "CortexKit put back what was on this computer. The saved keys that were added to the vault stay there.",
-        _ if unchanged => "The restore stopped. Nothing changed.",
-        RestoreStatusState::Stopped if run.is_some_and(|run| run.lost_removed) => {
-            run.and_then(|run| run.summary.as_deref()).unwrap_or("The restore stopped after making changes.")
+        RestoreStatusState::Stopped if run.and_then(|run| run.summary.as_deref()).is_some() => {
+            run.and_then(|run| run.summary.as_deref()).unwrap_or_default()
         }
+        _ if unchanged => "The restore stopped. Nothing changed.",
         _ => "The restore stopped after making changes.",
     });
     if let Some(run) = run {
@@ -583,7 +622,7 @@ fn ending(
                 .filter(|row| row.state == RestoreModuleState::Back)
             {
                 if let Some(Some(sentence)) = notes.get(&row.module) {
-                    let _ = writeln!(text, "  {sentence}");
+                    let _ = writeln!(text, "  {}", of_part(&row.module, sentence));
                 }
             }
         }
@@ -602,9 +641,29 @@ fn ending(
                 let _ = writeln!(text, "  {line}");
             }
         }
+        if let Some(line) = not_tried(run) {
+            let _ = writeln!(text, "  {line}");
+        }
         let id = one_line(&run.run);
+        let new_plan = needs_new_plan(run);
+        if new_plan && !run.can.contains(&RestoreAction::Undo) {
+            // The service begins no other restore while this one holds a part.
+            let held = run
+                .modules
+                .iter()
+                .any(|row| row.state == RestoreModuleState::Held);
+            let _ = if held {
+                writeln!(
+                    text,
+                    "To start again with a new plan: ck restore --dismiss {id}, then ck restore"
+                )
+            } else {
+                writeln!(text, "To start again with a new plan: ck restore")
+            };
+        }
         for action in &run.can {
             match action {
+                RestoreAction::TryAgain if new_plan => (),
                 RestoreAction::TryAgain => {
                     let _ = writeln!(text, "To go on with it: ck restore --continue {id}");
                 }
@@ -615,20 +674,38 @@ fn ending(
             }
         }
     }
-    write_todo(&mut text, &wire["todo"], run_id);
+    write_todo(&mut text, &wire["todo"], run_id, alfonso_is_installed());
     text
 }
 
-fn published_about(owner: &str, code: &str) -> Option<&'static str> {
-    CAUSE_CATALOG
-        .causes
-        .iter()
-        .find(|row| owner == CAUSE_OWNER && row.code == code)
-        .or_else(|| SHARED_REFUSALS.causes.iter().find(|row| row.code == code))
-        .map(|row| row.about.as_str())
+fn published_about(owner: &str, code: &str) -> Option<String> {
+    let mut own = CAUSE_CATALOG.causes.iter();
+    own.find(|row| owner == CAUSE_OWNER && row.code == code)
+        .map(|row| row.about.to_string())
+        .or_else(|| shared_refusal(code))
 }
 
-fn todo_sentence(row: &RestoreTodoRow, wire: &Value) -> (Option<String>, bool) {
+const CONNECT_ALFONSO: &str =
+    "To do that, connect this computer to Alfonso on another computer or on your phone.";
+
+/// Agent Coordination gives only how many Fonsos sleep after the restore.
+fn sleeping_fonsos(row: &RestoreTodoRow, wire: &Value) -> Option<String> {
+    if row.module != "prefrontal" || row.code != "wake_fonsos" {
+        return None;
+    }
+    let (fonsos, whom) = match wire["values"]["count"].as_u64()? {
+        0 => return None,
+        1 => ("1 Fonso".to_owned(), "it"),
+        count => (format!("{count} Fonsos"), "each one"),
+    };
+    Some(format!("{fonsos} came back asleep, so that nothing starts by itself. Write to {whom} in Alfonso, or wake it there, when it should go on working."))
+}
+
+fn todo_sentence(
+    row: &RestoreTodoRow,
+    wire: &Value,
+    alfonso_is_here: bool,
+) -> (Option<String>, bool) {
     let sentence = wire["sentence"]
         .as_str()
         .and_then(subc_control::restore::refusal_sentence);
@@ -636,8 +713,8 @@ fn todo_sentence(row: &RestoreTodoRow, wire: &Value) -> (Option<String>, bool) {
     let sentence = sentence.or_else(|| {
         if projects {
             let names = match row.values.get("projects")? {
-                subc_control::restore::CauseValue::String(names) => one_line(names),
-                subc_control::restore::CauseValue::Names { names, total } => {
+                CauseValue::String(names) => one_line(names),
+                CauseValue::Names { names, total } => {
                     let shown = names.iter().map(|name| one_line(name)).collect::<Vec<_>>();
                     match total.saturating_sub(names.len() as u64) {
                         0 => shown.join(", "),
@@ -655,18 +732,29 @@ fn todo_sentence(row: &RestoreTodoRow, wire: &Value) -> (Option<String>, bool) {
                 format!("These projects need a folder on this computer: {names}.")
             });
         }
-        published_about(&row.module, &row.code).map(str::to_owned)
+        let own = sleeping_fonsos(row, wire).or_else(|| published_about(&row.module, &row.code))?;
+        // No command does such a task, so somebody at a server has to get to an Alfonso first.
+        let only_there = own.contains("in Alfonso") && !own.contains("run ck ");
+        Some(if only_there && !alfonso_is_here {
+            format!("{own} {CONNECT_ALFONSO}")
+        } else {
+            own
+        })
     });
     (sentence, projects)
 }
 
-fn write_todo(text: &mut String, todo: &Value, run: &str) {
+fn write_todo(text: &mut String, todo: &Value, run: &str, alfonso_is_here: bool) {
     const LIMIT: usize = 20;
     if todo.is_null() || todo["run"].as_str().is_some_and(|id| id != run) {
         return;
     }
     let Ok(list) = serde_json::from_value::<RestoreTodoList>(todo.clone()) else {
-        text.push_str("Open Backup and Restore to see what you still need to do.\n");
+        text.push_str(if alfonso_is_here {
+            "Open Backup and Restore in Alfonso to see what you still need to do.\n"
+        } else {
+            "You can see what you still need to do in Alfonso on another computer or phone that's connected to this one.\n"
+        });
         return;
     };
     let mut remaining = list
@@ -682,7 +770,7 @@ fn write_todo(text: &mut String, todo: &Value, run: &str) {
     let mut without_words = BTreeSet::new();
     for (index, row) in remaining.by_ref().take(LIMIT) {
         let part = name(&row.module);
-        let (sentence, projects) = todo_sentence(row, &todo["rows"][index]);
+        let (sentence, projects) = todo_sentence(row, &todo["rows"][index], alfonso_is_here);
         if let Some(sentence) = sentence {
             let sentence = one_line(&sentence);
             if row.module == CAUSE_OWNER || sentence.contains(&part) {
@@ -696,7 +784,12 @@ fn write_todo(text: &mut String, todo: &Value, run: &str) {
             } else {
                 &part
             };
-            let _ = writeln!(text, "  {part} has something left for you to do. Open Backup and Restore in Alfonso to see it.");
+            let see_it = if alfonso_is_here {
+                "Open Backup and Restore in Alfonso to see it."
+            } else {
+                "You can see it in Alfonso on another computer or phone that's connected to this one."
+            };
+            let _ = writeln!(text, "  {part} has something left for you to do. {see_it}");
         }
         if projects {
             text.push_str("    ck projects add-root <project> <folder>\n");
@@ -716,75 +809,91 @@ fn name(module: &str) -> String {
     one_line(known.unwrap_or("Another part of CortexKit"))
 }
 
-/// A cause in words, as far as `ck` has some for it. `row` is the part that didn't
-/// come back; a cause of `ck` itself doesn't always name it.
+/// A sentence that stands behind the name of the part that it's about. One that begins
+/// with the name already says whose it is.
+fn of_part(module: &str, sentence: &str) -> String {
+    let name = part_name(module);
+    let named = sentence
+        .strip_prefix(&name)
+        .is_some_and(|rest| rest.starts_with([' ', ':', '\'', '’']));
+    if named {
+        sentence.to_owned()
+    } else {
+        format!("{name}: {sentence}")
+    }
+}
+
+/// The parts that the restore left alone because one before them didn't come back. In a
+/// partial restore every other part is back or has a reason of its own.
+fn not_tried(run: &RestoreRunStatus) -> Option<String> {
+    let parts: Vec<_> = run
+        .modules
+        .iter()
+        .filter(|_| run.state == RestoreStatusState::Partial)
+        .filter(|row| row.state != RestoreModuleState::Back && row.causes.is_none())
+        .map(|row| row.module.as_str())
+        .collect();
+    (!parts.is_empty()).then(|| format!("Not tried because of that: {}.", part_names(parts)))
+}
+
+/// A cause in words, as far as `ck` has some for it, behind the name of its part. `row`
+/// is the part that didn't come back; a cause of `ck` itself doesn't always name it.
 fn reason(row: Option<&str>, cause: &Cause, sentence: Option<&str>) -> String {
+    let owner = cause.module.as_deref().unwrap_or(CAUSE_OWNER);
+    let words = words(owner, cause, sentence);
+    let named = match cause.values.get("module") {
+        Some(CauseValue::Thing { id, .. }) => Some(id.as_str()),
+        Some(CauseValue::String(id)) => Some(id.as_str()),
+        _ => None,
+    };
+    // Causes of `ck` and of the service can concern the whole restore.
+    let owner = Some(owner).filter(|owner| !matches!(*owner, CAUSE_OWNER | "subc"));
+    match row.or(owner).or(named) {
+        Some(part) => of_part(part, &words),
+        None => words,
+    }
+}
+
+fn words(owner: &str, cause: &Cause, sentence: Option<&str>) -> String {
     if let Some(sentence) = recovery_key::earlier_needed(cause) {
         return sentence;
     }
-    let owner = cause.module.as_deref().unwrap_or(CAUSE_OWNER);
     let text = |key| match cause.values.get(key) {
-        Some(subc_control::restore::CauseValue::Thing { id, .. }) => Some(one_line(id)),
-        Some(subc_control::restore::CauseValue::String(text)) => Some(one_line(text)),
+        Some(CauseValue::Thing { id, .. }) => Some(one_line(id)),
+        Some(CauseValue::String(text)) => Some(one_line(text)),
         _ => None,
     };
     if owner == CAUSE_OWNER {
-        let part = || {
-            text("module")
-                .or(row.map(one_line))
-                .map_or_else(|| "this part".to_owned(), |module| name(&module))
-        };
-        if cause.code == "restore_data_moved" {
-            return format!("The data folder of {} has moved since the restore. Nothing was moved. Put the setting back, then try again.", part());
-        }
         let occupied = (cause.code == "restore_name_taken")
             .then(|| text("path"))
             .flatten()
             .map(|path| format!("Something else already uses {path}."));
-        if let (Some(undo), Some(stage)) = (text("undo"), text("stage")) {
-            let first = occupied.map_or_else(String::new, |line| format!("{line} "));
-            return format!("{first}{}'s data from before lies in {undo}, what was restored in {stage}. Connect the disk, close the program that uses it, or free some room, then try again.", part());
-        }
         if let Some(undo) = text("undo") {
             let first = occupied.map_or_else(String::new, |line| format!("{line} "));
-            return format!("{first}Nothing was moved. Check {undo} for {}'s data from before. Connect the disk or close the program that uses it, then try again.", part());
+            return match text("stage") {
+                Some(stage) => format!("{first}The data from before lies in {undo}, what was restored in {stage}. Connect the disk, close the program that uses it, or free some room, then try again."),
+                None => format!("{first}Nothing was moved. Check {undo} for the data from before. Connect the disk or close the program that uses it, then try again."),
+            };
         }
         if let Some(occupied) = occupied {
             return occupied;
         }
         if cause.code == "folder_unreadable" {
-            if let Some(reason) = text("reason") {
-                return format!("{}: {reason}", part());
-            }
-            return format!(
-                "{}: CortexKit could not verify the prepared backup files or their destination.",
-                part()
-            );
+            return text("reason").unwrap_or_else(|| {
+                "CortexKit could not verify the prepared backup files or their destination.".into()
+            });
         }
     }
     if let Some(sentence) = sentence.and_then(subc_control::restore::refusal_sentence) {
         return one_line(&sentence);
     }
-    match published_about(owner, &cause.code) {
-        Some(about) if owner == CAUSE_OWNER && row.is_some() => {
-            let part = name(row.unwrap_or_default());
-            let possessive = if part.ends_with('s') {
-                format!("{part}'")
-            } else {
-                format!("{part}'s")
-            };
-            about
-                .replace("A module's", &possessive)
-                .replace("a module's", &possessive)
-                .replace("The module", &part)
-                .replace("A module", &part)
-                .replace("a module", &part)
-                .replace("A part", &part)
-                .replace("a part", &part)
-        }
-        Some(about) => about.into(),
-        None => format!("{} gave a reason: {}.", name(owner), one_line(&cause.code)),
-    }
+    published_about(owner, &cause.code).unwrap_or_else(|| {
+        format!(
+            "{} gave a reason: {}.",
+            part_name(owner),
+            one_line(&cause.code)
+        )
+    })
 }
 
 fn download_progress(done: Option<u64>, total: Option<u64>) -> Option<String> {
@@ -803,16 +912,16 @@ fn restore_repairs_name_the_part_that_did_not_finish_starting() {
     let cause = Cause::new("start_timed_out", "wait").with_module("ck");
     assert_eq!(
         reason(Some("entorhinal"), &cause, None),
-        "Fonsos and Projects did not finish starting with the restored data."
+        "Fonsos and Projects: This part did not finish starting with the restored data."
     );
     assert_eq!(
         reason(None, &cause, None),
-        "The module did not finish starting with the restored data."
+        "This part did not finish starting with the restored data."
     );
     let cause = Cause::new("module_restore_failed", "defect").with_module("ck");
     assert_eq!(
         reason(Some("cingulate"), &cause, None),
-        "Approvals' restore program did not return a valid answer."
+        "Approvals: This part's restore program did not return a valid answer."
     );
 }
 
@@ -845,6 +954,7 @@ fn restore_repairs_print_only_open_todo_rows_and_the_projects_command() {
         &mut text,
         &serde_json::json!({"run": "a", "rows": rows}),
         "a",
+        true,
     );
     assert!(text.contains("These projects need a folder on this computer: orchardfold, lanternfold and 10 more.\n    ck projects add-root <project> <folder>\n"), "{text}");
     assert!(text.contains("Approvals: Review the saved choice."));
@@ -853,8 +963,8 @@ fn restore_repairs_print_only_open_todo_rows_and_the_projects_command() {
             .count(),
         1
     );
-    assert_eq!(text.matches("needs to review permissions").count(), 16);
-    assert!(!text.contains("set a new recovery key"));
+    assert_eq!(text.matches("  Look at the permissions on this computer, and give the ones again that you still want: open Permissions in Alfonso.\n").count(), 16);
+    assert!(!text.contains("Make a new recovery key"));
     assert!(text.ends_with("  And 2 more tasks.\n"));
 }
 
@@ -902,7 +1012,7 @@ fn restore_reports_both_locations_if_undo_fails_during_the_exchange() {
         "values":{"module":{"id":"example"}, "path":"~/data/new", "undo":"~/undo", "stage":"~/stage"}
     })).unwrap();
     let sentence = reason(None, &cause, None);
-    assert!(sentence.contains("Something else already uses ~/data/new."));
+    assert!(sentence.starts_with("example: Something else already uses ~/data/new."));
     assert!(sentence.contains("data from before lies in ~/undo, what was restored in ~/stage."));
     assert!(sentence.contains("close the program"));
 }
@@ -915,7 +1025,169 @@ fn restore_names_the_part_that_a_cause_of_ck_stands_at() {
     }))
     .unwrap();
     assert!(reason(Some("cingulate"), &cause, None).starts_with("Approvals: "));
-    assert!(reason(None, &cause, None).starts_with("this part: "));
+    assert!(reason(None, &cause, None).starts_with("CortexKit could not verify "));
+}
+
+#[cfg(test)]
+#[test]
+fn restore_ending_names_the_part_that_failed_and_the_ones_behind_it() {
+    let mut wire: Value = serde_json::from_str(include_str!(
+        "../../../../vectors/restore-run-v1/status-partial.json"
+    ))
+    .unwrap();
+    let sentence = "The local store or restore folder could not be used.";
+    let mut modules = vec![
+        serde_json::json!({"module":"aft", "state":"back"}),
+        serde_json::json!({"module":"entorhinal", "state":"held", "sentence":sentence,
+            "causes":[{"code":"store_unavailable", "group":"disk", "module":"entorhinal"}]}),
+    ];
+    // Left alone is what the service holds and what it only skipped.
+    for (module, state) in [
+        ("prefrontal", "held"),
+        ("basal", "held"),
+        ("occipital", "left_out"),
+        ("cingulate", "left_out"),
+        ("wernicke", "as_before"),
+    ] {
+        modules.push(serde_json::json!({"module":module, "state":state}));
+    }
+    wire["run"]["modules"] = modules.into();
+    let text = |wire: &Value| {
+        let status: RestoreStatus = serde_json::from_value(wire.clone()).unwrap();
+        let run = status.run.as_ref().unwrap();
+        ending(Path::new("."), &run.run, &status, wire, &run.state)
+    };
+    let shown = text(&wire);
+    assert!(
+        shown.starts_with(&format!(
+            "Some parts didn't come back. The others are ready.\n  Fonsos and Projects: {sentence}\n  Not tried because of that: Agent Coordination, Approvals and 3 more.\n"
+        )),
+        "{shown}"
+    );
+    // Nobody failed if the person stopped it.
+    let mut stopped = wire.clone();
+    stopped["run"]["state"] = "stopped".into();
+    assert!(!text(&stopped).contains("Not tried"));
+    wire["run"]["modules"].as_array_mut().unwrap().truncate(2);
+    assert!(!text(&wire).contains("Not tried"));
+}
+
+#[cfg(test)]
+#[test]
+fn restore_ending_offers_to_go_on_only_if_that_can_help() {
+    let shown = |parts: &[(&str, &str)], state: &str, can: &[&str]| {
+        let mut wire: Value = serde_json::from_str(include_str!(
+            "../../../../vectors/restore-run-v1/status-partial.json"
+        ))
+        .unwrap();
+        let rows = parts.iter().map(|(module, code)| {
+            serde_json::json!({"module":module, "state":state,
+                "causes":[{"code":code, "group":"other", "module":"ck"}]})
+        });
+        wire["run"]["modules"] = rows.collect();
+        wire["run"]["can"] = serde_json::json!(can);
+        let status: RestoreStatus = serde_json::from_value(wire.clone()).unwrap();
+        let run = status.run.as_ref().unwrap();
+        ending(Path::new("."), &run.run, &status, &wire, &run.state)
+    };
+    let undoable = ["try_again", "undo", "dismiss"];
+    for code in drive::NEEDS_NEW_PLAN {
+        let text = shown(&[("aft", code)], "held", &undoable);
+        assert!(
+            text.contains("To take it back: ck restore --undo rr_"),
+            "{text}"
+        );
+        assert!(!text.contains("--continue"), "{text}");
+        assert!(!text.contains("new plan: "), "{text}");
+    }
+    let text = shown(&[("aft", "no_room")], "held", &undoable);
+    assert!(
+        text.contains("To go on with it: ck restore --continue rr_"),
+        "{text}"
+    );
+    // Going on can still bring the other part back.
+    let text = shown(
+        &[("aft", "programs_changed"), ("basal", "no_room")],
+        "held",
+        &undoable,
+    );
+    assert!(
+        text.contains("To go on with it: ck restore --continue rr_"),
+        "{text}"
+    );
+
+    let text = shown(
+        &[("aft", "programs_changed")],
+        "left_out",
+        &["try_again", "dismiss"],
+    );
+    assert!(
+        text.contains("To start again with a new plan: ck restore\n"),
+        "{text}"
+    );
+    assert!(!text.contains("--continue"), "{text}");
+    let text = shown(
+        &[("aft", "programs_changed")],
+        "held",
+        &["try_again", "dismiss"],
+    );
+    assert!(
+        text.contains("To start again with a new plan: ck restore --dismiss rr_"),
+        "{text}"
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn restore_tasks_send_nobody_to_an_alfonso_that_is_not_here() {
+    let shown = |row: Value, alfonso: bool| {
+        let mut text = String::new();
+        let todo = serde_json::json!({"run":"a", "rows":[row]});
+        write_todo(&mut text, &todo, "a", alfonso);
+        text
+    };
+    let row = |module: &str, code: &str, values: Value| {
+        serde_json::json!({"id":"a", "module":module, "code":code, "group":"other",
+            "values":values, "done":false})
+    };
+    let unknown = row("cingulate", "a_new_task", serde_json::json!({}));
+    assert!(shown(unknown.clone(), true)
+        .ends_with("for you to do. Open Backup and Restore in Alfonso to see it.\n"));
+    assert!(shown(unknown, false).ends_with(
+        "for you to do. You can see it in Alfonso on another computer or phone that's connected to this one.\n"
+    ));
+
+    let asleep = |count: u64| {
+        row(
+            "prefrontal",
+            "wake_fonsos",
+            serde_json::json!({"count":count}),
+        )
+    };
+    let one = "1 Fonso came back asleep, so that nothing starts by itself. Write to it in Alfonso, or wake it there, when it should go on working.";
+    let more = "3 Fonsos came back asleep, so that nothing starts by itself. Write to each one in Alfonso, or wake it there, when it should go on working.";
+    for (count, sentence) in [(1, one), (3, more)] {
+        assert!(
+            shown(asleep(count), true).ends_with(&format!("  Agent Coordination: {sentence}\n"))
+        );
+        assert!(shown(asleep(count), false).ends_with(&format!(
+            "{sentence} To do that, connect this computer to Alfonso on another computer or on your phone.\n"
+        )));
+    }
+    // What a command does, too, needs no Alfonso.
+    let phone = row("ck", "pair_phone", serde_json::json!({}));
+    assert_eq!(shown(phone.clone(), false), shown(phone, true));
+}
+
+#[cfg(test)]
+#[test]
+fn restore_sentence_that_begins_with_its_part_is_not_named_twice() {
+    for (sentence, shown) in [
+        ("Approvals is locked.", "Approvals is locked."),
+        ("It is locked.", "Approvals: It is locked."),
+    ] {
+        assert_eq!(of_part("cingulate", sentence), shown);
+    }
 }
 
 #[cfg(test)]
@@ -936,24 +1208,24 @@ fn restore_reports_which_start_marker_could_not_be_read() {
 #[test]
 fn restore_reason_uses_a_published_description_before_an_unknown_code() {
     let cause = Cause::new("undelivered", "other").with_module("example");
-    let shared = SHARED_REFUSALS
-        .causes
-        .iter()
-        .find(|row| row.code == "undelivered")
-        .unwrap();
-    assert_eq!(reason(Some("example"), &cause, None), shared.about);
+    let shared = shared_refusal("undelivered").unwrap();
+    assert!(!shared.contains("module"));
+    assert_eq!(
+        reason(Some("example"), &cause, None),
+        format!("example: {shared}")
+    );
     assert_eq!(
         reason(
             Some("example"),
             &cause,
             Some("Wait for your other computer.")
         ),
-        "Wait for your other computer."
+        "example: Wait for your other computer."
     );
     let unknown = Cause::new("from_the_part", "other").with_module("example");
     assert_eq!(
         reason(Some("example"), &unknown, None),
-        "Another part of CortexKit gave a reason: from_the_part."
+        "example gave a reason: from_the_part."
     );
 }
 

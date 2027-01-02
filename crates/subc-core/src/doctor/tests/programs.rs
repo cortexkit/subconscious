@@ -31,7 +31,7 @@ impl DaemonScript {
     }
 }
 
-struct Prompt<F>(F);
+pub(super) struct Prompt<F>(pub(super) F);
 impl<F: Fn(&str) -> bool> Prompter for Prompt<F> {
     fn interactive(&self) -> bool {
         true
@@ -45,7 +45,7 @@ impl<F: Fn(&str) -> bool> Prompter for Prompt<F> {
     }
 }
 
-struct NoTerminal;
+pub(super) struct NoTerminal;
 impl Prompter for NoTerminal {
     fn interactive(&self) -> bool {
         false
@@ -55,17 +55,17 @@ impl Prompter for NoTerminal {
     }
 }
 
-struct Rig {
-    host: Arc<Fixture>,
+pub(super) struct Rig {
+    pub(super) host: Arc<Fixture>,
     entries: BTreeMap<String, Value>,
-    config: ProgramConfig,
+    pub(super) config: ProgramConfig,
     scenarios: PathBuf,
     interrupt: Arc<Interrupt>,
-    limits: Limits,
+    pub(super) limits: Limits,
 }
 
 impl Rig {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let host = Fixture::new("doctor-program");
         let scenarios = host.data.join("doctor-fixture");
         fs::create_dir(&scenarios).unwrap();
@@ -90,7 +90,7 @@ impl Rig {
         }
     }
 
-    fn host_mut(&mut self) -> &mut Fixture {
+    pub(super) fn host_mut(&mut self) -> &mut Fixture {
         Arc::get_mut(&mut self.host).unwrap()
     }
 
@@ -100,7 +100,7 @@ impl Rig {
             .doctor_declarations = ids.iter().map(|id| (*id).to_owned()).collect();
     }
 
-    fn program(&mut self, id: &str, scenario: Value) -> PathBuf {
+    pub(super) fn program(&mut self, id: &str, scenario: Value) -> PathBuf {
         let fixture = std::env::var_os("CK_DOCTOR_TEST_FIXTURE").map_or_else(
             || cortexkit_test_support::cargo_profile_bin("doctor-module-fixture"),
             PathBuf::from,
@@ -130,7 +130,7 @@ impl Rig {
         self.scenarios.join(format!("{id}.fixed"))
     }
 
-    fn write_config(&self) {
+    pub(super) fn write_config(&self) {
         fs::write(
             &self.config.path,
             format!(
@@ -141,7 +141,7 @@ impl Rig {
         .unwrap();
     }
 
-    fn run(&self, fix: bool, prompter: &dyn Prompter) -> ProgramRun {
+    pub(super) fn run(&self, fix: bool, prompter: &dyn Prompter) -> ProgramRun {
         self.run_with_options(
             DoctorOptions {
                 fix,
@@ -233,7 +233,7 @@ fn actions(daemon: &FakeDaemon) -> Vec<&'static str> {
     calls(daemon).into_iter().map(|(call, _)| call).collect()
 }
 
-fn first_fix(run: &ProgramRun) -> &ModuleFix {
+pub(super) fn first_fix(run: &ProgramRun) -> &ModuleFix {
     &run.run.document.fix.as_ref().unwrap().module_fixes[0]
 }
 
@@ -421,7 +421,7 @@ fn doctor_stream_fix_rechecks_each_approved_digest_and_never_reverts() {
     );
 }
 
-fn result(row: &ModuleFix) -> ModuleFixOutcome {
+pub(super) fn result(row: &ModuleFix) -> ModuleFixOutcome {
     row.result.as_ref().unwrap().outcome
 }
 

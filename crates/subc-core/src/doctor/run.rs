@@ -249,7 +249,7 @@ pub fn check_with_progress(
     )
 }
 
-fn check_progress_on(
+pub(super) fn check_progress_on(
     host: Arc<dyn DoctorHost>,
     path: Option<PathBuf>,
     first_module: Option<&str>,
@@ -280,6 +280,7 @@ fn check_progress_on(
         jobs[..=index].rotate_right(1);
     }
     progress(CheckProgress::Configured(&ids))?;
+    let asked: BTreeSet<_> = jobs.iter().map(|(id, _)| id.clone()).collect();
     thread::scope(|scope| {
         let (sender, receiver) = mpsc::channel();
         let stack = sender.clone();
@@ -304,32 +305,13 @@ fn check_progress_on(
         });
 
         let mut declarations = None;
-        let mut waiting = Vec::new();
+        let mut stack: Option<Box<Pass>> = None;
+        let mut waiting: Vec<CompletedCheck> = Vec::new();
         let mut not_asked = configured.modules;
         for update in receiver {
             match update {
                 Update::Admitted(id) => progress(CheckProgress::ModuleStarted(&id))?,
-                Update::Stack(mut local) => {
-                    let running = local.running_modules;
-                    let declared = std::mem::take(&mut local.doctor_declarations);
-                    local.findings.extend(configured.findings.iter().cloned());
-                    Finding::sort(&mut local.findings);
-                    progress(CheckProgress::Stack(
-                        &local.report(path.clone(), None, None).document,
-                        running,
-                    ))?;
-                    // A group includes daemon and helper findings, so do not emit
-                    // a helper result before the stack's module observations.
-                    for row in not_asked.drain(..) {
-                        progress(CheckProgress::ModuleStarted(&row.id))?;
-                        progress(CheckProgress::ModuleFinished(row, Vec::new()))?;
-                    }
-                    for check in waiting.drain(..) {
-                        let (row, findings) = CompletedCheck::classify(check, &declared);
-                        progress(CheckProgress::ModuleFinished(row, findings))?;
-                    }
-                    declarations = Some(declared);
-                }
+                Update::Stack(local) => stack = Some(local),
                 Update::Completed(check) => match &declarations {
                     Some(declared) => {
                         let (row, findings) = check.classify(declared);
@@ -338,6 +320,41 @@ fn check_progress_on(
                     None => waiting.push(check),
                 },
             }
+            // The stack's findings offer an undo. Whether they may depends on what the
+            // failing parts' own checks say, so wait for those.
+            let Some(mut local) = stack.take_if(|local| {
+                !asked
+                    .iter()
+                    .filter(|id| local.undo.parts.contains(*id))
+                    .any(|id| !waiting.iter().any(|check| check.id == *id))
+            }) else {
+                continue;
+            };
+            let running = local.running_modules;
+            let declared = std::mem::take(&mut local.doctor_declarations);
+            let finished: Vec<_> = waiting
+                .drain(..)
+                .map(|check| check.classify(&declared))
+                .collect();
+            for (_, findings) in &finished {
+                local.leave_out_of_undo(&window_checks::explained_by_part(findings));
+            }
+            local.findings.extend(configured.findings.iter().cloned());
+            Finding::sort(&mut local.findings);
+            progress(CheckProgress::Stack(
+                &local.report(path.clone(), None, None).document,
+                running,
+            ))?;
+            // A group includes daemon and helper findings, so do not emit
+            // a helper result before the stack's module observations.
+            for row in not_asked.drain(..) {
+                progress(CheckProgress::ModuleStarted(&row.id))?;
+                progress(CheckProgress::ModuleFinished(row, Vec::new()))?;
+            }
+            for (row, findings) in finished {
+                progress(CheckProgress::ModuleFinished(row, findings))?;
+            }
+            declarations = Some(declared);
         }
         Ok(())
     })
@@ -517,7 +534,7 @@ fn quick_program_pass(
 fn fix_program_pass(
     host: &Arc<dyn DoctorHost>,
     first: Pass,
-    check: impl FnOnce() -> Pass,
+    check: impl Fn() -> Pass,
     programs: &Programs<'_>,
     limits: &Limits,
     config: &ProgramConfig,
@@ -537,9 +554,11 @@ fn fix_program_pass(
         return (first, report, None);
     }
     {
-        use super::{program_fixes, ModuleFixSkip};
+        use super::{program_fixes, ModuleFixOutcome, ModuleFixSkip};
 
-        if first.offer.is_some() {
+        // After half an update, the programs don't belong together. A part's repair
+        // by one of them could be lost or do harm, so the undo comes first.
+        if first.offer.is_some() && (first.manager_overdue || first.undo.unfinished) {
             let reason = if first.manager_overdue {
                 ModuleFixSkip::ManagerObservationOverdue
             } else {
@@ -550,24 +569,53 @@ fn fix_program_pass(
             report.module_fixes = rows;
             return (last, report, exit);
         }
+        // What the parts can repair themselves comes before the undo of an update. That
+        // undo takes back every part of it, and an older program may know no repair.
         let mut first = first;
         let daemon = first.daemon.take();
         let repairs =
             program_fixes::repair(programs, host, daemon, limits.rpc, config, first.checked());
-        let report = FixReport {
-            result: None,
-            skipped: Some(FixSkip::NothingToFix),
-            findings_before: first.findings.clone(),
-            module_fixes: repairs.rows,
-        };
+        let findings_before = first.findings.clone();
+        // A part that explained its trouble, or that has just been repaired and may
+        // still be starting, is no reason for an undo in this run any more.
+        let mut settled = window_checks::explained_by_part(&findings_before);
+        settled.extend(
+            repairs
+                .rows
+                .iter()
+                .filter(|row| {
+                    row.result
+                        .as_ref()
+                        .is_some_and(|result| result.outcome == ModuleFixOutcome::Fixed)
+                })
+                .map(|row| row.module.clone()),
+        );
         let mut last = if repairs.recheck && programs.interrupt.signal().is_none() {
             check()
         } else {
             first
         };
+        last.leave_out_of_undo(&settled);
+        let mut exit = None;
+        let mut report = FixReport {
+            result: None,
+            skipped: Some(FixSkip::NothingToFix),
+            findings_before: Vec::new(),
+            module_fixes: Vec::new(),
+        };
+        if last.offer.is_some() {
+            if programs.interrupt.signal().is_some() {
+                report.skipped = Some(FixSkip::Interrupted);
+            } else {
+                (last, report, exit) = fix::attempt(host.as_ref(), last, check);
+                last.leave_out_of_undo(&settled);
+            }
+        }
+        report.findings_before = findings_before;
+        report.module_fixes = repairs.rows;
         last.findings.extend(repairs.warnings);
         Finding::sort(&mut last.findings);
-        (last, report, repairs.failed.then_some(1))
+        (last, report, exit.or(repairs.failed.then_some(1)))
     }
 }
 
@@ -575,6 +623,7 @@ fn fix_program_pass(
 pub(super) struct Pass {
     pub(super) findings: Vec<Finding>,
     pub(super) offer: Option<Offer>,
+    undo: window_checks::UndoReasons,
     pub(super) manager_overdue: bool,
     daemon_answered: bool,
     tails: Vec<LogTailRecord>,
@@ -594,8 +643,18 @@ impl Pass {
             checks.findings.clear();
         }
         self.findings.append(&mut checks.findings);
+        self.leave_out_of_undo(&window_checks::explained_by_part(&self.findings));
         Finding::sort(&mut self.findings);
         self.programs = Some(checks);
+    }
+
+    fn leave_out_of_undo(&mut self, parts: &BTreeSet<String>) {
+        window_checks::leave_out_of_undo(
+            parts,
+            &mut self.findings,
+            &mut self.offer,
+            &mut self.undo,
+        );
     }
 
     fn checked(&self) -> &[CheckedProgram] {
@@ -923,6 +982,7 @@ fn pass(
     let WindowFindings {
         findings: window_findings,
         offer,
+        mut undo,
         blocker,
     } = windows.receive();
     findings.extend(window_findings);
@@ -961,7 +1021,13 @@ fn pass(
     findings.extend(service_findings);
     // Nothing runs before the person has answered, and no undo changes that.
     let held = findings.iter().any(module_checks::is_held_computer);
-    let offer = offer.filter(|_| !held);
+    let mut offer = offer.filter(|_| !held && describe.override_path.is_none());
+    window_checks::leave_out_of_undo(
+        &window_checks::explained_by_part(&findings),
+        &mut findings,
+        &mut offer,
+        &mut undo,
+    );
     window_checks::settle_older_updates(&mut findings, offer.as_ref());
     // The service answers the checks above, which costs it processor time. If it
     // was busy meanwhile, measure again now that they have ended.
@@ -975,7 +1041,8 @@ fn pass(
     Finding::sort(&mut findings);
     Pass {
         findings,
-        offer: offer.filter(|_| describe.override_path.is_none()),
+        offer,
+        undo,
         manager_overdue,
         daemon_answered: describe.answered,
         tails,

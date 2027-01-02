@@ -1,10 +1,10 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use cortexkit_causes::{Value, MAX_NAMES};
+use cortexkit_causes::{Group, Value, MAX_NAMES};
 use serde_json::json;
 
 use crate::{
-    setup::{presentation::part_name, Component},
+    setup::{presentation::part_name, vault_password::waits_for_vault, Component},
     window::{
         journal::{Action, Liveness, Snapshot, State},
         sweep::{legacy_title, SweepReport, DAY_MS},
@@ -30,7 +30,19 @@ pub(crate) struct WindowScan {
 pub(super) struct WindowFindings {
     pub(super) findings: Vec<Finding>,
     pub(super) offer: Option<Offer>,
+    pub(super) undo: UndoReasons,
     pub(super) blocker: Option<(&'static str, String)>,
+}
+
+/// Why the undo of the newest update is offered.
+#[derive(Default)]
+pub(super) struct UndoReasons {
+    /// The update, or an undo of it, stopped halfway. Then the programs on this
+    /// computer don't belong together, whatever the parts say.
+    pub(super) unfinished: bool,
+    /// The parts that fail since the update and were well before it. The service
+    /// itself is `daemon`.
+    pub(super) parts: BTreeSet<String>,
 }
 
 pub(super) fn classify(
@@ -75,7 +87,7 @@ pub(super) fn classify(
             .unwrap_or(snapshot.began_ms);
         let parts = meta.map_or(&[][..], |meta| meta.parts.as_slice());
         let newest = newer.is_empty();
-        let mut offer = false;
+        let mut failing = BTreeSet::new();
         if let Some(meta) = meta {
             if state == State::Open && snapshot.unfinished().is_none() && meta.finished_ms.is_some()
             {
@@ -93,13 +105,13 @@ pub(super) fn classify(
                         result
                             .findings
                             .push(with_update_facts(finding, at_ms, parts));
-                        offer = true;
+                        failing.insert(module.clone());
                     }
                     if module == "daemon"
                         && !intentionally_stopped
                         && sample.status == crate::window::update::Health::Unknown
                     {
-                        offer = true;
+                        failing.insert(module.clone());
                     }
                 }
             }
@@ -135,11 +147,16 @@ pub(super) fn classify(
         } else {
             state
         };
+        let halfway = matches!(state, State::Interrupted | State::RevertInterrupted);
         if newest
             && offer_allowed
             && meta.is_none_or(|meta| !meta.unbacked)
-            && (offer || matches!(state, State::Interrupted | State::RevertInterrupted))
+            && (halfway || !failing.is_empty())
         {
+            result.undo = UndoReasons {
+                unfinished: halfway,
+                parts: failing,
+            };
             result.offer = Some(Offer {
                 command: "ck upgrade --undo".into(),
                 window_id: snapshot.id.clone(),
@@ -286,11 +303,75 @@ fn sweep_finding(
     ))
 }
 
+/// The parts whose trouble an older program wouldn't end, by what they say
+/// themselves:
+///
+/// * the part's own doctor found an error and has a repair for it, or
+/// * the part names the disk (a damaged database, no free space), the locked vault or
+///   a missing sign-in as the cause, and not an update, or
+/// * it needs the vault, which waits for its password.
+///
+/// An error without a cause and without a repair says nothing about the program, so
+/// such a part stays a reason for an undo.
+pub(super) fn explained_by_part(findings: &[Finding]) -> BTreeSet<String> {
+    let vault_locked = findings.iter().any(|finding| finding.id == "vault.locked");
+    let outside_the_program = |finding: &Finding| {
+        let groups: Vec<_> = finding
+            .causes
+            .iter()
+            .flat_map(|causes| causes.iter())
+            .map(|cause| cause.group_for_reader())
+            .collect();
+        !groups.contains(&Group::UPDATE)
+            && [Group::DISK, Group::VAULT_LOCKED, Group::SIGN_IN]
+                .iter()
+                .any(|group| groups.contains(group))
+    };
+    findings
+        .iter()
+        .filter(|finding| {
+            matches!(finding.layer, Layer::Module | Layer::ModuleProgram)
+                && finding.severity == Severity::Error
+                && finding.owner != "ck"
+        })
+        .filter(|finding| {
+            finding.stream_fix().is_some()
+                || outside_the_program(finding)
+                || (vault_locked && waits_for_vault(&finding.owner))
+        })
+        .map(|finding| finding.owner.clone())
+        .collect()
+}
+
+/// Leaves `explained` parts out of the reasons for an undo, and takes the offer away
+/// if none is left. What the update had to do with such a part is only a note then:
+/// the part's own finding says what to do.
+pub(super) fn leave_out_of_undo(
+    explained: &BTreeSet<String>,
+    findings: &mut [Finding],
+    offer: &mut Option<Offer>,
+    undo: &mut UndoReasons,
+) {
+    undo.parts.retain(|part| !explained.contains(part));
+    if !undo.unfinished && undo.parts.is_empty() {
+        *offer = None;
+    }
+    for finding in findings {
+        if finding.id == "window.unhealthy_update"
+            && finding.evidence["module"]
+                .as_str()
+                .is_some_and(|module| explained.contains(module))
+        {
+            finding.severity = Severity::Info;
+        }
+    }
+}
+
 /// An update that can't be taken back by itself any more, because a newer one
 /// followed, is only a note once the module it troubled is well again: nobody
 /// has to do anything.
 pub(super) fn settle_older_updates(findings: &mut [Finding], offer: Option<&Offer>) {
-    let troubled: std::collections::BTreeSet<_> = findings
+    let troubled: BTreeSet<_> = findings
         .iter()
         .filter(|finding| finding.layer != Layer::Window && finding.severity != Severity::Info)
         .map(|finding| finding.owner.clone())

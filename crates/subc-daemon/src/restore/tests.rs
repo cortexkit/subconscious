@@ -270,6 +270,7 @@ fn said(next: &Next) -> String {
         Next::Hold => "hold".into(),
         Next::Stop(modules) => format!("stop {modules:?}"),
         Next::Ready(_) => "ready".into(),
+        Next::RetryStart(module) => format!("retry start {module}"),
         Next::Step { step, .. } => format!("{} {:?}", step.step.module, step.step.phase),
         Next::End(outcome, _) => format!("{outcome:?}"),
     }
@@ -1145,6 +1146,31 @@ fn a_forced_stop_during_start_does_not_take_back_complete_data() {
 }
 
 #[test]
+fn waiting_for_vault_does_not_spend_the_restore_worker_budget() {
+    let mut rig = Rig::new(&[copy("example")]);
+    rig.does("example", Here);
+    rig.backup_ready();
+    let openings = rig.records.runs[RUN].openings;
+    for _ in 0..10 {
+        assert!(matches!(
+            rig.records.launch(true, rig.now).unwrap(),
+            Launch::Worker(_)
+        ));
+        assert!(rig.records.waiting_for_vault(RUN, true).unwrap());
+    }
+    assert_eq!(rig.records.runs[RUN].openings, openings);
+    assert!(rig.records.runs[RUN].open.is_none());
+    rig.does("example", Prepare);
+    assert!(rig.records.waiting_for_vault(RUN, true).unwrap());
+    rig.does("example", Check);
+    assert!(rig.records.waiting_for_vault(RUN, true).unwrap());
+    rig.does("example", Place);
+    assert!(rig.records.waiting_for_vault(RUN, true).unwrap());
+    rig.does("example", Start);
+    assert!(!rig.records.waiting_for_vault(RUN, true).unwrap());
+}
+
+#[test]
 fn a_short_journal_is_remembered_even_when_the_next_worker_reports_more_rows() {
     let mut rig = Rig::new(&[copy("example")]);
     let step = rig.step("example", Here);
@@ -1733,8 +1759,8 @@ fn the_question_tells_two_backups_of_one_name_apart() {
     };
     let (first, review) = question(1_735_689_600_000);
     assert_ne!(first, question(1_735_776_000_000).0);
-    assert!(first.starts_with("Bring back “Study” onto this computer from its backup of "));
-    assert!(first.contains(":00? 1 module comes back. Study leaves your account"));
+    assert!(first.starts_with("Bring back the backup of Study from "));
+    assert!(first.contains(":00, onto this computer? 1 part comes back. Study leaves your account"));
     assert!(
         first.contains("This is deleted here: 2 Fonsos, 1 profile."),
         "{first}"
@@ -1810,7 +1836,7 @@ fn restore_words_for_the_question_review_and_audit_use_only_confirmed_computer_f
     for (facts_reply, question_prefix, name) in [
         (
             RestoreSourceReply::new(false, Some(trusted), false),
-            format!("Bring back “Study” onto this computer from its backup of {when}?"),
+            format!("Bring back the backup of Study from {when}, onto this computer?"),
             Some("Study"),
         ),
         (

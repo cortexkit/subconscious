@@ -207,7 +207,7 @@ pub(super) fn module_name(id: &str) -> &str {
 
 /// The name for module `id`: the name it declared in the catalog this pass
 /// read, else ck's built-in name, else the id.
-fn report_module_name<'a>(report: &'a DoctorReport, id: &'a str) -> &'a str {
+pub(super) fn report_module_name<'a>(report: &'a DoctorReport, id: &'a str) -> &'a str {
     super::setup::Component::module_name(report.module_names.get(id).map(String::as_str), id)
 }
 
@@ -527,8 +527,12 @@ fn present_base(report: &DoctorReport, finding: &Finding) -> Presentation {
     };
     let undo = |message: &str| {
         let row = P::say(message);
+        // As a note, it says that the part's own finding explains the trouble.
         match &report.offer {
-            Some(offer) if text("window_id") == Some(offer.window_id.as_str()) => {
+            Some(offer)
+                if finding.severity != Severity::Info
+                    && text("window_id") == Some(offer.window_id.as_str()) =>
+            {
                 row.command("Undo it", &offer.command)
             }
             _ => row,

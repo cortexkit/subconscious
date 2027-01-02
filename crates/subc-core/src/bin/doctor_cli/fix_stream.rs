@@ -1,5 +1,4 @@
 use std::{
-    borrow::Cow,
     io::{self, Write},
     path::PathBuf,
     sync::{mpsc, Arc},
@@ -19,7 +18,7 @@ use super::{
     interrupt,
     invocation::Mode,
     presence::{self, Confirmation},
-    response_budget,
+    repair_words, response_budget,
     stream::{self, Events},
     LocalLogs, Terminal,
 };
@@ -233,15 +232,11 @@ fn select<'a>(run: &'a ProgramRun, key: &str, digest: &str, force: bool) -> Sele
     Ok(target)
 }
 
-fn result_message(result: Option<&ModuleFix>) -> (&'static str, Cow<'static, str>) {
-    if let Some(why) = result.and_then(|result| result.not_asked) {
-        return (
-            "failed",
-            format!("The module was not stopped: {why}.").into(),
-        );
-    }
-    let (outcome, message) = fixed_result_message(result);
-    (outcome, message.into())
+fn result_message(result: Option<&ModuleFix>) -> (&'static str, String) {
+    let Some(result) = result else {
+        return ("changed", repair_words::changed_for_apps());
+    };
+    (outcome(result), repair_words::for_apps(result))
 }
 
 fn result_causes(row: Option<&ModuleFix>) -> Causes {
@@ -298,40 +293,25 @@ fn result_causes(row: Option<&ModuleFix>) -> Causes {
     Causes::pass_on(cause, row.service_causes.as_ref(), "subc")
 }
 
-fn fixed_result_message(result: Option<&ModuleFix>) -> (&'static str, &'static str) {
-    let Some(result) = result else {
-        return (
-            "changed",
-            "The approved fix is no longer current and was not applied",
-        );
-    };
-    if result.restart == Some(ModuleRestart::Failed) {
-        return ("failed", "Could not restore the module's enabled state");
+fn outcome(result: &ModuleFix) -> &'static str {
+    if result.not_asked.is_some() || result.restart == Some(ModuleRestart::Failed) {
+        return "failed";
     }
     if let Some(skip) = result.skip_reason {
         return match skip {
-            ModuleFixSkip::ProgramChanged => (
-                "changed",
-                "The module program changed and the fix was not applied",
-            ),
-            ModuleFixSkip::StopFailed => ("failed", "The module could not be stopped for the fix"),
-            ModuleFixSkip::OperatorPresenceUnavailable => (
-                "failed",
-                "The module was not stopped. Verifying it's you didn't complete.",
-            ),
-            ModuleFixSkip::Interrupted | ModuleFixSkip::SignalSetupFailed => {
-                ("failed", "The module fix could not run safely")
-            }
-            _ => ("no_result", "The module fix did not return a result"),
+            ModuleFixSkip::ProgramChanged => "changed",
+            ModuleFixSkip::StopFailed
+            | ModuleFixSkip::OperatorPresenceUnavailable
+            | ModuleFixSkip::Interrupted
+            | ModuleFixSkip::SignalSetupFailed => "failed",
+            _ => "no_result",
         };
     }
     match result.result.as_ref().map(|result| result.outcome) {
-        Some(ModuleFixOutcome::Fixed) => ("fixed", "The module reported the fix was applied"),
-        Some(ModuleFixOutcome::Refused) => ("refused", "The module refused the fix"),
-        Some(ModuleFixOutcome::Failed) => ("failed", "The module could not apply the fix"),
-        Some(ModuleFixOutcome::NoResult) | None => {
-            ("no_result", "The module fix did not return a result")
-        }
+        Some(ModuleFixOutcome::Fixed) => "fixed",
+        Some(ModuleFixOutcome::Refused) => "refused",
+        Some(ModuleFixOutcome::Failed) => "failed",
+        Some(ModuleFixOutcome::NoResult) | None => "no_result",
     }
 }
 
@@ -449,7 +429,7 @@ mod tests {
         let (outcome, message) = result_message(Some(&fix));
         assert_eq!(outcome, "failed");
         assert!(
-            message.starts_with("The module was not stopped: "),
+            message.starts_with("The repair didn't start: the part has to stop for it"),
             "{message}"
         );
         assert!(message.contains("ck setup operator-prompt"), "{message}");

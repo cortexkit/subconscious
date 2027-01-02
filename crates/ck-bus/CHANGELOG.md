@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.13.125
+
+- After a restore onto a single new computer, or after its undo, Fonsos and Projects can have the message hub start anew, with a new key and empty shared lists (`ckbus.hub_renew`). A hub that other computers use is left alone.
+- Fonsos and Projects can ask which message hub this computer has chosen, also while that hub can't be reached. `ck hub join --cancel` needs it.
+
 ## 0.13.124
 
 - Built with cortexkit-doctor 0.7.11.

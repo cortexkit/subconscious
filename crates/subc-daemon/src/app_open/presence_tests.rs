@@ -403,8 +403,9 @@ async fn isolated_audit(case: &str) {
         std::fs::create_dir(&path).unwrap();
         command.env(key, path);
     }
+    // A busy Windows runner can take over half a minute to start the child.
     let output = tokio::time::timeout(
-        Duration::from_secs(30),
+        Duration::from_secs(120),
         subc_os::child_spawn::tokio_output(&mut command),
     )
     .await

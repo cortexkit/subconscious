@@ -70,7 +70,7 @@ use cortexkit_bus_naming::{
 };
 use nkeys::KeyPair;
 use serde_json::{json, Value};
-use subc_client_rs::{ModuleHandler, ServeOptions, SubcModuleError};
+use subc_client_rs::{ModuleHandle, ModuleHandler, ServeOptions, SubcModuleError};
 use subc_protocol::{
     manifest::ModuleManifest,
     session::{HealthReport, HealthStatus},
@@ -939,6 +939,7 @@ impl Bootstrap {
         self,
         manifest: ModuleManifest,
         handler: H,
+        on_connected: impl FnOnce(ModuleHandle),
     ) -> Result<(), SubcModuleError> {
         let connection_file = crate::credentials::vault::subc_arg(std::env::args_os())
             .ok_or(SubcModuleError::MissingSubcArg)?;
@@ -951,6 +952,7 @@ impl Bootstrap {
             .await?
             .ok_or(SubcModuleError::ConnectionClosedBeforeHelloAck)?;
         let machine_id = handle.machine_id().cloned();
+        on_connected(handle);
         let running = tokio::spawn(self.run(machine_id));
         let served = serving.await;
         running.abort();

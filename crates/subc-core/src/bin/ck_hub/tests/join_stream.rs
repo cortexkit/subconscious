@@ -1298,17 +1298,32 @@ async fn join_stream_failures_say_whether_anything_changed() {
     assert_eq!(run.outcome()["causes"][0]["started"], "no");
 
     let run = sample(
-        "computer-not-there",
-        refuse("fed_target_unavailable", None),
+        "part-not-answering",
+        refused_choice(CallFailure::Refused(ErrorBody {
+            code: "fed_target_unavailable".into(),
+            message: "Fonsos and Projects didn't confirm that it holds Fonso moves back. The main computer is unchanged. Try again.".into(),
+            detail: None,
+        })),
         join(false),
         yes,
     )
     .await;
-    assert_eq!(run.outcome()["code"], "computer_unavailable");
+    assert_eq!(run.outcome()["code"], "hub_change_refused");
+    assert_eq!(run.outcome()["refused_with"], "fed_target_unavailable");
     assert_eq!(run.outcome()["changed"], false);
     assert_eq!(
-        run.outcome()["causes"][0]["values"]["computer"],
-        json!({"id":PEER,"name":"Studio"})
+        run.outcome()["sentence"],
+        "Fonsos and Projects didn't confirm that it holds Fonso moves back."
+    );
+    assert_eq!(
+        run.outcome()["next"],
+        "The main computer is unchanged. Try again."
+    );
+    // Connected Devices had inside words for some of these before.
+    let run = play(refuse("fed_target_unavailable", None), join(false), yes).await;
+    assert_eq!(
+        run.outcome()["sentence"],
+        "A part of CortexKit on this computer didn't answer."
     );
 
     // Nobody knows what became of it.

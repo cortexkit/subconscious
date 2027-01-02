@@ -9,17 +9,25 @@ use subc_control::approver::{
 };
 use subc_protocol::approver::{
     self, ApproverAlg, ApproverKey, ApproverKind, ApproverPairing, EndWhat, ListedKey, ListedState,
-    ReadReply, TakeOverReply, TakeOverRequest, TakeOverResult, TakenOverNotice,
+    PlaceRequest, ReadReply, TakeOverReply, TakeOverRequest, TakeOverResult, TakenOverNotice,
 };
 
 use super::{wall_time_ms, ConfigStore};
 
+/// How long a list counts as that of a new computer, and how long a place stays open.
 const FIRST_KEY_WINDOW_MS: u64 = 24 * 60 * 60 * 1_000;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Approvers {
     pub(crate) computer: String,
     taken_over_ms: u64,
+    /// Since the first take-over, which brought no key, no key of this list could ever
+    /// approve, a person took none away, and no place was opened. The first of these ends it
+    /// for good, also if the key itself goes later. It says so positively because a service
+    /// that doesn't know this member drops it when it writes the record: the computer then
+    /// no longer counts as new.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    untouched: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     notice: Option<TakenOverNotice>,
     pairings: BTreeMap<String, Pairing>,
@@ -32,6 +40,11 @@ struct Pairing {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     first_key_open_until_ms: Option<u64>,
     may_add: Vec<String>,
+    /// Until when this device can bring the key of one app that it vouches for. The app's key
+    /// closes the place. A service that doesn't know this member drops it, and the place is
+    /// closed then, too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    app_open_until_ms: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -75,6 +88,10 @@ pub(crate) fn valid_fingerprint(value: &str) -> bool {
         && value
             .bytes()
             .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+pub(crate) fn valid_pairing(device_key: &str, may_add: &[String]) -> bool {
+    valid_fingerprint(device_key) && may_add.iter().all(|kind| valid_label(kind))
 }
 
 pub(crate) fn valid_label(value: &str) -> bool {
@@ -173,6 +190,20 @@ impl Key {
         self.removed_ms.get_or_insert(now_ms.max(since_ms));
     }
 
+    /// The key of this entry could approve after a yes to it.
+    fn only_waits(&self) -> bool {
+        self.state == ListedState::Waits
+            && self.removed_ms.is_none()
+            && self.kind != ApproverKind::Vault
+    }
+
+    /// A key that has been waiting gets a place that a person's yes or a new computer opened.
+    fn take_place(&mut self, now_ms: u64) {
+        self.state = ListedState::Taken;
+        self.origin = Origin::Pairing;
+        self.allowed_ms = Some(now_ms.max(self.since_ms));
+    }
+
     fn listed_state(&self) -> ListedState {
         // Earlier stores may have marked a vault key taken during take-over.
         if self.kind == ApproverKind::Vault {
@@ -183,9 +214,13 @@ impl Key {
     }
 
     pub(crate) fn matches_taken(&self, taken: &Self) -> bool {
+        self.matches_taken_by(Origin::Question, taken)
+    }
+
+    fn matches_taken_by(&self, origin: Origin, taken: &Self) -> bool {
         let mut expected = self.clone();
         expected.state = ListedState::Taken;
-        expected.origin = Origin::Question;
+        expected.origin = origin;
         expected.allowed_ms = taken.allowed_ms;
         expected.removed_ms = None;
         expected == *taken
@@ -214,7 +249,7 @@ impl Key {
             }
             .into(),
             this_computer: self.kind == ApproverKind::Local,
-            since_ms: if taken && self.origin == Origin::Question {
+            since_ms: if taken && (self.origin == Origin::Question || self.allowed_ms.is_some()) {
                 self.allowed_ms
             } else {
                 self.removed_ms.or(Some(self.since_ms))
@@ -312,6 +347,7 @@ impl Approvers {
         Ok(Self {
             computer: request.computer,
             taken_over_ms: now_ms,
+            untouched: keys.is_empty(),
             notice,
             pairings: BTreeMap::new(),
             keys,
@@ -331,10 +367,58 @@ impl Approvers {
                 .collect(),
             self.pairings
                 .iter()
-                .filter(|(_, pairing)| pairing.is_open(now_ms))
+                .filter(|(_, pairing)| pairing.is_open(pairing.first_key_open_until_ms, now_ms))
                 .map(|(id, _)| id.clone())
                 .collect(),
         )
+    }
+
+    /// Look at the list after each change, because a key can be gone again after the next one.
+    fn note_first_use(&mut self) {
+        self.untouched &= self.pairings.is_empty()
+            && self
+                .keys
+                .values()
+                .all(|key| key.state == ListedState::Waits && key.removed_ms.is_none());
+    }
+
+    fn is_new_computer(&self, now_ms: u64) -> bool {
+        self.untouched
+            && now_ms
+                .checked_sub(self.taken_over_ms)
+                .is_some_and(|age| age <= FIRST_KEY_WINDOW_MS)
+    }
+
+    /// Open the place for a device's first key, or give it to the key that waits already.
+    /// `confirmed` is a person's yes at this computer. Returns whether the place was used or
+    /// opened; the yes is over then.
+    fn place(
+        &mut self,
+        place: PlaceRequest,
+        confirmed: bool,
+        now_ms: u64,
+    ) -> Result<bool, Refusal> {
+        if !confirmed && !self.is_new_computer(now_ms) {
+            return Err(approver::NOT_CONFIRMED);
+        }
+        let device = place.device_key;
+        let mut own = self
+            .keys
+            .values_mut()
+            .filter(|key| key.device_key.as_ref() == Some(&device));
+        let is_first = match (own.next(), own.next()) {
+            (None, _) => true,
+            (Some(key), None) if key.kind.is_paired_device() && key.only_waits() => {
+                key.take_place(now_ms);
+                false
+            }
+            // A key that can approve already needs no place, and one that a person took away
+            // comes back only by a question that names it.
+            _ => return Ok(false),
+        };
+        self.pairings
+            .insert(device, Pairing::new(is_first, place.may_add, now_ms));
+        Ok(true)
     }
 
     fn confirm_pairing(&mut self, pairing: ApproverPairing, now_ms: u64) {
@@ -346,24 +430,51 @@ impl Approvers {
             .keys
             .values()
             .any(|key| key.device_key.as_ref() == Some(&device));
-        self.pairings.insert(
-            device,
-            Pairing {
-                confirmed_ms: now_ms,
-                first_key_open_until_ms: is_first
-                    .then(|| now_ms.saturating_add(FIRST_KEY_WINDOW_MS)),
-                may_add: pairing.may_add,
-            },
-        );
+        self.pairings
+            .insert(device, Pairing::new(is_first, pairing.may_add, now_ms));
+    }
+
+    /// Whether the computer `added_by` can bring this key of an app. Closes the place if so.
+    fn use_app_place(
+        pairings: &mut BTreeMap<String, Pairing>,
+        key: &Key,
+        added_by: Option<&String>,
+        now_ms: u64,
+    ) -> bool {
+        let Some(adder) = added_by else {
+            return false;
+        };
+        if key.kind != ApproverKind::PairedDesktop || key.device_key.as_ref() == Some(adder) {
+            return false;
+        }
+        let Some(pairing) = pairings.get_mut(adder) else {
+            return false;
+        };
+        let open = pairing.is_open(pairing.app_open_until_ms, now_ms);
+        if open {
+            pairing.app_open_until_ms = None;
+        }
+        open
     }
 
     fn offer(
         &mut self,
         device: ApproverKey,
+        added_by: Option<&String>,
         own_key_confirmed: impl FnOnce(&str) -> bool,
         now_ms: u64,
     ) -> Result<ListedState, Refusal> {
+        if added_by.is_some_and(|adder| !valid_fingerprint(adder)) {
+            return Err(approver::KEY_INVALID);
+        }
         let (fingerprint, mut key) = Key::new(device, now_ms, Origin::Enrollment)?;
+        // Another device can't bring back what a person took away here.
+        let added_by = added_by.filter(|_| {
+            !self
+                .keys
+                .values()
+                .any(|known| known.removed_ms.is_some() && known.device_key == key.device_key)
+        });
         if self
             .keys
             .get(&fingerprint)
@@ -376,6 +487,14 @@ impl Approvers {
             if known.kind == ApproverKind::Local && key.kind == ApproverKind::Vault {
                 known.kind = ApproverKind::Vault;
                 known.state = ListedState::Waits;
+            }
+            // The place counts for the entry in the list, not for what the offer says of it.
+            if known.only_waits()
+                && (known.kind, &known.device_key, &known.pairing_id)
+                    == (key.kind, &key.device_key, &key.pairing_id)
+                && Self::use_app_place(&mut self.pairings, known, added_by, now_ms)
+            {
+                known.take_place(now_ms);
             }
             return Ok(known.listed_state());
         }
@@ -399,12 +518,18 @@ impl Approvers {
                 .any(|key| key.device_key.as_ref() == Some(device))
             {
                 if let Some(pairing) = self.pairings.get_mut(device) {
-                    if pairing.is_open(now_ms) {
+                    if pairing.is_open(pairing.first_key_open_until_ms, now_ms) {
                         pairing.first_key_open_until_ms = None;
                         key.state = ListedState::Taken;
                         key.origin = Origin::Pairing;
                     }
                 }
+            }
+            if key.state == ListedState::Waits
+                && Self::use_app_place(&mut self.pairings, &key, added_by, now_ms)
+            {
+                key.state = ListedState::Taken;
+                key.origin = Origin::Pairing;
             }
         }
         let state = key.state;
@@ -415,6 +540,14 @@ impl Approvers {
     /// What a person takes away stays in the list, so that they can give it back. A key in
     /// the vault can never approve, so nothing is kept of it.
     fn take_off(&mut self, fingerprint: &str, now_ms: u64) {
+        // A device that the person doesn't want here can't bring an app either.
+        if let Some(pairing) = self
+            .keys
+            .get(fingerprint)
+            .and_then(|key| self.pairings.get_mut(key.device_key.as_ref()?))
+        {
+            pairing.app_open_until_ms = None;
+        }
         match self.keys.get_mut(fingerprint) {
             Some(key) if key.kind != ApproverKind::Vault => key.remove(now_ms),
             _ => {
@@ -447,11 +580,20 @@ fn view_revision(keys: &[ListedKey], open_devices: &[String]) -> String {
 }
 
 impl Pairing {
-    fn is_open(&self, now_ms: u64) -> bool {
-        now_ms >= self.confirmed_ms
-            && self
-                .first_key_open_until_ms
-                .is_some_and(|until| now_ms < until)
+    fn new(is_first: bool, may_add: Vec<String>, now_ms: u64) -> Self {
+        let until = now_ms.saturating_add(FIRST_KEY_WINDOW_MS);
+        let may_add_app = may_add.iter().any(|kind| kind == approver::MAY_ADD_APP);
+        Self {
+            confirmed_ms: now_ms,
+            first_key_open_until_ms: is_first.then_some(until),
+            may_add,
+            app_open_until_ms: may_add_app.then_some(until),
+        }
+    }
+
+    /// Whether one of the two places of this pairing is open, which ends at `until`.
+    fn is_open(&self, until: Option<u64>, now_ms: u64) -> bool {
+        now_ms >= self.confirmed_ms && until.is_some_and(|until| now_ms < until)
     }
 }
 
@@ -560,6 +702,9 @@ impl ConfigStore {
         let previous = self.envelope.body.approvers.clone();
         let mut next = previous.clone();
         let result = edit(&mut next)?;
+        if let Some(next) = &mut next {
+            next.note_first_use();
+        }
         if next != self.envelope.body.approvers {
             self.keep_mode_unless_published(|store| {
                 let previous_mode = store.envelope.integrity;
@@ -616,7 +761,12 @@ impl ConfigStore {
             let Some(list) = list.as_mut() else {
                 return Ok(false);
             };
-            if waiting.current(list) != Some(&waiting.key) {
+            let asked = waiting.current(list);
+            // A place can have taken the key while the question was open. A yes changes
+            // nothing then, but the person's no still counts.
+            let refuses_a_taken_key = !allow
+                && asked.is_some_and(|key| waiting.key.matches_taken_by(Origin::Pairing, key));
+            if asked != Some(&waiting.key) && !refuses_a_taken_key {
                 return Ok(false);
             }
             if allow {
@@ -658,10 +808,11 @@ impl ConfigStore {
             if !list.as_ref().is_some_and(|list| list.computer == previous) {
                 return Ok(false);
             }
-            *list = Some(Approvers::new(
-                TakeOverRequest::new(replacement, vec![]),
-                now_ms,
-            )?);
+            let mut anew = Approvers::new(TakeOverRequest::new(replacement, vec![]), now_ms)?;
+            // The person was told that nobody can approve here until they allow it again, so
+            // this isn't a new computer, whose first device needs no question.
+            anew.untouched = false;
+            *list = Some(anew);
             Ok(true)
         })
     }
@@ -697,16 +848,49 @@ impl ConfigStore {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn offer_approver(
         &mut self,
         device: ApproverKey,
         own_key_confirmed: impl FnOnce(&str) -> bool,
         now_ms: u64,
     ) -> Result<ListedState, Refusal> {
+        self.offer_approver_added_by(device, None, own_key_confirmed, now_ms)
+    }
+
+    /// `added_by` is the static key of the computer that vouches for the app with this key.
+    pub(crate) fn offer_approver_added_by(
+        &mut self,
+        device: ApproverKey,
+        added_by: Option<&String>,
+        own_key_confirmed: impl FnOnce(&str) -> bool,
+        now_ms: u64,
+    ) -> Result<ListedState, Refusal> {
         self.edit_approvers(|list| {
-            list.as_mut()
-                .ok_or(approver::TAKE_OVER_FIRST)?
-                .offer(device, own_key_confirmed, now_ms)
+            list.as_mut().ok_or(approver::TAKE_OVER_FIRST)?.offer(
+                device,
+                added_by,
+                own_key_confirmed,
+                now_ms,
+            )
+        })
+    }
+
+    /// Open the place for the device that adds this computer. `confirmed_for` is the identity
+    /// of this computer for which a person said yes. Returns whether that yes is used up.
+    pub(crate) fn place_approver(
+        &mut self,
+        place: PlaceRequest,
+        confirmed_for: Option<&str>,
+        now_ms: u64,
+    ) -> Result<bool, Refusal> {
+        if !valid_pairing(&place.device_key, &place.may_add) {
+            return Err(approver::KEY_INVALID);
+        }
+        self.edit_approvers(|list| {
+            let list = list.as_mut().ok_or(approver::TAKE_OVER_FIRST)?;
+            let confirmed = confirmed_for == Some(list.computer.as_str());
+            list.place(place, confirmed, now_ms)
         })
     }
 
@@ -789,6 +973,16 @@ fn audit_changes(previous: Option<&Approvers>, current: Option<&Approvers>, remo
                     Origin::Enrollment => "waiting",
                 };
                 record(change, fingerprint, Some(key.kind));
+            }
+        }
+        let open = |pairing: &Pairing| {
+            let until = pairing.first_key_open_until_ms?;
+            Some((pairing.confirmed_ms, until))
+        };
+        for (device, pairing) in &current.pairings {
+            let before = previous.and_then(|list| list.pairings.get(device));
+            if open(pairing).is_some() && before.and_then(open) != open(pairing) {
+                record("place_opened", device, None);
             }
         }
     }

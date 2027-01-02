@@ -4,7 +4,7 @@ use std::{collections::BTreeMap, fs, path::Path};
 
 use serde::{de::DeserializeOwned, Serialize};
 use serde_json::Value;
-use subc_protocol::{approver::*, session::OperatorConfirmRequest};
+use subc_protocol::{approver::*, session::OperatorConfirmRequest, ErrorBody};
 
 /// The members that a sample and its type have in common are all of them: nothing in the
 /// file gets lost, and the type adds nothing.
@@ -57,6 +57,22 @@ fn samples() -> BTreeMap<&'static str, Value> {
         2,
     );
     anew.approver_list = Some(ApproverListChange::StartAnew);
+    let mut adder = OperatorConfirmRequest::new("Show a code to add this computer?", 4, 2);
+    adder.approver_list = Some(ApproverListChange::PlaceAdder);
+    let app = ApproverKey::paired(
+        ApproverKind::PairedDesktop,
+        ApproverAlg::P256,
+        phone().public_key,
+        "b2".repeat(32),
+        "7f3a9c01:9".into(),
+        Some("Example laptop".into()),
+    );
+    let place = || {
+        both_ways(PlaceRequest::new(
+            "a1".repeat(32),
+            vec!["phone".into(), MAY_ADD_APP.into()],
+        ))
+    };
     let revision = "f1".repeat(32);
     let open = vec!["c3".repeat(32)];
     BTreeMap::from([
@@ -87,6 +103,27 @@ fn samples() -> BTreeMap<&'static str, Value> {
             )),
         ),
         ("offer.json", both_ways(OfferRequest::new(phone()))),
+        (
+            "offer-added-by.json",
+            both_ways(OfferRequest::new(app).with_added_by("a1".repeat(32))),
+        ),
+        ("place.json", place()),
+        // The answer is the same body again.
+        ("place-reply.json", place()),
+        (
+            "place-refused-not-confirmed.json",
+            both_ways(ErrorBody::new(
+                NOT_CONFIRMED,
+                "Nobody has confirmed at this computer that another device adds it.",
+            )),
+        ),
+        (
+            "place-refused-key-invalid.json",
+            both_ways(ErrorBody::new(
+                KEY_INVALID,
+                "The approval key request is not valid.",
+            )),
+        ),
         (
             "offer-taken.json",
             both_ways(OfferReply::new(ListedState::Taken)),
@@ -124,7 +161,14 @@ fn samples() -> BTreeMap<&'static str, Value> {
         ("changed.json", both_ways(ChangedPush::new(revision))),
         (
             "hello-ack-approver-ops.json",
-            serde_json::json!([TAKE_OVER_OP, OFFER_OP, END_OP, READ_OP, ANNOUNCED_OP]),
+            serde_json::json!([
+                TAKE_OVER_OP,
+                OFFER_OP,
+                PLACE_OP,
+                END_OP,
+                READ_OP,
+                ANNOUNCED_OP
+            ]),
         ),
         (
             "announced.json",
@@ -133,6 +177,7 @@ fn samples() -> BTreeMap<&'static str, Value> {
         ("confirm-pairing.json", both_ways(confirm)),
         ("confirm-own-key.json", both_ways(enroll)),
         ("confirm-start-anew.json", both_ways(anew)),
+        ("confirm-place-adder.json", both_ways(adder)),
         (
             "proof.json",
             both_ways(ApprovalProof::new(
@@ -184,6 +229,16 @@ fn an_unknown_change_of_the_list_stays_readable_and_null_never_reads_as_absent()
         request["approver_list"] = wrong;
         assert!(serde_json::from_value::<OperatorConfirmRequest>(request.clone()).is_err());
     }
+}
+
+/// A service from before `added_by` reads the offer without it.
+#[test]
+fn an_offer_reads_with_and_without_the_computer_that_vouches() {
+    let offer = OfferRequest::new(phone());
+    let mut body = serde_json::to_value(&offer).unwrap();
+    assert!(body.get("added_by").is_none());
+    body["later"] = true.into();
+    assert_eq!(serde_json::from_value::<OfferRequest>(body).unwrap(), offer);
 }
 
 /// A yes from a surface that sends no proof reads as before, and so does a proof with a

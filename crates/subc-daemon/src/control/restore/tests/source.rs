@@ -204,7 +204,7 @@ async fn restore_begin_checks_the_list_again_after_yes_and_keeps_no_run_if_it_ch
         async {
             let (question, answer) = asked(&mut questions).await;
             assert!(
-                question.starts_with("Bring back “Study” onto this computer"),
+                question.starts_with("Bring back the backup of Study from "),
                 "{question}"
             );
             report(&f, &callosum, list("Renamed Study")).await;

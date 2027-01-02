@@ -65,6 +65,7 @@ impl ControlHandler {
         }
         if self.config_runtime.is_some() {
             capabilities.push(subc_protocol::approver::LIST_START_ANEW_V1.to_owned());
+            capabilities.push(subc_protocol::approver::LIST_PLACE_ADDER_V1.to_owned());
         }
         if self.supports_update_consent() {
             capabilities.push(subc_protocol::update_consent::CONSENT_V1.to_owned());

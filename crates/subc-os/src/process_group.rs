@@ -188,6 +188,14 @@ fn members_from_procfs(
     members_from_stats(group, stats)
 }
 
+/// Linux answers -1 for the group of a process whose end was collected while its
+/// `stat` was being read: it has left its group and can't be signalled any more.
+/// `fields` begin after the program's name.
+#[cfg(target_os = "linux")]
+fn was_just_reaped(fields: &[&str]) -> bool {
+    fields.get(2) == Some(&"-1")
+}
+
 #[cfg(target_os = "linux")]
 fn members_from_stats(
     group: u32,
@@ -202,6 +210,9 @@ fn members_from_stats(
             )
         })?;
         let fields: Vec<_> = fields.split_whitespace().collect();
+        if was_just_reaped(&fields) {
+            continue;
+        }
         let member_group = fields
             .get(2)
             .and_then(|field| field.parse::<u32>().ok())
@@ -248,6 +259,12 @@ fn inspect_linux(
             matches!(*fields.first()?, "Z" | "X"),
         ))
     };
+    if stat
+        .rsplit_once(") ")
+        .is_some_and(|(_, fields)| was_just_reaped(&fields.split_whitespace().collect::<Vec<_>>()))
+    {
+        return Ok(None);
+    }
     let Some((pgid, session_id, start_time, exited)) = parse_stat(&stat) else {
         return Err(sample());
     };
@@ -510,6 +527,22 @@ mod tests {
                 .kind(),
             io::ErrorKind::PermissionDenied
         );
+    }
+
+    /// The end of a process can be collected between opening and reading its
+    /// `stat`. Linux then writes -1 for its group and session.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_process_that_was_just_reaped_is_gone_and_does_not_fail_a_scan() {
+        let reaped = "43 (sleep) X 0 -1 -1 0 -1 4 0 0 0 0 0 0 0 0 20 0 1 0 77 0 0";
+        let stats = [
+            (42, "42 (leader) S 1 42".to_owned()),
+            (43, reaped.to_owned()),
+        ];
+        assert_eq!(members_from_stats(42, stats).unwrap(), [42]);
+        assert_eq!(inspect_linux(43, |_| Ok(reaped.to_owned())).unwrap(), None);
+        let other = [(43, reaped.replace(" -1 -1 ", " -2 -1 "))];
+        assert!(members_from_stats(42, other).is_err());
     }
 
     #[test]

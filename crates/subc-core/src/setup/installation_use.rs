@@ -323,6 +323,14 @@ mod tests {
                 Map::new(),
             );
             let parts = installation_parts(Some(&choice), &inventory);
+            assert!(parts.includes(Motor) && !parts.includes(Wernicke));
+
+            inventory.record(
+                "managed-binary",
+                &root.join(platform_binary("ck-wernicke")),
+                Map::new(),
+            );
+            let parts = installation_parts(Some(&choice), &inventory);
             assert!(parts.components().eq(Component::ALL));
         }
         let mut inventory = inventory(root.path());

@@ -1,7 +1,8 @@
 {
   "idle_response": {
     "half_placed": [],
-    "op": "restore.active"
+    "op": "restore.active",
+    "waiting": []
   },
   "request": {
     "op": "restore.active"
@@ -9,12 +10,16 @@
   "response": {
     "half_placed": [],
     "op": "restore.active",
-    "run": "rr_9da95001c17845e88500869270afb3aa"
+    "run": "rr_9da95001c17845e88500869270afb3aa",
+    "waiting": []
   },
   "stopped_response": {
     "half_placed": [
       "example"
     ],
-    "op": "restore.active"
+    "op": "restore.active",
+    "waiting": [
+      "other"
+    ]
   }
 }

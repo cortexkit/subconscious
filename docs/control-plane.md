@@ -343,9 +343,15 @@ The channel-0 `RESPONSE` body is the snapshot itself (no `op` wrapper):
 | `report` | A [`ck.upgrade.check/v1`](ck-json.md#ckupgradecheckv1) report, or null until the first check ends. A null `report` means no result yet; a report with `app: null` means the app's installation state is unknown, not that it is absent. |
 | `refreshing` | True from daemon start until the first check ends, and during every later check. During a later check `report` is still the previous result. |
 | `app_placement` | The last result of keeping or placing a new version of the app: `{version, sha256, state, reason, at_ms, error}` with `state` `waiting`, `placed` or `failed`, and `error` `{code, message}` or null, with `needs_glibc` for the code `app_needs_newer_system`. `reason` says why it waits (`app_running`, `app_state_unknown`, `busy`, `placing`), or is null; it is as old as the report. Null if there is none. The same value is in the report. |
-| `apply` | The newest run of `ck upgrade`, from the app or a terminal: `{run_id, state, result, plan_digest, started_at_ms, finished_at_ms, reason, error, progress?, worse?}` with `state` `running`, `succeeded`, `failed` or `interrupted`. While it runs, `progress` is `{phase, part?, done, of, done_bytes?, total_bytes?}`. `worse` lists the ids of parts that ran well before but don't at the end of an update that changed something. `[]` means no part got worse; older writers or a run unable to compare health leave it out. Null if there is no run. The same value is in the report when a report is available. |
+| `apply` | The newest run of `ck upgrade`, from the app or a terminal: `{run_id, state, result, plan_digest, started_at_ms, finished_at_ms, reason, error, progress?, worse?}` with `state` `running`, `succeeded`, `failed` or `interrupted`. While it runs, `progress` is `{phase, part?, done, of, done_bytes?, total_bytes?}`. `worse` lists the ids of parts that ran well before but don't after an update that changed something. `[]` means no part got worse; older writers or a run unable to compare health leave it out. Null if there is no run. The same value is in the report when a report is available. |
 | `undo` | Reserved, always explicit null. |
 | `refresh` | Present only in the reply to a caller that sent `refresh: true`. `pending`: the first scheduled check has not started and will satisfy the request; no additional child starts. `started`: the request started a check. `running`: a check was already running. `throttled`: a check ended less than 60 seconds ago, including a failed check. The service checks once more when the 60 seconds are over. When a run of `ck upgrade` ended after the last check (`apply.finished_at_ms` is later than `checked_at_ms`), it doesn't wait: the check follows at once, and until it ends `updates` may still list what the run installed. |
+
+When the newest finished run records which parts ran well before, the service
+follows `worse` for ten minutes after the end, leaving out parts you stop or
+switch off and removing those that recover. After that it keeps the last list
+until a new run starts or the service restarts; a restart falls back to the
+recorded list if the ten minutes are over.
 
 Report fields and the reasons returned by `ck` are defined in the linked
 schema. The daemon relays valid reports with unknown fields and code strings
@@ -784,14 +790,22 @@ writes a line to the log.
 
 Direct clients and modules (on their own channel, and on a further connection
 that they opened with a claim) can send `restore.active`, `restore.run {run}` and `restore.formats` on channel 0.
-`restore.active` returns `{op, run?, half_placed}`. `half_placed` lists the modules whose
+`restore.active` returns `{op, run?, half_placed, waiting}`. `half_placed` lists the modules whose
 data a restore or its undo has begun to replace and not finished, in byte order. It has
 them without a `run` too, for example after a stopped restore, until the module is back or
 as before; a module that is only held, with its data untouched, isn't in it. A module is
 also listed if the service has lost the record of its restore and only the mark of the
 placement is left. If that mark can't be read, the answer is the refusal
 `restore_unavailable`. Backup and Restore leaves the folder of a listed module unread. A
-service before 0.25.68 sends no `half_placed`. `restore.run` returns
+service before 0.25.68 sends no `half_placed`. `waiting` lists, in the same order and also
+without a `run`, the modules that an unfinished restore still has to bring back, with
+their data as it was, as soon as it has replaced the data of any module. They belong to
+another state of this computer than the modules that are back already, so a backup of both
+together would be a mixture. A module whose restore was refused stays listed while its old
+data is there. `settings` stands for CortexKit's own settings while the restore's settings
+step is still ahead or taken back. No name is in both lists. `waiting` is empty once the restore is finished,
+undone, dismissed or expired, which is a week after it stopped. A
+service before 0.25.83 sends no `waiting`. `restore.run` returns
 `{op, run, state, confirmed_at_ms?, plan_sha256?, plan?, step?, finished}`, with `step`
 in the form `{module, phase, folder?, undo?, document_sha256?, storage?}`.
 When present, `storage` is the module's `HELLO_ACK` descriptor:
@@ -3251,11 +3265,28 @@ that has the module lists it.
 `{"op":"app.open","app":"<id>"}` replies with
 `{"op":"app.open","status":"launched","pid":4242}` or
 `{"op":"app.open","status":"already_running","pid":4242}`.
-The refusal checks are, in order: `app_open_not_used` (macOS),
-`app_open_disabled` (release launch off and no applicable test approval), `app_unknown`, `app_not_installed`,
-`app_updating` (a new version is being put in place; the same call works a moment later), and
-`app_verification_failed`. The already-running success check precedes the
-installation check.
+The refusal checks are, in order: `app_open_not_used` (macOS or no launcher),
+`app_open_disabled` (release launch off and no applicable test approval),
+`app_unknown`, `app_updating` (a new version is being put in place; the same call
+works a moment later), `app_not_installed`, and `app_verification_failed`. The
+already-running success check comes between the unknown-app and updating checks.
+
+On Windows and Linux, the running copy can send
+`{"op":"app.open","app":"<id>","after_exit":true}` before it exits. At the
+already-running check, the daemon checks that the connection belongs to the
+copy it launched and that the launch is still live. It immediately replies
+`{"op":"app.open","status":"after_exit","pid":4242}`, naming the old copy.
+Only one wait runs per app; repeats from the running copy get the same reply.
+The wait survives the connection but not the service. If the copy exits within
+20 seconds, the daemon tries an ordinary open: it places any waiting version,
+checks the resulting installation, asks the person for approval if it is a
+trusted test build, and starts nothing if a copy is already running. A timeout
+starts nothing. The daemon logs how the background open ended.
+
+Leave `after_exit` out when false. It changes no other answer: a different
+caller still gets `already_running`, an app that is not running opens as usual,
+and refusals stay refusals (including `app_open_not_used` on platforms without a
+launcher). Older services ignore the member.
 
 On Linux two refusals follow. `app_no_desktop`: this account has no desktop open on
 the computer, and nothing was started. At each start the service asks the person's
@@ -3266,9 +3297,10 @@ the app ended with an error within a second after its start. When a package is
 missing (exit code 78 from Alfonso 0.2.1 on), the message says so and names the
 command that tells which one.
 
-The Rust client's `SubcConsumer::app_open` returns the open
-`AppOpenReply` status, or `AppOpenError::Refused { code, message }` for any
-daemon error frame; other failures are `AppOpenError::Call`. Future status
+The Rust client's `SubcConsumer::app_open` and `SubcConsumer::app_open_after_exit`
+return `AppOpenReply` or `AppOpenError::Refused { code, message }` for any daemon
+error frame; other failures are `AppOpenError::Call`. Use
+`AppOpenReply::opens_after_exit()` to recognize the deferred reply. Future status
 strings and refusal codes are preserved. Handler-produced examples and the
 regeneration command are in [`app-open-v1`](../vectors/app-open-v1/README.md).
 Test: `app_open_vectors_match_real_handler_bytes` (`crates/subc-daemon/src/app_open/tests.rs`).

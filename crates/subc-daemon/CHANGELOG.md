@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.84.15
+
+- For ten minutes after an update ends, apps can see which previously healthy parts fail or recover, even after `ck upgrade` has finished.
+- The log names a module that isn't well when its report changes, and once an hour while it stays the same. Until now it got the same line every 30 seconds. It also says when the module is well again.
+- Every `app.open` is in the log with its answer, the process it names and who asked.
+- Settings now recognizes Chat Bots as a standard CortexKit module when installed from a CortexKit release.
+- On Windows and Linux, the running app can ask to be opened again when it exits. The service waits up to 20 seconds and logs the outcome.
+- `restore.active` names in `waiting` the modules that an unfinished restore still has to bring back, so that no backup mixes two computers.
+- On a Linux server, `ck config apply` can ask about a new entry of a group of settings, such as one more provider in AI Model Routing. Until now it said that this computer can't ask about the change.
+
 ## 0.84.14
 
 - An Alfonso that isn't a released one and approves changed settings is told so (`person_only`, `app_not_released`), and the change goes on waiting. Until now it heard that the change waits, and the plan was dropped.

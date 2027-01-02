@@ -1489,10 +1489,11 @@ installed parts and every offered dependency they need, directly or indirectly.
 `selected` is where the cursor starts: the first unlocked row, or 0 when all
 rows are locked. It does not indicate which rows are ticked.
 
-Remote Builds (`motor`) is optional. It starts unticked unless installed. Its
-checklist row describes what it does in `detail`. The `plan.parts` array doesn't
-list an optional part merely because it is available. If an optional part is
-in the plan, its row includes `optional: true`. Other rows omit the field.
+Remote Builds (`motor`) and Chat Bots (`wernicke`) are optional. Both start
+unticked unless installed. Their checklist rows describe what they do in
+`detail`. The `plan.parts` array doesn't list an optional part merely because
+it is available. If an optional part is in the plan, its row includes
+`optional: true`. Other rows omit the field.
 
 Adding a removed part back installs and starts it again.
 
@@ -2347,7 +2348,10 @@ something can report `worse` even if it failed. An empty list means no part
 got worse. The list excludes parts that someone switched off or that the
 update removed or left stopped on purpose. The member is absent if health
 couldn't be compared, nothing changed, the run was interrupted, or the command
-was an undo. Older writers can also leave it out.
+was an undo. Older writers can also leave it out. Next to `worse`, newer
+writers include `well_before`: the ids compared with their prior healthy state.
+The service uses this list locally to follow health for ten minutes after the
+update; the recorded `worse` is unchanged.
 
 `updates` appears only for `--check`. It lists targets with a pending change;
 an empty `from` indicates a target that is not installed yet. `module_id` is

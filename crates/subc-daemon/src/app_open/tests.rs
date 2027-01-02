@@ -17,6 +17,7 @@ use crate::{
 };
 use semver::Version;
 use serde_json::{json, Value};
+use std::sync::Arc;
 use subc_protocol::{Flags, FrameType, Priority};
 
 const TEST_APP: &str = "test-app";
@@ -75,7 +76,9 @@ async fn app_open_vectors_match_real_handler_bytes() {
     };
     let mut sums = String::new();
     for case in [
+        "after_exit",
         "already_running",
+        "already_running_after_exit",
         "app_ended_at_start",
         "app_no_desktop",
         "app_not_installed",
@@ -138,17 +141,32 @@ async fn app_open_vectors_match_real_handler_bytes() {
             _ => || Ok(PID),
         });
         if case == "app_updating" {
-            handler.app_open_test_place = Some(|| {
+            handler.app_open_test_place = Some(Arc::new(|| {
                 let sample = "../../vectors/ck-app-place-v1/waiting-placing.json";
                 let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(sample);
                 std::fs::read_to_string(path).unwrap()
-            });
+            }));
         }
-        if case == "already_running" {
+        if matches!(
+            case,
+            "after_exit" | "already_running" | "already_running_after_exit"
+        ) {
             handler
                 .launch_table
                 .publish(TEST_APP, PID, live_process(), None);
         }
+        if matches!(case, "after_exit" | "already_running_after_exit") {
+            let caller_pid = if case == "after_exit" { PID } else { PID + 1 };
+            handler = handler.with_caller_lookup_for_test(move |_| {
+                crate::caller_identity::CallerIdentity::from_lookup_result(Some(
+                    subc_os::socket_peer::SocketPeer {
+                        pid: caller_pid,
+                        executable: "fixture".into(),
+                    },
+                ))
+            });
+        }
+        let handler = attach_app_open_handler(handler);
         let app = if linux_reason.is_some() {
             "alfonso-desktop"
         } else if case == "app_unknown" {
@@ -156,7 +174,11 @@ async fn app_open_vectors_match_real_handler_bytes() {
         } else {
             TEST_APP
         };
-        let request = app_open_frame(11, app);
+        let request = if matches!(case, "after_exit" | "already_running_after_exit") {
+            after_exit_frame(11, app)
+        } else {
+            app_open_frame(11, app)
+        };
         let (ctx, _rx) = route_ctx(7);
         let replies = handler
             .handle_control_frame(&ctx, request.clone())
@@ -167,7 +189,12 @@ async fn app_open_vectors_match_real_handler_bytes() {
         let request: Value = serde_json::from_slice(&request.body).unwrap();
         let sample = match replies[0].header.ty {
             FrameType::Response => {
-                assert_eq!(reply["status"], case);
+                let expected_status = if case == "already_running_after_exit" {
+                    "already_running"
+                } else {
+                    case
+                };
+                assert_eq!(reply["status"], expected_status);
                 assert_eq!(reply["pid"], PID);
                 json!({"request":request, "reply":reply})
             }
@@ -226,7 +253,18 @@ fn route_ctx(
 }
 
 fn app_open_frame(corr: u64, app: &str) -> Frame {
-    let body = serde_json::to_vec(&subc_control::AppOpenRequest::new(app)).unwrap();
+    app_open_request_frame(corr, subc_control::AppOpenRequest::new(app))
+}
+
+fn after_exit_frame(corr: u64, app: &str) -> Frame {
+    app_open_request_frame(
+        corr,
+        subc_control::AppOpenRequest::new(app).with_after_exit(),
+    )
+}
+
+fn app_open_request_frame(corr: u64, request: subc_control::AppOpenRequest) -> Frame {
+    let body = serde_json::to_vec(&request).unwrap();
     Frame::build(
         FrameType::Request,
         Flags::new(false, Priority::Passive, false),
@@ -236,6 +274,38 @@ fn app_open_frame(corr: u64, app: &str) -> Frame {
         body,
     )
     .unwrap()
+}
+
+fn attach_app_open_handler(handler: ControlHandler) -> Arc<ControlHandler> {
+    let handler = Arc::new(handler);
+    let _router = crate::router::Router::with_control_handler(Arc::clone(&handler));
+    handler
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+async fn assert_app_open_status(
+    handler: &ControlHandler,
+    ctx: &RouteCtx,
+    frame: Frame,
+    status: &str,
+    pid: u32,
+) {
+    let replies = handler.handle_control_frame(ctx, frame).await.unwrap();
+    assert_eq!(
+        response_body(&replies[0]),
+        json!({"op":"app.open", "status":status, "pid":pid})
+    );
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+async fn assert_worker_event(
+    events: &mut tokio::sync::mpsc::UnboundedReceiver<&'static str>,
+    expected: &'static str,
+) {
+    let event = tokio::time::timeout(std::time::Duration::from_secs(10), events.recv())
+        .await
+        .expect("the deferred open reports its progress");
+    assert_eq!(event, Some(expected));
 }
 
 async fn call_app_open(handler: &ControlHandler, app: &str) -> Vec<Frame> {
@@ -291,7 +361,7 @@ async fn app_open_lets_ck_place_a_waiting_version_first() {
         let mut handler = ControlHandler::default().with_test_operator_app_policy(policy);
         handler.app_open_test_platform = Some(AppOpenPlatform::Linux);
         handler.app_open_test_launch = Some(|| Ok(4242));
-        handler.app_open_test_place = Some(|| ANSWER.lock().unwrap().clone());
+        handler.app_open_test_place = Some(Arc::new(|| ANSWER.lock().unwrap().clone()));
         if running {
             publish_self(&handler.launch_table, TEST_APP);
         }
@@ -1302,6 +1372,149 @@ mod windows_tests {
             "expected a launch reply, got {body}"
         );
         body["pid"].as_u64().expect("launch pid") as u32
+    }
+
+    fn after_exit_handler(name: &str) -> (ControlHandler, PathBuf) {
+        let path = copy_test_exe(name);
+        let mut policy = windows_policy(path.clone());
+        policy.windows_enabled = false;
+        let handler = with_app_fixture(
+            ControlHandler::default()
+                .with_test_operator_app_policy(policy)
+                .with_test_checksum_build(&path),
+        );
+        crate::operator_confirm::tests::approve_immediately(&handler);
+        (handler, path)
+    }
+
+    #[tokio::test]
+    async fn windows_app_open_after_exit_relaunches_once_without_the_connection() {
+        let (mut handler, image) = after_exit_handler("after-exit");
+        let (events_tx, mut events) = tokio::sync::mpsc::unbounded_channel();
+        handler.app_open_after_exit.test_events = Some(events_tx);
+        let first = launched_pid_of(&call_app_open(&handler, TEST_APP).await[0]);
+        let old = handler.launch_table.live_entry(TEST_APP).unwrap();
+        assert_eq!(first, old.pid);
+        let placed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let did_place = Arc::clone(&placed);
+        handler.app_open_test_place = Some(Arc::new(move || {
+            did_place.store(true, Ordering::SeqCst);
+            r#"{"schema":"ck.app.place/v1","state":"placed","version":"1.2.10","reopened":false,"reason":null,"sentence":""}"#.into()
+        }));
+        let handler = attach_app_open_handler(handler);
+        let (ctx, _rx) = route_ctx(7);
+        handler.record_captured_peer(ctx.connection_id, pipe_peer(first));
+        for corr in [1, 2] {
+            assert_app_open_status(
+                &handler,
+                &ctx,
+                after_exit_frame(corr, TEST_APP),
+                "after_exit",
+                first,
+            )
+            .await;
+        }
+        assert_worker_event(&mut events, "started").await;
+        assert!(!placed.load(Ordering::SeqCst));
+        handler.cleanup_connection(ctx.connection_id).unwrap();
+        drop(ctx);
+        stop_windows_process(first);
+        assert_worker_event(&mut events, "launched").await;
+        // This is a test build: it runs from its own folder, so its opening is no
+        // moment for a release that waits. The Linux tests cover that case.
+        assert!(!placed.load(Ordering::SeqCst));
+        let new = handler.launch_table.live_entry(TEST_APP).unwrap();
+        assert_ne!(new.pid, first);
+        assert_ne!(new.incarnation, old.incarnation);
+        assert_eq!(spawn_attempts(&handler), 2);
+        assert!(
+            events.try_recv().is_err(),
+            "one wait and one background open"
+        );
+        stop_windows_process(new.pid);
+        wait_for_retire(&handler).await;
+        let _ = std::fs::remove_dir_all(image.parent().unwrap());
+    }
+
+    #[tokio::test]
+    async fn windows_app_open_after_exit_requires_the_live_pipe_opener_and_the_flag() {
+        let (mut handler, image) = after_exit_handler("after-exit-caller");
+        let (events_tx, mut events) = tokio::sync::mpsc::unbounded_channel();
+        handler.app_open_after_exit.test_events = Some(events_tx);
+        let handler = attach_app_open_handler(handler);
+        let first = launched_pid_of(&call_app_open(&handler, TEST_APP).await[0]);
+        let (ctx, _rx) = route_ctx(7);
+        handler.record_captured_peer(ctx.connection_id, pipe_peer(first));
+        assert_app_open_status(
+            &handler,
+            &ctx,
+            app_open_frame(1, TEST_APP),
+            "already_running",
+            first,
+        )
+        .await;
+        handler.record_captured_peer(ctx.connection_id, pipe_peer(std::process::id()));
+        assert_app_open_status(
+            &handler,
+            &ctx,
+            after_exit_frame(2, TEST_APP),
+            "already_running",
+            first,
+        )
+        .await;
+        let birth = subc_os::Process::open(first)
+            .unwrap()
+            .unwrap()
+            .observe()
+            .unwrap()
+            .start_time;
+        handler.record_captured_peer(ctx.connection_id, pipe_peer_started(first, Some(birth - 1)));
+        assert_app_open_status(
+            &handler,
+            &ctx,
+            after_exit_frame(3, TEST_APP),
+            "already_running",
+            first,
+        )
+        .await;
+        stop_windows_process(first);
+        wait_for_retire(&handler).await;
+        assert!(
+            events.try_recv().is_err(),
+            "none of the requests starts a wait"
+        );
+        assert_eq!(spawn_attempts(&handler), 1);
+        let _ = std::fs::remove_dir_all(image.parent().unwrap());
+    }
+
+    #[tokio::test]
+    async fn windows_app_open_after_exit_times_out_without_relaunching() {
+        let (mut handler, image) = after_exit_handler("after-exit-timeout");
+        let (events_tx, mut events) = tokio::sync::mpsc::unbounded_channel();
+        handler.app_open_after_exit.test_events = Some(events_tx);
+        handler.app_open_after_exit.test_limit = Some(std::time::Duration::from_millis(100));
+        let handler = attach_app_open_handler(handler);
+        let first = launched_pid_of(&call_app_open(&handler, TEST_APP).await[0]);
+        let (ctx, _rx) = route_ctx(7);
+        handler.record_captured_peer(ctx.connection_id, pipe_peer(first));
+        assert_app_open_status(
+            &handler,
+            &ctx,
+            after_exit_frame(1, TEST_APP),
+            "after_exit",
+            first,
+        )
+        .await;
+        assert_worker_event(&mut events, "started").await;
+        assert_worker_event(&mut events, "still_running").await;
+        assert_eq!(
+            handler.launch_table.live_entry(TEST_APP).unwrap().pid,
+            first
+        );
+        stop_windows_process(first);
+        wait_for_retire(&handler).await;
+        assert_eq!(spawn_attempts(&handler), 1);
+        let _ = std::fs::remove_dir_all(image.parent().unwrap());
     }
 
     #[test]

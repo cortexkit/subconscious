@@ -629,7 +629,8 @@ impl PendingPlan {
         Some(
             fields
                 .iter()
-                .filter(move |field| field.project_id.is_some() == project_file),
+                .filter(move |field| field.project_id.is_some() == project_file)
+                .filter(move |field| !setting_list::told_by_its_members(field, fields)),
         )
     }
 

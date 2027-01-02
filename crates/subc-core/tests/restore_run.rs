@@ -2074,6 +2074,30 @@ mod recovery_key_pty {
     }
 
     #[tokio::test]
+    async fn nobody_types_the_key_on_a_computer_without_a_sign_in() {
+        let mut rig = Rig::install();
+        rig.install_recovery_vault();
+        rig.flag("needs-key-sources-engram", "code");
+        rig.start_service().await;
+        for (state, says) in [
+            ("not_enrolled", "Sign in first with ck account login."),
+            ("waiting_for_approval", "still waits for approval."),
+        ] {
+            rig.flag("sign-in-callosum", state);
+            let (_, dialogue) = rig.recovery_tty(&["--list"]).finish(1);
+            assert!(dialogue.contains(says), "{dialogue}");
+            assert!(!dialogue.contains(RECOVERY_QUESTION), "{dialogue}");
+        }
+        assert_eq!(rig.recovery_log(), ["sources:needs_key"; 2]);
+
+        rig.flag("sign-in-callosum", "connected");
+        let mut tty = rig.recovery_tty(&["--list"]);
+        tty.expect(RECOVERY_QUESTION, 1);
+        tty.send(WORDS);
+        tty.finish(0);
+    }
+
+    #[tokio::test]
     async fn three_wrong_keys_stop_without_a_fourth_question() {
         let mut rig = Rig::install();
         rig.install_recovery_vault();

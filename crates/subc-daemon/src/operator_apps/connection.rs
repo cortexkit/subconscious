@@ -426,6 +426,38 @@ impl ControlHandler {
         }
     }
 
+    /// `None` means this connection has no local socket or pipe capture. An
+    /// unsuccessful capture must not fall back to a later numeric PID lookup.
+    #[cfg(any(windows, target_os = "linux"))]
+    pub(crate) fn captured_app_open_caller_matches(
+        &self,
+        connection: ConnectionId,
+        app: &str,
+        launch: crate::app_open::LiveLaunch,
+    ) -> Option<bool> {
+        let capture = self
+            .captured_peers
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&connection)
+            .cloned()?;
+        #[cfg(windows)]
+        let matches = capture.observed_pid().is_some_and(|pid| {
+            self.launch_table
+                .match_windows_launch(app, pid, capture.peer.windows_start_time())
+                .is_some_and(|(current, _)| current == launch)
+        });
+        #[cfg(target_os = "linux")]
+        let matches = {
+            let _ = app;
+            capture
+                .peer
+                .linux_socket_peer()
+                .is_some_and(|peer| linux_stamp::peer_names_launch(peer, capture.number, launch))
+        };
+        Some(matches)
+    }
+
     #[cfg(windows)]
     async fn pending_windows_stamp(&self, connection: ConnectionId) -> Option<OperatorAppStamp> {
         let capture = self

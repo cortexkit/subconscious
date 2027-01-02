@@ -687,7 +687,7 @@ async fn monitor(
             output.err,
             format_args!(
                 "The move can't finish: the new main computer doesn't know yet that your computers belong together. Nothing is lost. To go back, run: ck hub move {}",
-                old.in_command()
+                old.in_command(&initial_roster.computers)
             ),
         )?,
         _ => output_line(output.err, format_args!("Stopped waiting. The move carries on by itself; run `ck hub status` to see its progress."))?,

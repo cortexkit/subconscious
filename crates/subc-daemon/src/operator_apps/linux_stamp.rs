@@ -118,27 +118,11 @@ struct KernelObservations<'a> {
 
 impl StampObservations for KernelObservations<'_> {
     fn peer_pidfd_pid(&self) -> Option<i32> {
-        let fd = self.peer.pidfd()?;
-        let info = std::fs::read_to_string(format!("/proc/self/fdinfo/{}", fd.as_raw_fd())).ok()?;
-        let pid = info.lines().find_map(|line| line.strip_prefix("Pid:"))?;
-        let pid: i32 = pid.trim().parse().ok()?;
-        // An exited but not yet reaped process can still have a PID in fdinfo.
-        // The socket pidfd polls readable as soon as the process exits.
-        let mut fds = [PollFd::new(&fd, PollFlags::IN)];
-        if pid > 0 && !matches!(poll(&mut fds, Some(&Timespec::default())), Ok(0)) {
-            return None;
-        }
-        Some(pid)
+        peer_pidfd_pid(self.peer)
     }
 
     fn credentials_name_launch(&self, launch: LiveLaunch) -> bool {
-        PeerCredentials {
-            handle_unsupported: self.peer.handle_unsupported(),
-            pid: self.peer.pid(),
-            uid: self.peer.uid(),
-            number: self.number,
-        }
-        .name(launch, rustix::process::geteuid().as_raw())
+        peer_credentials(self.peer, self.number).name(launch, rustix::process::geteuid().as_raw())
             && self.launch_still_live(launch)
     }
 
@@ -189,6 +173,41 @@ impl StampObservations for KernelObservations<'_> {
         self.launches
             .is_live_incarnation(self.app, launch.incarnation)
     }
+}
+
+fn peer_pidfd_pid(peer: &LinuxSocketPeer) -> Option<i32> {
+    let fd = peer.pidfd()?;
+    let info = std::fs::read_to_string(format!("/proc/self/fdinfo/{}", fd.as_raw_fd())).ok()?;
+    let pid = info.lines().find_map(|line| line.strip_prefix("Pid:"))?;
+    let pid: i32 = pid.trim().parse().ok()?;
+    // An exited but not yet reaped process can still have a PID in fdinfo.
+    // The socket pidfd polls readable as soon as the process exits.
+    let mut fds = [PollFd::new(&fd, PollFlags::IN)];
+    if pid > 0 && !matches!(poll(&mut fds, Some(&Timespec::default())), Ok(0)) {
+        return None;
+    }
+    Some(pid)
+}
+
+fn peer_credentials(peer: &LinuxSocketPeer, number: Option<FenceNumber>) -> PeerCredentials {
+    PeerCredentials {
+        handle_unsupported: peer.handle_unsupported(),
+        pid: peer.pid(),
+        uid: peer.uid(),
+        number,
+    }
+}
+
+/// Match the process, without granting an operator-app stamp. The caller must
+/// still check that the launch has not exited or been replaced.
+pub(super) fn peer_names_launch(
+    peer: &LinuxSocketPeer,
+    number: Option<FenceNumber>,
+    launch: LiveLaunch,
+) -> bool {
+    peer.pid() == launch.pid
+        && (peer_pidfd_pid(peer).and_then(|pid| u32::try_from(pid).ok()) == Some(launch.pid)
+            || peer_credentials(peer, number).name(launch, rustix::process::geteuid().as_raw()))
 }
 
 pub(super) async fn stamp_peer(

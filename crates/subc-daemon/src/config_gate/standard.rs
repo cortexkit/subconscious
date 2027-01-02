@@ -276,6 +276,7 @@ pub const MODULES: &[StandardModule] = &[
         ..plain("engram", "ck-engram")
     },
     plain("motor", "ck-motor"),
+    plain("wernicke", "ck-wernicke"),
 ];
 
 const CEREBELLUM: &str = "cerebellum";

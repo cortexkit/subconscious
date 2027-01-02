@@ -1152,7 +1152,9 @@ pub(super) async fn handle_health_report(
     let summary =
         crate::health_summary::relayed_health_summary(&spec.module_id, report.summary.clone());
     let metrics = truncate_health_metrics(report.metrics);
+    let mut recovered = false;
     let _ = update_snapshot(snapshot, Some(&spec.module_id), |state| {
+        recovered = report.status == HealthStatus::Ok && state.health_line.recovered();
         state.health.status = status;
         state.last_probe_evidence = None;
         state.health.last_probe_ms = Some(now_ms);
@@ -1167,6 +1169,9 @@ pub(super) async fn handle_health_report(
         );
     });
 
+    if recovered {
+        info!(module_id = %spec.module_id, "module reports ok health again");
+    }
     if delivery_failed {
         return;
     }
@@ -1331,7 +1336,12 @@ async fn apply_l3_health_action(
     now_ms: u64,
 ) {
     record_health_action(snapshot, &spec.module_id, action.to_string(), now_ms);
+    let mut due = false;
+    let _ = update_snapshot(snapshot, Some(&spec.module_id), |state| {
+        due = state.health_line.is_due(status, detail, now_ms);
+    });
     match action {
+        HealthAction::Report | HealthAction::Alert if !due => {}
         HealthAction::Report => {
             info!(
                 module_id = %spec.module_id,

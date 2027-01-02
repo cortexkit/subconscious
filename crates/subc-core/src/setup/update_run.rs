@@ -596,6 +596,9 @@ impl UpdateRun {
         }
         if let Some(worse) = &outcome.worse {
             upgrade["worse"] = json!(worse);
+            if let Some(well_before) = &outcome.well_before {
+                upgrade["well_before"] = json!(well_before);
+            }
         }
         if self.state().protected {
             upgrade["settings_protection"] = json!({"state": "on"});

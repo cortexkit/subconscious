@@ -28,15 +28,22 @@ fn switched_off(row: &Value) -> bool {
         || crate::machine::Held::in_list(std::slice::from_ref(row)).is_some()
 }
 
+#[derive(Default)]
+pub(in crate::setup) struct ComparedHealth {
+    pub well_before: Vec<String>,
+    pub worse: Vec<String>,
+}
+
 impl SystemUpgradeBackend {
     pub(in crate::setup) fn worse_after_update(
         &mut self,
         waited: Option<&PartsOff>,
-    ) -> Option<Vec<String>> {
+    ) -> Option<ComparedHealth> {
         let mut well = self.health_before.well.clone()?;
         well.retain(|id| !self.left_stopped.contains(id));
+        let mut compared = ComparedHealth::default();
         if well.is_empty() || self.person_stopped() {
-            return Some(Vec::new());
+            return Some(compared);
         }
 
         let _quiet = presentation::waiting("the final health check");
@@ -47,27 +54,36 @@ impl SystemUpgradeBackend {
         let catalog = self.read_catalog()?;
         let not_ready_by_id = modules_not_ready(&catalog);
         let started = Instant::now();
-        let mut worse = Vec::new();
         for id in well {
             let Some(row) = rows.iter().find(|row| row["module_id"] == id) else {
-                worse.push(id);
+                compared.worse.push(id.clone());
+                compared.well_before.push(id);
                 continue;
             };
             let health = health_status(row, row["health"].as_str());
             let fit = self
                 .health_before
                 .fitness(Some(&id), health, not_ready_by_id.get(&id));
-            if switched_off(row) || fit == Fitness::Fit {
+            if switched_off(row) {
                 continue;
             }
-            let already_waited = waited.is_some_and(|off| off.contains(&id));
-            if self.part_is_worse(&id, row, fit, started, already_waited) {
-                worse.push(id);
+            let worse = if fit == Fitness::Fit {
+                Some(false)
+            } else {
+                let already_waited = waited.is_some_and(|off| off.contains(&id));
+                self.part_is_worse(&id, row, fit, started, already_waited)
+            };
+            if let Some(worse) = worse {
+                if worse {
+                    compared.worse.push(id.clone());
+                }
+                compared.well_before.push(id);
             }
         }
-        Some(worse)
+        Some(compared)
     }
 
+    /// `None` means the part was switched off while we were checking it.
     fn part_is_worse(
         &mut self,
         id: &str,
@@ -75,7 +91,7 @@ impl SystemUpgradeBackend {
         first_fit: Fitness,
         started: Instant,
         already_waited: bool,
-    ) -> bool {
+    ) -> Option<bool> {
         let _waiting = presentation::waiting(super::super::super::comeback::part_name(id));
         let target = self
             .targets
@@ -101,8 +117,11 @@ impl SystemUpgradeBackend {
             } else {
                 (first, first_fit)
             };
-            if switched_off(row) || fit == Fitness::Fit {
-                return false;
+            if switched_off(row) {
+                return None;
+            }
+            if fit == Fitness::Fit {
+                return Some(false);
             }
             let patience = if fit == Fitness::NotReady {
                 Some(self.health_before.settle)
@@ -112,7 +131,7 @@ impl SystemUpgradeBackend {
             // A failed update may have waited for this part already. Read its
             // present status, but don't give it a second start budget.
             if already_waited || patience.is_none_or(|limit| started.elapsed() >= limit) {
-                return true;
+                return Some(true);
             }
             std::thread::sleep(LOOK_AGAIN);
         }
@@ -236,6 +255,10 @@ mod tests {
         let end: Value = serde_json::from_str(record.lines().last().unwrap()).unwrap();
         assert_eq!(end["upgrade"]["worse"], json!(["broca"]));
         assert_eq!(
+            end["upgrade"]["well_before"],
+            json!(["broca", "still-well"])
+        );
+        assert_eq!(
             service.0.lock().unwrap().commands,
             [
                 "--json module list",
@@ -253,7 +276,7 @@ mod tests {
         let service = Service::default();
         backend.runner = Box::new(service.clone());
         backend.note_health_before();
-        assert_eq!(backend.worse_after_update(None), None);
+        assert!(backend.worse_after_update(None).is_none());
 
         let mut backend = fixture::managed_backend(root.path(), target, &root.join("ck-aft"));
         backend.runner = Box::new(service.clone());
@@ -275,7 +298,7 @@ mod tests {
             );
             answers.commands.clear();
         }
-        assert_eq!(backend.worse_after_update(None), Some(Vec::new()));
+        assert!(backend.worse_after_update(None).unwrap().worse.is_empty());
         assert_eq!(
             service.0.lock().unwrap().commands,
             [
@@ -293,8 +316,11 @@ mod tests {
             vec![status(starting), status(row("aft", "ok"))],
         );
         assert_eq!(
-            backend.worse_after_update(Some(&already_waited)),
-            Some(vec!["aft".into()])
+            backend
+                .worse_after_update(Some(&already_waited))
+                .unwrap()
+                .worse,
+            ["aft"]
         );
     }
 }

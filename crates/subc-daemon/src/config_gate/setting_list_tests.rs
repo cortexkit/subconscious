@@ -272,6 +272,70 @@ fn settings_question_lists_a_personal_change_only_once_when_a_project_inherits_i
     );
 }
 
+/// What one line in the routing file of a server changes: a new entry of a group,
+/// whose other settings get their built-in values.
+fn new_group_entry() -> Vec<Change> {
+    vec![
+        (
+            "/providers".into(),
+            json!({}),
+            json!({"one": {"resets": "automatic", "pin_only": false, "limit": {"percent": 0.0}}}),
+        ),
+        (
+            "/providers/one/limit/percent".into(),
+            json!(null),
+            json!(0.0),
+        ),
+        ("/providers/one/pin_only".into(), json!(null), json!(false)),
+        (
+            "/providers/one/resets".into(),
+            json!(null),
+            json!("automatic"),
+        ),
+    ]
+}
+
+#[test]
+fn setting_list_names_the_settings_of_a_new_group_and_not_the_group() {
+    let mut rig = stamped();
+    let view = rig.change_settings(&new_group_entry(), |_| {});
+    assert_eq!(
+        rig.listed(&view).unwrap(),
+        "Change these 3 settings of a:\n\
+         /providers/one/limit/percent from not set to 0.0. It counts at once.\n\
+         /providers/one/pin_only from not set to false. It counts at once.\n\
+         /providers/one/resets from not set to \"automatic\". It counts at once.\n\
+         Requested by: a program that CortexKit can't identify"
+    );
+}
+
+#[test]
+fn setting_list_refuses_a_group_that_says_more_than_its_members() {
+    let mut rig = stamped();
+    let mut refused = |why: &str, adjust: &dyn Fn(&mut Changeset)| {
+        let view = rig.change_settings(&new_group_entry(), adjust);
+        assert_eq!(rig.listed(&view), None, "{why}");
+    };
+    refused("a setting without a row", &|changeset| {
+        changeset.fields.remove(2);
+    });
+    refused("a row with another value", &|changeset| {
+        changeset.fields[2].new = RecordedValue::new(json!(true));
+    });
+    refused("a row with another old value", &|changeset| {
+        changeset.fields[2].old = RecordedValue::new(json!(true));
+    });
+    refused("a row of another module", &|changeset| {
+        changeset.fields[2].module_id = "b".into();
+    });
+    refused("a row that counts at another time", &|changeset| {
+        changeset.fields[2].apply = ApplyKind::ModuleRestart;
+    });
+    refused("a group with a reason to look closer", &|changeset| {
+        changeset.fields[0].reasons = vec!["more rights".into()];
+    });
+}
+
 #[test]
 fn setting_list_is_whole_or_there_is_none() {
     let mut rig = stamped();
@@ -299,7 +363,9 @@ fn setting_list_is_whole_or_there_is_none() {
     for value in [json!(null), json!([1]), json!({"x": 1}), json!("a\nb")] {
         let mut changes = settings(2);
         changes[1].2 = value.clone();
-        refused(&format!("{value}"), changes, &|_| {});
+        refused(&format!("{value}"), changes, &|changeset| {
+            changeset.fields[1].new_source = Layer::User;
+        });
     }
     refused("a hidden value", settings(2), &|changeset| {
         changeset.fields[1].new = RecordedValue::redacted(&json!("secret")).unwrap();

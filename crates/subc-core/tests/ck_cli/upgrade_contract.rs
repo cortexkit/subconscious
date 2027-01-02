@@ -6,6 +6,61 @@ use subc_core::window::{
     update::{Change, ChangeAction, ChangeState, UpdateMetadata},
 };
 
+#[cfg(unix)]
+#[test]
+fn upgrade_of_standard_installation_does_not_add_chat_bots() {
+    let fixture = UpgradeFixture::new("upgrade-optional-chat-bots");
+    let data = upgrade_undo::install_root(&fixture);
+    let bin = data.join("bin");
+    let ck = bin.join("ck");
+    common::copy_executable(Path::new(env!("CARGO_BIN_EXE_ck-under-test")), &ck);
+    let manifest = data.join("installer-manifest.json");
+    let mut inventory: Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+    inventory["mutations"][0]["path"] = json!(ck);
+    fs::write(manifest, inventory.to_string()).unwrap();
+
+    let index = serve_signed_index(|base| {
+        let (mut index, mut archives) = current_upgrade_index(base);
+        let target = host_target();
+        for (program, version) in [("ck", "0.17.10"), ("ck-wernicke", "0.1.0")] {
+            let archive = fixture_archive(
+                fixture._root.path(),
+                program,
+                &format!("{program} {version}"),
+                0,
+            );
+            let path = format!("/{program}.zip");
+            let asset = fixture_asset(
+                format!("{base}{path}"),
+                sha256_hex(&archive),
+                archive.len() as u64,
+                Some(version),
+            );
+            if program == "ck" {
+                index["components"]["core"]["version"] = json!(version);
+                index["components"]["core"]["assets"][&target][program] = asset;
+            } else {
+                index["components"]["wernicke"] =
+                    index_component("v0.1.0", Some(version), &target, [(program, asset)]);
+            }
+            archives.insert(path, archive);
+        }
+        (index, archives)
+    });
+    let output = upgrade_undo::command(&fixture, &index, &["upgrade", "--no-backup"])
+        .output()
+        .unwrap();
+    assert_exit(&output, 0);
+    assert_eq!(fs::read(ck).unwrap(), b"#!/bin/sh\necho 'ck 0.17.10'\n");
+    assert!(!bin.join("ck-wernicke").exists());
+    let (_, config) =
+        subc_jsonc::read_document(&fixture.home.join(".config/cortexkit/subc.jsonc")).unwrap();
+    assert!(config["modules"].get("wernicke").is_none());
+    let requests = index.requests.lock().unwrap();
+    assert!(requests.iter().any(|path| path == "/ck.zip"));
+    assert!(!requests.iter().any(|path| path == "/ck-wernicke.zip"));
+}
+
 #[cfg(target_os = "linux")]
 #[path = "upgrade_contract/menu_lifecycle.rs"]
 mod menu_lifecycle;

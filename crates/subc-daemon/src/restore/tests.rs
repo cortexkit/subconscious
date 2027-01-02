@@ -796,11 +796,15 @@ fn a_finished_restore_is_taken_back_last_first_after_the_settings() {
     rig.backup_ready();
     rig.does_all(&[("first", Prepare), ("second", Prepare), ("third", Prepare)]);
     rig.does(STEP_SETTINGS, Place);
+    // The settings are the lost computer's, and no module is yet.
+    let waiting = |rig: &Rig| rig.records.waiting_modules().unwrap();
+    assert_eq!(waiting(&rig), names(&["first", "second", "third"]));
     for module in ["first", "second"] {
         rig.does_all(&[(module, Check), (module, Place), (module, Start)]);
     }
     rig.does_all(&[("third", Check), ("third", Place)]);
     assert_eq!(rig.end(), RestoreOutcome::Done);
+    assert_eq!(waiting(&rig), names(&[]));
     assert_eq!(
         rig.status().can,
         [RestoreAction::Undo, RestoreAction::Dismiss]
@@ -811,6 +815,7 @@ fn a_finished_restore_is_taken_back_last_first_after_the_settings() {
     assert!(rig.status().undoing);
     assert_eq!(rig.records.undo_question(RUN).unwrap(), None);
     rig.does(STEP_SETTINGS, Undo);
+    assert_eq!(waiting(&rig), names(&[STEP_SETTINGS]));
     assert_eq!(rig.stopped, names(&["first", "second"]));
     // A refused undo stops there, and the person can ask for it again.
     let open = rig.step("second", Undo);
@@ -1034,6 +1039,38 @@ fn status_blocks_updates_until_a_half_placed_module_is_whole() {
     assert_eq!(rig.end(), RestoreOutcome::Undone);
     assert!(!blocks(&rig));
     assert_eq!(rig.records.half_modules(), BTreeSet::new());
+}
+
+#[test]
+fn a_stopped_restore_names_the_modules_that_still_have_their_old_data() {
+    let mut rig = Rig::new(&[copy("first"), copy("second"), copy("third")]);
+    let waiting = |rig: &Rig| rig.records.waiting_modules().unwrap();
+    let none = BTreeSet::new();
+    rig.does_all(&[("first", Here), ("second", Here), ("third", Here)]);
+    rig.backup_ready();
+    rig.does_all(&[("first", Prepare), ("second", Prepare), ("third", Prepare)]);
+    rig.does("first", Check);
+    // Nothing is replaced yet, so this computer is still one whole state.
+    assert_eq!(waiting(&rig), none);
+    rig.does_all(&[("first", Place), ("first", Start)]);
+    // One is back. Together with the two others its data belongs to no computer.
+    assert_eq!(waiting(&rig), names(&["second", "third"]));
+    rig.does("second", Check);
+    rig.step("second", Place);
+    assert_eq!(waiting(&rig), names(&["third"]));
+    assert_eq!(rig.records.half_modules(), names(&["second"]));
+    rig.stop();
+    // Named although no run is under way any more and the module runs again.
+    assert_eq!(rig.records.active_id(), None);
+    assert!(!rig.held().contains("third"));
+    assert_eq!(waiting(&rig), names(&["third"]));
+    rig.take_back();
+    rig.does("second", Undo);
+    // The second one has its old data again, and the first one not yet.
+    assert_eq!(waiting(&rig), names(&["second", "third"]));
+    rig.does("first", Undo);
+    assert_eq!(rig.end(), RestoreOutcome::Undone);
+    assert_eq!(waiting(&rig), none);
 }
 
 #[test]

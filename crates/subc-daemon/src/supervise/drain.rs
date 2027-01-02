@@ -1858,6 +1858,7 @@ pub(super) async fn drain_optional_child(
     } else {
         update_snapshot(snapshot, Some(module_id), |state| {
             state.state = final_state;
+            state.requested_stop_generation = requested_stop_generation(state, failure);
             if final_state == ModuleState::Failed {
                 state.failed_retry.failed_at = Some(Instant::now());
             }
@@ -2164,6 +2165,7 @@ async fn drain_child_to_state_inner(
         || {
             update_snapshot(snapshot, Some(module_id), |state| {
                 state.state = final_state;
+                state.requested_stop_generation = requested_stop_generation(state, failure);
                 if final_state == ModuleState::Failed {
                     state.failed_retry.failed_at = Some(Instant::now());
                 }
@@ -2193,6 +2195,13 @@ async fn drain_child_to_state_inner(
         })?;
     *exit_finalized = true;
     released
+}
+
+fn requested_stop_generation(state: &SupervisorSnapshot, failure: &FailureContext) -> Option<u64> {
+    // An unsolicited exit can also leave an enabled module stopped, but it
+    // never passes through the operator's drain.
+    (state.state == ModuleState::Stopped && !failure.daemon_initiated)
+        .then_some(state.spawn_generation)
 }
 
 /// Ask a child that nothing else has asked to stop, by signal.

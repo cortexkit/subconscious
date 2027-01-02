@@ -8,7 +8,7 @@ use serde_json::json;
 use subc_control::restore::{
     plan::Plan, Cause, Phase, RestoreBeginReply, RestoreDoneResult, RestoreFinishedResult,
     RestoreFinishedStep, RestoreRecentRun, RestoreRunReply, RestoreStatusState, RestoreTodoList,
-    RunState, Step, RESTORE_RUN, STEP_REMOVE_LOST,
+    RunState, Step, RESTORE_RUN, STEP_REMOVE_LOST, STEP_SETTINGS,
 };
 
 use super::{Refusal, Result, UNAVAILABLE, UNKNOWN};
@@ -278,6 +278,18 @@ impl Records {
             .collect()
     }
 
+    /// The modules that an unfinished restore still has to bring back, with their data
+    /// as it was. Beside the modules whose data is replaced already, they belong to
+    /// another state of this computer, so a backup of both together would be a mixture.
+    /// Before the first data is replaced there is none.
+    pub(crate) fn waiting_modules(&self) -> Result<BTreeSet<String>> {
+        let mut modules = BTreeSet::new();
+        for run in self.runs.values() {
+            modules.extend(run.waiting_modules()?);
+        }
+        Ok(modules)
+    }
+
     pub(crate) fn holds(&self, module: &str) -> bool {
         self.runs.values().any(|run| run.holds.contains(module))
     }
@@ -506,6 +518,38 @@ impl Run {
         self.placed.iter().filter(|module| {
             self.holds.contains(*module) && self.parts.get(*module).is_some_and(|part| !part.back)
         })
+    }
+
+    /// A stopped restore lets go of the modules that it hasn't touched, so what it holds
+    /// doesn't say what is left of its plan.
+    fn waiting_modules(&self) -> Result<Vec<String>> {
+        let unfinished = matches!(
+            self.state,
+            RestoreStatusState::Running | RestoreStatusState::Stopped | RestoreStatusState::Partial
+        );
+        let begun = self.undoable() || self.parts.values().any(|part| part.added);
+        if !unfinished || !begun {
+            return Ok(Vec::new());
+        }
+        let waits = |module: &String| {
+            !self.placed.contains(module)
+                && self
+                    .parts
+                    .get(module)
+                    .is_some_and(|part| !part.back && !part.added)
+        };
+        let plan = self.plan()?;
+        let settings = plan.settings.filter(|settings| settings.changes != 0);
+        let mut waiting: Vec<_> = plan
+            .modules
+            .into_iter()
+            .filter(|row| !row.entries.is_empty() && waits(&row.module))
+            .map(|row| row.module)
+            .collect();
+        if settings.is_some() && !self.settings_applied {
+            waiting.push(STEP_SETTINGS.into());
+        }
+        Ok(waiting)
     }
 
     pub(super) fn running(&self) -> bool {

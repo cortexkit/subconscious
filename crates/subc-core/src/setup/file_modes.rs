@@ -35,7 +35,7 @@ pub(super) fn ensure_owned_directory(path: &Path, mode_ceiling: u32) -> Result<(
                         path.display()
                     ));
                 }
-                set_descriptor_mode(&fd, path, current_mode & mode_ceiling)
+                tighten(&fd, path, current_mode, mode_ceiling)
             }
             Err(error) if error == Errno::NOENT => {
                 create_missing_parent_directories(path)?;
@@ -125,7 +125,7 @@ pub(super) fn tighten_owned_directory(path: &Path, mode_ceiling: u32) -> Result<
         if file_type != FileType::Directory {
             return Ok(());
         }
-        set_descriptor_mode(&fd, path, current_mode & mode_ceiling)
+        tighten(&fd, path, current_mode, mode_ceiling)
     }
     #[cfg(not(unix))]
     {
@@ -364,7 +364,7 @@ fn tighten_owned_file_with_hook(
         return Ok(());
     }
     after_open();
-    set_descriptor_mode(&fd, path, current_mode & mode_ceiling)
+    tighten(&fd, path, current_mode, mode_ceiling)
 }
 
 #[cfg(unix)]
@@ -386,6 +386,18 @@ fn descriptor_type_and_mode(fd: &OwnedFd, path: &Path) -> Result<(FileType, u32)
     #[cfg(not(target_os = "linux"))]
     let mode = u32::from(Mode::from_raw_mode(stat.st_mode).as_raw_mode() & 0o7777);
     Ok((file_type, mode))
+}
+
+/// Takes away the mode bits above the ceiling. A file that has none of them isn't
+/// touched: on Linux even the same mode again gives a file a new change time, and an
+/// update compares that with the start of a running program that hides its own file
+/// (`install_journal::activation::spawned_after_placement`).
+#[cfg(unix)]
+fn tighten(fd: &OwnedFd, path: &Path, current: u32, ceiling: u32) -> Result<(), String> {
+    if current & ceiling == current {
+        return Ok(());
+    }
+    set_descriptor_mode(fd, path, current & ceiling)
 }
 
 /// Changes the mode of the open descriptor, using the path only in errors.
@@ -979,6 +991,34 @@ mod tests {
     use cortexkit_test_support::ScratchDir;
 
     use super::*;
+
+    #[test]
+    fn tighten_leaves_a_file_with_the_right_mode_untouched() {
+        use std::os::unix::fs::MetadataExt;
+
+        let root = ScratchDir::new("mode-untouched");
+        let program = root.join("ck-claustrum");
+        fs::write(&program, b"managed binary").unwrap();
+        let changed = || {
+            let metadata = fs::metadata(&program).unwrap();
+            (metadata.ctime(), metadata.ctime_nsec())
+        };
+        // A mode below the ceiling stays as it is, too.
+        for mode in [0o755, 0o700] {
+            fs::set_permissions(&program, fs::Permissions::from_mode(mode)).unwrap();
+            let before = changed();
+            std::thread::sleep(Duration::from_millis(20));
+            tighten_owned_file(&program, 0o755).unwrap();
+            assert_eq!(changed(), before);
+        }
+
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o777)).unwrap();
+        tighten_owned_file(&program, 0o755).unwrap();
+        assert_eq!(
+            fs::metadata(&program).unwrap().permissions().mode() & 0o7777,
+            0o755
+        );
+    }
 
     #[test]
     fn tighten_owned_file_does_not_chmod_a_symlink_swapped_in_after_open() {

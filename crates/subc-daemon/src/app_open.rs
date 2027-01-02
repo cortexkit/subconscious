@@ -343,7 +343,7 @@ impl LaunchTable {
     /// different process that reused the pid has a different creation time,
     /// and an unknown creation time never matches.
     #[cfg(windows)]
-    fn match_windows_launch(
+    pub(crate) fn match_windows_launch(
         &self,
         app: &str,
         pid: u32,
@@ -719,6 +719,19 @@ impl AppOpenRefusal {
             message: message.into(),
         }
     }
+
+    fn shutdown() -> Self {
+        Self {
+            code: "daemon_shutdown",
+            message: "the service is stopping".into(),
+        }
+    }
+}
+
+impl From<AppOpenRefusal> for subc_protocol::ErrorBody {
+    fn from(refusal: AppOpenRefusal) -> Self {
+        Self::new(refusal.code, refusal.message)
+    }
 }
 
 /// What the ordered checks decided, before any verification or process starts.
@@ -875,23 +888,45 @@ impl ControlHandler {
         }
     }
 
-    /// Serve one `app.open` call: run the ordered checks, then verify and
+    /// Serve one `app.open` call and write its answer to the log. Most answers
+    /// show nothing on the screen, and "nothing happened" has to be explainable.
+    pub(crate) async fn handle_app_open(
+        &self,
+        ctx: &RouteCtx,
+        frame: Frame,
+    ) -> Result<Vec<Frame>, RouterError> {
+        // Both at once: the caller may end as soon as it has its answer, and a
+        // second open has to join the first one's question without delay.
+        let (replies, caller) = tokio::join!(
+            self.answer_app_open(ctx, frame),
+            self.resolve_caller(ctx.connection_id),
+        );
+        let replies = replies?;
+        let answer = replies
+            .first()
+            .and_then(|reply| serde_json::from_slice::<serde_json::Value>(&reply.body).ok())
+            .unwrap_or_default();
+        let text = |name: &str| answer[name].as_str().unwrap_or_default().to_owned();
+        tracing::info!(
+            status = %text("status"),
+            code = %text("code"),
+            pid = answer["pid"].as_u64(),
+            caller = %caller.description(),
+            "app.open answered"
+        );
+        Ok(replies)
+    }
+
+    /// Answer one `app.open` call: run the ordered checks, then verify and
     /// launch, or report the already-running pid. Like `operator.confirm`
     /// this is probed before the module branch, so any connection can ask;
     /// the launch itself grants nothing, and a shortcut still needs a stamped
     /// connection.
-    pub(crate) async fn handle_app_open(
+    async fn answer_app_open(
         &self,
-        _ctx: &RouteCtx,
+        ctx: &RouteCtx,
         frame: Frame,
     ) -> Result<Vec<Frame>, RouterError> {
-        // One launch at a time per handler: the liveness check in the
-        // decision and the later publish must not interleave across
-        // concurrent calls, or two calls could both launch and the second
-        // publish would orphan the first process. Release the guard before
-        // asking for presence so untrust can revoke a pending launch.
-        let arrived = std::time::Instant::now();
-        let launch_guard = self.app_open_launch_lock.lock().await;
         let request = match serde_json::from_slice::<subc_control::AppOpenRequest>(&frame.body) {
             Ok(request) => request,
             Err(_) => {
@@ -902,18 +937,44 @@ impl ControlHandler {
                 )?]);
             }
         };
-        let app = request.app.clone();
+        let request = &request;
+        let on_running = |_pid| async move {
+            #[cfg(any(windows, target_os = "linux", test))]
+            if request.after_exit {
+                return self
+                    .defer_app_open(&request.app, _pid, ctx.connection_id)
+                    .await;
+            }
+            false
+        };
+        Ok(vec![match self
+            .open_app(ctx, &frame, &request.app, false, on_running)
+            .await
+        {
+            Ok(reply) => crate::control::control_response_body_frame(&frame, &reply, "app.open")?,
+            Err(error) => crate::control::control_error_body_frame(&frame, error)?,
+        }])
+    }
+
+    async fn open_app<F: std::future::Future<Output = bool> + Send>(
+        &self,
+        _ctx: &RouteCtx,
+        _frame: &Frame,
+        app: &str,
+        background: bool,
+        _on_running: impl FnOnce(u32) -> F + Send,
+    ) -> Result<subc_control::AppOpenReply, subc_protocol::ErrorBody> {
+        // Keep the liveness check and publish together, or two concurrent opens
+        // could launch twice and the second publish would orphan the first child.
+        // Release the guard before asking so untrust can revoke a pending launch.
+        let arrived = std::time::Instant::now();
+        let launch_guard = self.app_open_launch_lock.lock().await;
+        self.check_app_open_shutdown(background)?;
         let platform = AppOpenPlatform::current();
         #[cfg(test)]
         let platform = self.app_open_test_platform.unwrap_or(platform);
-        let decide = || {
-            decide_app_open(
-                &self.operator_app_policy,
-                &self.launch_table,
-                platform,
-                &app,
-            )
-        };
+        let decide =
+            || decide_app_open(&self.operator_app_policy, &self.launch_table, platform, app);
         let mut decision = decide();
         if decision.reaches_the_installed_app() {
             // The app is closed, so this is the moment for a version that
@@ -924,16 +985,14 @@ impl ControlHandler {
                 decide()
             };
         }
+        self.check_app_open_shutdown(background)?;
         let (reply, launched) = match decision {
-            AppOpenDecision::Refuse(refusal) => {
-                return Ok(vec![crate::control::control_error_frame(
-                    &frame,
-                    refusal.code,
-                    refusal.message,
-                )?]);
-            }
+            AppOpenDecision::Refuse(refusal) => return Err(refusal.into()),
             #[cfg(any(windows, target_os = "linux", test))]
             AppOpenDecision::AlreadyRunning { pid } => {
+                if _on_running(pid).await {
+                    return Ok(subc_control::AppOpenReply::after_exit(pid));
+                }
                 // `already_running` starts nothing and relays nothing: on
                 // Windows it calls the optional attention hook (production
                 // only logs), and nothing at all happens on Linux.
@@ -944,7 +1003,7 @@ impl ControlHandler {
                 let started = StartedApp {
                     presence: self
                         .launch_table
-                        .test_candidate(&app, pid)
+                        .test_candidate(app, pid)
                         .and_then(|candidate| LaunchTrust::Test(candidate).begin_presence(arrived)),
                     ..started
                 };
@@ -953,23 +1012,17 @@ impl ControlHandler {
                     Ok(started),
                 )
             }
-            AppOpenDecision::Launch { path } => {
-                (None, self.launch_app(&app, Some(&path), arrived).await)
-            }
+            AppOpenDecision::Launch { path } => (
+                None,
+                self.launch_app(app, Some(&path), arrived, background).await,
+            ),
             #[cfg(any(windows, target_os = "linux"))]
-            AppOpenDecision::LaunchTest => (None, self.launch_app(&app, None, arrived).await),
+            AppOpenDecision::LaunchTest => {
+                (None, self.launch_app(app, None, arrived, background).await)
+            }
         };
         drop(launch_guard);
-        let started = match launched {
-            Ok(started) => started,
-            Err(refusal) => {
-                return Ok(vec![crate::control::control_error_frame(
-                    &frame,
-                    refusal.code,
-                    refusal.message,
-                )?])
-            }
-        };
+        let started = launched?;
         #[cfg(target_os = "linux")]
         let first_second = linux::stays_open(started.watch);
         #[cfg(not(target_os = "linux"))]
@@ -977,7 +1030,7 @@ impl ControlHandler {
         let answered = async {
             #[cfg(any(windows, target_os = "linux"))]
             if let Some(presence) = started.presence {
-                let verdict = self.await_launch_presence(_ctx, &frame, presence).await;
+                let verdict = self.await_launch_presence(_ctx, _frame, presence).await;
                 if let LaunchVerdict::Backoff(retry_after_ms) = verdict {
                     let refusal = AppOpenRefusal {
                         code: subc_protocol::error_codes::OPERATOR_DECLINED,
@@ -994,17 +1047,18 @@ impl ControlHandler {
         // must be asked before the first second is over.
         let first_second = async { first_second.await.map_err(|refusal| (refusal, None)) };
         if let Err((refusal, detail)) = tokio::try_join!(first_second, answered) {
-            let mut body = subc_protocol::ErrorBody::new(refusal.code, refusal.message);
+            let mut body = subc_protocol::ErrorBody::from(refusal);
             body.detail = detail;
-            return Ok(vec![crate::control::control_error_body_frame(
-                &frame, body,
-            )?]);
+            return Err(body);
         }
-        Ok(vec![crate::control::control_response_body_frame(
-            &frame,
-            &reply.unwrap_or_else(|| subc_control::AppOpenReply::launched(started.pid)),
-            "app.open",
-        )?])
+        Ok(reply.unwrap_or_else(|| subc_control::AppOpenReply::launched(started.pid)))
+    }
+
+    fn check_app_open_shutdown(&self, background: bool) -> Result<(), AppOpenRefusal> {
+        if background && self.daemon_shutdown.is_set() {
+            return Err(AppOpenRefusal::shutdown());
+        }
+        Ok(())
     }
 
     async fn launch_app(
@@ -1012,6 +1066,7 @@ impl ControlHandler {
         app: &str,
         path: Option<&std::path::Path>,
         arrived: std::time::Instant,
+        background: bool,
     ) -> Result<StartedApp, AppOpenRefusal> {
         #[cfg(test)]
         if let Some(launch) = self.app_open_test_launch {
@@ -1019,16 +1074,17 @@ impl ControlHandler {
         }
         #[cfg(windows)]
         {
-            self.windows_launch_app(app, path, arrived).await
+            self.windows_launch_app(app, path, arrived, background)
+                .await
         }
         #[cfg(target_os = "linux")]
         {
-            self.linux_launch_app(app, path, arrived).await
+            self.linux_launch_app(app, path, arrived, background).await
         }
         #[cfg(not(any(windows, target_os = "linux")))]
         {
             // The ordered platform check refuses before launching on these hosts.
-            let _ = (app, path, arrived);
+            let _ = (app, path, arrived, background);
             Err(AppOpenRefusal::not_used(
                 "this platform has no app launcher",
             ))
@@ -1197,9 +1253,13 @@ impl ImageRefusal {
     }
 }
 
+#[cfg(any(windows, target_os = "linux", test))]
+mod after_exit;
 #[cfg(any(windows, target_os = "linux"))]
 mod release;
 mod waiting;
+#[cfg(any(windows, target_os = "linux", test))]
+pub(crate) use after_exit::AfterExitOpens;
 
 #[cfg(any(windows, target_os = "linux"))]
 struct VerifiedImage<T> {
@@ -1388,6 +1448,7 @@ mod linux {
             app: &str,
             installed: Option<&Path>,
             arrived: Instant,
+            background: bool,
         ) -> Result<StartedApp, AppOpenRefusal> {
             let policy = &self.operator_app_policy;
             let VerifiedImage { image, path, trust } =
@@ -1415,6 +1476,7 @@ mod linux {
                 with_screen(own.collect()).await?
             };
             let envp = app_environment(environment).map_err(handoff_error)?;
+            self.check_app_open_shutdown(background)?;
             let presence = trust.begin_presence(arrived);
             let admission = match &trust {
                 LaunchTrust::Release => LaunchAdmission::Allowed,
@@ -1449,6 +1511,7 @@ mod linux {
                 None
             };
 
+            self.check_app_open_shutdown(background)?;
             child.release().map_err(handoff_error)?;
             tokio::time::timeout(EXEC_STATUS_BUDGET, async {
                 loop {
@@ -1840,6 +1903,7 @@ impl ControlHandler {
         app: &str,
         installed: Option<&Path>,
         arrived: Instant,
+        background: bool,
     ) -> Result<StartedApp, AppOpenRefusal> {
         let copies = self.operator_app_policy.windows_launch_copies.clone();
         let anchor = self.operator_app_policy.windows_launch_anchor.clone();
@@ -1849,6 +1913,7 @@ impl ControlHandler {
             windows_private_copy(copies, anchor),
         )
         .await?;
+        self.check_app_open_shutdown(background)?;
         let presence = verified.trust.begin_presence(arrived);
         let pid = self.windows_start_copy(app, verified)?;
         Ok(StartedApp { pid, presence })

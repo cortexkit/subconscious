@@ -665,9 +665,13 @@ impl ControlHandler {
                 read::<RestoreActiveRequest>(frame)?;
                 let runtime = owner.clone();
                 let blocks = owner.restore.fence_blocks_update();
-                let (id, half_placed) = blocking_read(owner, move |records| {
+                let (id, half_placed, waiting) = blocking_read(owner, move |records| {
                     let id = records.active_id().map(str::to_owned);
-                    Ok((id, runtime.restore.half_placed(records)))
+                    Ok((
+                        id,
+                        runtime.restore.half_placed(records),
+                        records.waiting_modules(),
+                    ))
                 })
                 .await
                 // As for the status: without the settings record, the marks still say
@@ -676,10 +680,15 @@ impl ControlHandler {
                     refusal.with_detail(serde_json::json!({ "blocks_update": blocks }))
                 })?;
                 let half_placed = half_placed?;
+                let waiting = waiting?;
                 let mut reply = RestoreActiveReply::new(id);
+                // A module that lost its record and kept only its mark counts as half
+                // placed, whatever a run says about it.
+                let waiting = waiting.difference(&half_placed).cloned().collect();
                 reply
                     .extra
                     .insert("half_placed".into(), half_placed.into_iter().collect());
+                reply.extra.insert("waiting".into(), waiting);
                 value(reply)
             }
             RESTORE_FORMATS => {

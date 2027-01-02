@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Env, FetchFn } from "../src/env";
 import { canonicalize } from "../src/canonicalize";
 import { sha256Hex } from "../src/assets";
-import { ALFONSO_DESKTOP_RELEASE, type ComponentEntry, type ComponentId, type ComponentSpec } from "../src/components";
+import { ALFONSO_DESKTOP_RELEASE, COMPONENTS, type ComponentEntry, type ComponentId, type ComponentSpec } from "../src/components";
 import programs from "../src/programs.json";
 import { resetInstallationTokenCache, type GitHubRelease } from "../src/github";
 import { KV_BUNDLE, KV_NEXT_BUNDLE, KV_REFUSALS, parseIndexBundle, rebuild, type Refusal, type RebuildOptions, type RebuildResult, type RebuildStorage } from "../src/rebuild";
@@ -172,6 +172,29 @@ describe("rebuild", () => {
     });
     expect(doc.components.aft.release).toBe(tag);
     expect(doc.components.aft.changelog).toBeUndefined();
+    expect(refusals).toEqual([]);
+  });
+
+  it.each(["absent", "draft", "published"] as const)("lists Chat Bots only with a published release: %s", async (state) => {
+    const repository = "cortexkit/wernicke";
+    const targets = ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64", "windows-arm64", "windows-x64"];
+    const zips = targets.map((target) => `ck-wernicke-${target}.zip`);
+    const zipBodies = Object.fromEntries(zips.map((zip) => [zip, zipFixture([
+      { name: zip.includes("-windows-") ? "ck-wernicke.exe" : "ck-wernicke" },
+    ])]));
+    const { doc, refusals } = await rebuildFixtures(state === "absent" ? [] : [
+      { repository, tag: "v1.2.3", draft: state === "draft", zips, zipBodies },
+    ], { components: COMPONENTS.filter((component) => component.id === "wernicke") });
+    if (state === "published") {
+      const entry = doc.components.wernicke;
+      expect(entry).toMatchObject({ repository, release: "v1.2.3", version: "1.2.3" });
+      expect(Object.keys(entry.assets).sort()).toEqual(targets);
+      for (const target of targets) {
+        expect(entry.assets[target]["ck-wernicke"].reports).toBe("1.2.3");
+      }
+    } else {
+      expect(doc.components).not.toHaveProperty("wernicke");
+    }
     expect(refusals).toEqual([]);
   });
 

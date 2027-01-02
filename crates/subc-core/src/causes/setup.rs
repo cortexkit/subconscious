@@ -269,6 +269,10 @@ pub const REMOTE_BUILDS_DETAIL: Definition = Definition::new(
     Group::OTHER,
     REMOTE_BUILDS_DESCRIPTION,
 );
+pub(crate) const CHAT_BOTS_DESCRIPTION: &str =
+    "Lets your Fonsos answer in Slack, Discord and Telegram.";
+pub const CHAT_BOTS_DETAIL: Definition =
+    Definition::new("chat_bots_detail", Group::OTHER, CHAT_BOTS_DESCRIPTION);
 pub const SETUP_PART_FAILED: Definition = Definition::new(
     "setup_part_failed",
     Group::OTHER,
@@ -509,6 +513,7 @@ pub const DEFINITIONS: &[Definition] = &[
     PARTS_ARE_NEEDED,
     PARTS_CANNOT_BE_CHOSEN,
     REMOTE_BUILDS_DETAIL,
+    CHAT_BOTS_DETAIL,
     SETUP_PART_FAILED,
     SETUP_PART_LIMITED,
     SETUP_PART_SKIPPED,

@@ -79,7 +79,8 @@ impl ModuleHandle {
     }
 
     /// The whole answer to `restore.active`, as JSON: `run`, and in `half_placed` the
-    /// modules whose data is only half replaced, which stand there without a run too.
+    /// modules whose data is only half replaced, which stand there without a run too. A
+    /// service from 0.25.83 on names in `waiting` those that a restore still has to bring back.
     /// `cortexkit_restore::run::RestoreActiveReply` reads it. An answer whose `run` can't
     /// be read is an error, as in [`Self::restore_active`].
     pub async fn restore_active_reply(&self) -> Result<Value, ScopeCallError> {

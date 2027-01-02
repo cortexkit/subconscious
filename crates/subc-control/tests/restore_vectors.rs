@@ -37,11 +37,14 @@ fn body(body: impl Serialize) -> Value {
     serde_json::to_value(body).unwrap()
 }
 
-fn active(run: Option<&str>, half_placed: &[&str]) -> Value {
+fn active(run: Option<&str>, half_placed: &[&str], waiting: &[&str]) -> Value {
     let mut reply = RestoreActiveReply::new(run.map(str::to_owned));
     reply
         .extra
         .insert("half_placed".into(), half_placed.iter().copied().collect());
+    reply
+        .extra
+        .insert("waiting".into(), waiting.iter().copied().collect());
     body(reply)
 }
 
@@ -89,7 +92,7 @@ fn control_samples(plan: &plan::Plan) -> BTreeMap<&'static str, Value> {
         ),
         (
             "active.json",
-            json!({"request": RestoreActiveRequest::new(), "response": active(Some(RUN), &[]), "idle_response": active(None, &[]), "stopped_response": active(None, &[MODULE])}),
+            json!({"request": RestoreActiveRequest::new(), "response": active(Some(RUN), &[], &[]), "idle_response": active(None, &[], &[]), "stopped_response": active(None, &[MODULE], &["other"])}),
         ),
     ]);
     samples.insert("undo-confirmation.json", undo_confirmation.clone());

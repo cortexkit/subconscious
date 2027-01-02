@@ -253,6 +253,11 @@
       "about": "Nobody could be asked to verify the change, so nothing was approved. Check that confirmation works, then try again."
     },
     {
+      "code": "chat_bots_detail",
+      "group": "other",
+      "about": "Lets your Fonsos answer in Slack, Discord and Telegram."
+    },
+    {
       "code": "check_diagnostic",
       "group": "defect",
       "about": "The check has diagnostic details that can help support.",

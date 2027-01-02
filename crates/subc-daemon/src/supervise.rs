@@ -128,6 +128,7 @@ use restart::set_child_enabled;
 use restart::ReloadExitRecordGate;
 use restart::{set_child_enabled_with_budget_policy, stop_child_for_update};
 
+mod health_line;
 mod health_probe;
 #[cfg(test)]
 use health_probe::handle_health_probe_failure;
@@ -587,6 +588,7 @@ pub struct ExitReport {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ModuleStatus {
     pub(crate) admission_refused: Option<String>,
+    pub(crate) stopped_on_request: bool,
     pub(crate) health_causes: Option<subc_protocol::session::Causes>,
     #[cfg(windows)]
     pub(crate) nonce_pipe_refusal: Option<&'static str>,
@@ -685,6 +687,7 @@ struct SupervisorSnapshot {
     config_exit_failed_approval: Option<crate::config_gate::runtime::ApprovalIdentity>,
     subtree_target: crate::subtree_resources::Target,
     failed_retry: FailedRetry,
+    health_line: health_line::HealthLine,
     exec_outcome: Option<Arc<crate::activity::ExecOutcome>>,
     #[cfg(windows)]
     pipe_consumed: Option<Arc<OnceLock<()>>>,
@@ -723,6 +726,8 @@ struct SupervisorSnapshot {
     /// and 3921), so a failed spawn can consume it. This counter moves only
     /// when a live PID is accepted below.
     spawn_generation: u64,
+    // A plain stop leaves the module enabled, unlike a switch-off.
+    requested_stop_generation: Option<u64>,
     swap_outcome: Option<SwapOutcome>,
     pid: Option<u32>,
     #[cfg(target_os = "macos")]
@@ -826,6 +831,7 @@ impl SupervisorSnapshot {
             config_exit_failed_approval: None,
             subtree_target: crate::subtree_resources::Target::Unavailable("not_running"),
             failed_retry: FailedRetry::default(),
+            health_line: health_line::HealthLine::default(),
             exec_outcome: None,
             #[cfg(test)]
             actor_turns: 0,
@@ -845,6 +851,7 @@ impl SupervisorSnapshot {
             last_program_file: None,
             replaced_program_on_spawn: false,
             spawn_generation: 0,
+            requested_stop_generation: None,
             swap_outcome: None,
             pid: None,
             #[cfg(target_os = "macos")]
@@ -1582,6 +1589,8 @@ impl SupervisedModule {
         Ok((
             ModuleStatus {
                 admission_refused: snapshot.admission_refused,
+                stopped_on_request: snapshot.state == ModuleState::Stopped
+                    && snapshot.requested_stop_generation == Some(snapshot.spawn_generation),
                 health_causes: snapshot.health_causes,
                 #[cfg(windows)]
                 nonce_pipe_refusal: snapshot.nonce_pipe_refusal,
@@ -2316,6 +2325,9 @@ fn update_snapshot(
         module_id: module_id.map(ToOwned::to_owned),
     })?;
     update(&mut state);
+    if state.state != ModuleState::Stopped {
+        state.requested_stop_generation = None;
+    }
     Ok(())
 }
 

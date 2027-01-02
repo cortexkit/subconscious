@@ -5657,6 +5657,10 @@ fn bare_setup_dry_run_plans_the_new_stack_modules_from_the_signed_index() {
         !stdout.contains("Remote Builds") && !stdout.contains("ck-motor"),
         "{stdout}"
     );
+    assert!(
+        !stdout.contains("Chat Bots") && !stdout.contains("ck-wernicke"),
+        "{stdout}"
+    );
 }
 
 #[cfg(unix)]

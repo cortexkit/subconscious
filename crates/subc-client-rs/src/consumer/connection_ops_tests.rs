@@ -258,6 +258,30 @@ async fn app_open_preserves_successes_future_statuses_and_all_daemon_refusals() 
 }
 
 #[tokio::test]
+async fn app_open_after_exit_sends_the_flag_and_distinguishes_an_older_service() {
+    for (status, deferred) in [("after_exit", true), ("already_running", false)] {
+        let (consumer, mut rx) = fake_consumer();
+        let caller = consumer.clone();
+        let call = tokio::spawn(async move { caller.app_open_after_exit("fixture").await });
+        let request = rx.recv().await.unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&request.frame.body).unwrap(),
+            json!({"op":"app.open", "app":"fixture", "after_exit":true})
+        );
+        answer(
+            &consumer,
+            request,
+            FrameType::Response,
+            json!({"op":"app.open", "status":status, "pid":4242}),
+        )
+        .await;
+        let reply = call.await.unwrap().unwrap();
+        assert_eq!(reply.opens_after_exit(), deferred);
+        assert_eq!(reply.pid, 4242);
+    }
+}
+
+#[tokio::test]
 async fn connection_operations_preserve_call_failures() {
     let (consumer, _rx) = fake_consumer();
     consumer.close().await;

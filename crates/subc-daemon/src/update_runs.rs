@@ -164,6 +164,8 @@ pub struct Seen {
     pub done: BTreeSet<String>,
     /// The backup offered in the stream's end record, if there was one.
     pub undo_id: Option<String>,
+    /// Only for the daemon to follow health after the run. Never part of `run`.
+    pub(crate) well_before: Option<BTreeSet<String>>,
     active_part: Option<String>,
     done_bytes: Option<u64>,
     total_bytes: Option<u64>,
@@ -298,7 +300,7 @@ pub(crate) fn newest_status_value(root: &Path) -> Result<Option<Value>, String> 
 }
 
 impl Seen {
-    fn into_status(self) -> UpdateRun {
+    pub(crate) fn into_status(self) -> UpdateRun {
         let mut run = self.run;
         if let (UpdateRunState::Running, Some(phase), Some(of)) =
             (&run.state, self.phase, self.planned)
@@ -333,6 +335,7 @@ fn parse(id: &str, bytes: &[u8]) -> Seen {
         planned: None,
         done: BTreeSet::new(),
         undo_id: None,
+        well_before: None,
         active_part: None,
         done_bytes: None,
         total_bytes: None,
@@ -408,6 +411,11 @@ fn parse(id: &str, bytes: &[u8]) -> Seen {
                 run.worse = line["upgrade"]
                     .get("worse")
                     .and_then(|worse| serde_json::from_value(worse.clone()).ok());
+                if run.worse.is_some() {
+                    seen.well_before = line["upgrade"]
+                        .get("well_before")
+                        .and_then(|ids| serde_json::from_value(ids.clone()).ok());
+                }
                 // A service-started refusal can be both a failed attempt and
                 // proof that it never changed the installation.
                 let refused = run.extra.contains_key("by")

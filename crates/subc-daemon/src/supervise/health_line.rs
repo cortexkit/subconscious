@@ -44,6 +44,7 @@ fn without_numbers(detail: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::super::*;
     use super::*;
     use SupervisorHealthStatus::{Degraded, Failing};
 
@@ -66,5 +67,87 @@ mod tests {
         assert!(line.recovered());
         assert!(!line.recovered());
         assert!(line.is_due(Degraded, None, 1_000));
+    }
+
+    #[derive(Clone, Default)]
+    struct Lines(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Lines {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn repeated_probes_of_a_degraded_module_write_one_line() {
+        let lines = Lines::default();
+        let sink = lines.clone();
+        let _log = tracing::subscriber::set_default(
+            tracing_subscriber::fmt()
+                .with_ansi(false)
+                .with_writer(move || sink.clone())
+                .finish(),
+        );
+        let supervisor = Supervisor::new_for_test(
+            Arc::new(Registry::default()),
+            RestartPolicy::new(0, Duration::ZERO),
+        );
+        let mut runtime = supervisor.runtime_config();
+        runtime.health.on_degraded = HealthAction::Report;
+        let snapshot = Arc::new(Mutex::new(SupervisorSnapshot::starting()));
+        let spec = ModuleSpec {
+            script: None,
+            carry_containment: false,
+            module_id: "insula".into(),
+            program: "/nowhere".into(),
+            args: vec![],
+            env: vec![],
+            reserved: false,
+            reserved_prefixes: vec![],
+            protocol: ModuleProtocol::None,
+            overlap: Default::default(),
+        };
+        for (at, status) in [
+            (0, HealthStatus::Degraded),
+            (30_000, HealthStatus::Degraded),
+            (60_000, HealthStatus::Degraded),
+            (90_000, HealthStatus::Ok),
+            (120_000, HealthStatus::Ok),
+        ] {
+            health_probe::handle_health_report(
+                &spec,
+                &runtime,
+                &supervisor.registry,
+                &supervisor.process_liveness,
+                &snapshot,
+                &mut None,
+                HealthReport {
+                    status,
+                    detail: Some(format!("no sign-in for {at} ms")),
+                    metrics: None,
+                    summary: None,
+                },
+                at,
+                None,
+                health_probe::HealthReportSource::Normal(None),
+            )
+            .await;
+        }
+        let text = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
+        assert_eq!(
+            text.matches("module reported non-ok health").count(),
+            1,
+            "{text}"
+        );
+        assert_eq!(
+            text.matches("module reports ok health again").count(),
+            1,
+            "{text}"
+        );
     }
 }

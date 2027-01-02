@@ -1524,16 +1524,16 @@ impl Router {
             // Only review-producing requests need the post-flush receipt hook.
             // Probing every response would scan large catalog bodies again.
             let review_request = self.control.config_desktop_review_request(&frame);
-            let responses = self
-                .control
-                .handle_control_frame_with_project_work(
-                    ctx,
-                    frame,
-                    dispatch_started_at,
-                    first,
-                    project_work,
-                )
-                .await?;
+            // Boxed, as is the review below: data frames share this future and never
+            // need the state of a control frame.
+            let responses = Box::pin(self.control.handle_control_frame_with_project_work(
+                ctx,
+                frame,
+                dispatch_started_at,
+                first,
+                project_work,
+            ))
+            .await?;
             for response in responses {
                 let view = if review_request {
                     self.control
@@ -1546,8 +1546,10 @@ impl Router {
                     self.observe_connection_wait(
                         ctx,
                         "reply_egress",
-                        self.control
-                            .deliver_config_desktop_review(ctx, response, view),
+                        Box::pin(
+                            self.control
+                                .deliver_config_desktop_review(ctx, response, view),
+                        ),
                     )
                     .await?;
                     continue;
@@ -3737,10 +3739,7 @@ mod tests {
             101,
         );
         let size = std::mem::size_of_val(&router.route_for_connection(&ctx, frame));
-        assert!(
-            size <= 16 * 1024,
-            "one frame in dispatch takes {size} bytes"
-        );
+        assert!(size <= 8 * 1024, "one frame in dispatch takes {size} bytes");
     }
 
     async fn assert_full_client_burst_survives(ty: FrameType, oversized: bool) {

@@ -241,15 +241,15 @@ pub(super) fn hub_change(error: &CallFailure, name: &Name) -> Refusal {
         "fed_operator_app_only" => app_only(),
         "fed_not_ready" => devices_unavailable(),
         "fed_not_paired" => not_paired(),
-        "fed_target_unavailable" => later(
-            "computer_unavailable",
-            format!("{} can't be reached right now.", name.app),
-            "Check that it's on and connected, then try again.",
-        )
-        .with_computer(name),
         code => {
-            let said = said_by(refusal).filter(|_| !code.starts_with("fed_"));
+            let said = said_by(refusal)
+                .filter(|_| code == super::TARGET_UNAVAILABLE || !code.starts_with("fed_"));
             let mut app = match said.as_deref().map(|said| said.split_once(". ")) {
+                None if code == super::TARGET_UNAVAILABLE => later(
+                    "hub_change_refused",
+                    "A part of CortexKit on this computer didn't answer.",
+                    TRY_AGAIN,
+                ),
                 None => later(
                     "hub_change_refused",
                     "Connected Devices didn't let this computer use the other main computer.",

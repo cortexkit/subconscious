@@ -565,7 +565,7 @@ person has just confirmed the pairing and Connected Devices provides
 | `hub_not_named`, `hub_unknown`, `hub_changed` | The other computer hasn't said which main computer it uses, said it unclearly, or has changed it since the question came. |
 | `devices_unavailable`, `old_hub_unknown`, `status_unread`, `contents_unread`, `report_unreadable` | A part of CortexKit on this computer didn't answer. |
 | `declined`, `asked_too_often`, `cannot_verify`, `app_only` | "Verify it's you" was declined, isn't asked again yet, couldn't be asked, or isn't allowed at this safety level. |
-| `computer_unavailable`, `still_connecting`, `hub_unavailable`, `report_timeout` | The other computer can't be reached or didn't answer in time. |
+| `still_connecting`, `hub_unavailable`, `report_timeout` | The other computer can't be reached or didn't answer in time. `ck` up to 0.25.83 also has `computer_unavailable`, wrongly: a part of this computer hadn't answered. Newer versions say `hub_change_refused` then. |
 | `hub_change_refused`, `hub_change_unconfirmed`, `join_unconfirmed` | The change wasn't accepted, or nobody knows whether it was. Since `ck` 0.25.71, `hub_change_refused` has `refused_with`, the code of Connected Devices, such as `join_archived_agents_present`, and `sentence` and `next` are its own words where it has some. |
 | `lists_parted` | Since `ck` 0.25.48. This computer and the others changed their shared lists of Fonsos and projects separately after a common beginning. Nothing is lost, but this version of Fonsos and Projects can't put them together. |
 | `pending_writes` | Changes of this computer aren't saved yet with the main computer it used before. |
@@ -829,14 +829,28 @@ fields:
 | `daemon_answered` | boolean; whether the daemon answered the `server.describe` identity request within its deadline in the final pass |
 | `connection_override` | string or null; the path from `--subc` or `SUBC_CONNECTION_FILE`, if supplied |
 | `findings` | array of `{id:string, layer:string, severity:"error"\|"warning"\|"info", owner:string, summary:string, evidence, detail?:string, commands?:[string]}`; `evidence` is an object for `ck`'s own findings and the module's `[{name,kind,value}]` array for a module check's findings. `detail` and `commands` are explained below |
-| `offer` | `{window_id:string, command:string}` or null; `command` is `ck upgrade --undo`; an override suppresses the offer |
+| `offer` | `{window_id:string, command:string}` or null; `command` is `ck upgrade --undo`; an override suppresses the offer, and so does a part that explains its own trouble (see below) |
 | `report` | `{path:string, sanitized:false}` when the full report was written, otherwise null |
 | `fix` | null without `--fix`, otherwise `{result, skipped, findings_before:[Finding], module_fixes:[…]}` |
 
 `fix.result` is a `ck.window.result/v1` revert result, including on refusal,
 or null if no revert was attempted. `fix.skipped` is null when the revert ran,
-otherwise `"nothing_to_fix"` or `"manager_observation_overdue"`. `findings_before`
-holds the first pass; `findings` repeats it if there was no second pass.
+otherwise `"nothing_to_fix"`, `"manager_observation_overdue"` or `"interrupted"`.
+`findings_before` holds the first pass; `findings` repeats it if there was no
+second pass.
+
+The parts' own repairs come before the undo of an update. `ck` offers them first,
+checks everything again if one of them ran, and offers the undo only if a part that
+was well before the update still fails. A part is no reason for that undo, and its
+`window.unhealthy_update` finding is then only `info`, when its own error finding:
+
+- has a `safe` or `risky` fix, whether the person accepts it, declines it or it fails, or
+- names a cause in the group `disk`, `vault_locked` or `sign_in` and none in `update`.
+
+The same goes for a part that needs the vault while `vault.locked` is reported, and
+for one that was repaired in this run. `offer` follows the same rule without
+`--fix`. Only an update that stopped halfway is undone first. Then the repairs are
+skipped with `revert_first`.
 
 A part's repair row in `fix.module_fixes` has a `result` when the repair was
 attempted. Beside `outcome`, `code` and `evidence`, the result can include the
@@ -1105,7 +1119,10 @@ app must not run it or offer to run it. `ck` never copies it into `next`. If the
 module also names one of these commands as a next step, it stands in both.
 
 A `next` command is advice, not a fix plan. An eligible update finding offers
-`ck upgrade --undo` in `next`, not as a fix stream plan. Titles and sentences
+`ck upgrade --undo` in `next`, not as a fix stream plan. A part that explains its
+own trouble is no reason for it, as in the [report](#ckdoctorreportv1). So the stack
+groups' findings then arrive only after the checks of the parts that fail since the
+update. Titles and sentences
 use module display names when available; owners and keys keep module ids.
 `explains_from` is true only for findings matching the `--from` module's group
 or owner, or for an error that reports an unreachable daemon.

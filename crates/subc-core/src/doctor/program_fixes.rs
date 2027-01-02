@@ -22,6 +22,13 @@ pub trait Prompter {
     }
     #[doc(hidden)]
     fn finish_fix_progress(&self) {}
+    /// Run `fix`, which starts a part's program and waits for it. That program asks
+    /// whether it's you by itself, so this is the place to get a terminal ready for
+    /// its question.
+    #[doc(hidden)]
+    fn while_part_asks(&self, fix: Box<dyn FnOnce() + Send + '_>) {
+        fix();
+    }
 }
 
 /// Runtime inputs for a program-enabled doctor run.
@@ -413,18 +420,23 @@ mod lifecycle {
                     return Err(ModuleFixSkip::Interrupted);
                 };
                 row.decision = ModuleFixDecision::Applied;
-                let result = runner::fix_with_progress(
-                    &program.path,
-                    finding.id(),
-                    plan.digest(),
-                    plan.timeout_ms(),
-                    program.mode,
-                    options,
-                    programs
-                        .prompter
-                        .fix_progress()
-                        .unwrap_or_else(|| Box::new(|_| {})),
-                );
+                let progress = programs
+                    .prompter
+                    .fix_progress()
+                    .unwrap_or_else(|| Box::new(|_| {}));
+                let mut result = None;
+                programs.prompter.while_part_asks(Box::new(|| {
+                    result = Some(runner::fix_with_progress(
+                        &program.path,
+                        finding.id(),
+                        plan.digest(),
+                        plan.timeout_ms(),
+                        program.mode,
+                        options,
+                        progress,
+                    ));
+                }));
+                let result = result.expect("the prompter runs the fix");
                 // A foreground fix can receive the terminal interrupt before ck does.
                 if let Err(RunError::Crashed(crash)) = &result {
                     if let Some(signal) = terminal_interrupt(*crash) {

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.52.57
+
+- `terminal_confirm::while_program_asks` lets "Verify it's you" ask in this terminal about a program that the command starts, when that program asks polkit itself. Only on Linux; elsewhere it just runs the program.
+
 ## 0.52.56
 
 - `SubcConsumer::app_open_after_exit` lets the running app ask the service to open it again after it exits.

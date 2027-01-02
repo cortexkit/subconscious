@@ -4239,7 +4239,7 @@ dependencies = [
 
 [[package]]
 name = "subc-client-rs"
-version = "0.52.56"
+version = "0.52.57"
 dependencies = [
  "async-trait",
  "cortexkit-paths",

@@ -444,7 +444,7 @@ async fn switch_refusals_release_the_admission_hold() {
         (
             "fed_target_unavailable",
             None,
-            "Not moved: the target is unavailable. Try again when it reconnects.",
+            "Not moved: Connected Devices refused the hub change.",
         ),
         // Without words of its own, `ck` passes on what the module says.
         ("some_future_refusal", None, "Not moved: owner error text"),

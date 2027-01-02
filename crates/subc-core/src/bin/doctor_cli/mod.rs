@@ -9,8 +9,7 @@ use cortexkit_doctor::runner::FixProgress;
 use serde::Serialize;
 use subc_core::doctor::{
     self, DoctorOptions, DoctorReport, DoctorRun, FixSkip, Interrupt, LogFallback, LogFallbackRead,
-    LogTail, LogTailRecord, ModuleFix, ModuleFixDecision, ModuleFixOutcome, ModuleFixSkip,
-    ModuleRestart, Programs, Prompter, ReportFile,
+    LogTail, LogTailRecord, Programs, Prompter, ReportFile,
 };
 use subc_core::setup;
 
@@ -27,6 +26,7 @@ mod issue;
 mod nested;
 mod plain;
 pub(crate) mod presence;
+mod repair_words;
 mod report_file;
 mod stream;
 pub(super) use invocation::exit_on_stream_invocation;
@@ -52,7 +52,7 @@ usage:
   --json           print one JSON document; for a completed run, stderr is used only if the report cannot be written
   --report <file>  save a private, unsanitized report with module log lines, which can contain names of folders and projects
   --full           run deep checks one module at a time (up to 30 minutes each)
-  --fix            attempt to undo an update when offered, or ask to apply module fixes
+  --fix            ask to apply the parts' own fixes, then to undo an update if that may still help
   --issue          save sanitized module reports and ask before filing publicly
   --preview        save and print the sanitized issue send set without filing
   --words-stdin    read the reporter's UTF-8 words from stdin for the issue preview
@@ -156,7 +156,9 @@ impl LogFallback for LocalLogs {
 #[derive(Default)]
 struct Terminal {
     tty: Option<Arc<Tty>>,
-    show_fix_progress: bool,
+    /// A person reads the output. With `--json` it is a program, which gets neither
+    /// a repair's steps nor a question for the password in its terminal.
+    for_a_person: bool,
     fix_line: Mutex<Option<Arc<Mutex<FixLine>>>>,
 }
 
@@ -180,13 +182,13 @@ struct Tty {
 }
 
 impl Terminal {
-    fn open(ckni: bool, show_fix_progress: bool) -> Self {
+    fn open(ckni: bool, for_a_person: bool) -> Self {
         Self {
             tty: (!ckni && env::var_os("CK_RESCUE_SESSION").is_none())
                 .then(Tty::open)
                 .flatten()
                 .map(Arc::new),
-            show_fix_progress,
+            for_a_person,
             ..Self::default()
         }
     }
@@ -289,14 +291,14 @@ impl Prompter for Terminal {
     fn confirm(&self, module: &str, finding: &cortexkit_doctor::Finding) -> bool {
         let fix = finding.fix();
         let Some(plan) = fix.plan() else { return false };
-        let mut prompt = format!("\n{module}: {}\n", finding.summary());
+        let mut prompt = format!("\n{}: {}\n", plain::module_name(module), finding.summary());
         for step in plan.steps() {
             prompt.push_str(&format!("  - {step}\n"));
         }
         prompt.push_str(if fix.needs_stop() {
-            "The module must be stopped before applying this fix.\n"
+            "CortexKit stops this part for the fix and starts it again afterwards.\n"
         } else {
-            "No module stop is needed.\n"
+            "The part keeps running meanwhile.\n"
         });
         prompt.push_str(if fix.class() == cortexkit_doctor::FixClass::Risky {
             "Apply this risky fix? [y/N] "
@@ -333,7 +335,7 @@ impl Prompter for Terminal {
     }
 
     fn fix_progress(&self) -> Option<Box<dyn FnMut(FixProgress) + Send>> {
-        if !self.show_fix_progress {
+        if !self.for_a_person {
             return None;
         }
         let tty = self.tty.clone()?;
@@ -356,6 +358,14 @@ impl Prompter for Terminal {
                 ));
             }
         }))
+    }
+
+    fn while_part_asks(&self, fix: Box<dyn FnOnce() + Send + '_>) {
+        if self.for_a_person && self.interactive() {
+            super::ck_terminal_confirm::while_program_asks(fix);
+        } else {
+            fix();
+        }
     }
 
     fn finish_fix_progress(&self) {
@@ -690,32 +700,30 @@ fn write_human(
         writeln!(out, "\n{advice}")?;
     }
     if let Some(fix) = &report.fix {
-        if let Some(result) = &fix.result {
-            writeln!(out, "{}", result.human())?;
-        } else {
-            match fix.skipped {
-                Some(FixSkip::NothingToFix) if fix.module_fixes.is_empty() => {
-                    writeln!(out, "Nothing to fix.")?
-                }
-                Some(FixSkip::ManagerObservationOverdue) => {
-                    writeln!(
-                        out,
-                        "Fix skipped: the service manager observation is still running."
-                    )?;
-                }
-                Some(FixSkip::Interrupted) => writeln!(out, "Fix skipped: interrupted.")?,
-                Some(FixSkip::NothingToFix) | None => (),
+        // In the order in which it happened: an undo comes after the repairs, and the
+        // repairs that an undo has to precede didn't start.
+        for repair in &fix.module_fixes {
+            writeln!(
+                out,
+                "{}: {}",
+                plain::report_module_name(report, &repair.module),
+                repair_words::with_the_parts_words(repair)
+            )?;
+        }
+        match (&fix.result, fix.skipped) {
+            (Some(result), _) => writeln!(out, "{}", result.human())?,
+            (None, Some(FixSkip::NothingToFix)) if fix.module_fixes.is_empty() => {
+                writeln!(out, "Nothing to fix.")?;
             }
-        }
-        for module in &fix.module_fixes {
-            write_module_fix(out, module)?;
-        }
-        if fix
-            .module_fixes
-            .iter()
-            .any(|row| row.skip_reason == Some(ModuleFixSkip::RevertFirst))
-        {
-            writeln!(out, "Run `ck doctor --fix` again to apply module fixes.")?;
+            (None, Some(FixSkip::ManagerObservationOverdue)) => writeln!(
+                out,
+                "The update wasn't undone: this computer took too long to say whether CortexKit is running. Run `ck doctor --fix` again in a minute."
+            )?,
+            (None, Some(FixSkip::Interrupted)) => writeln!(
+                out,
+                "`ck` was told to stop, so it repaired nothing more. Run `ck doctor --fix` again."
+            )?,
+            (None, _) => {}
         }
     }
     if let Some(saved) = &report.report {
@@ -731,82 +739,6 @@ fn write_human(
         writeln!(out, "Undo offer withheld: rerun without --subc or SUBC_CONNECTION_FILE to check the local stack.")?;
     }
     plain::write_footer(out)
-}
-
-fn write_module_fix(out: &mut impl Write, fix: &ModuleFix) -> io::Result<()> {
-    let decision = match fix.decision {
-        ModuleFixDecision::Applied => "applied",
-        ModuleFixDecision::Declined => "declined",
-        ModuleFixDecision::Skipped => "skipped",
-    };
-    let part_sentence = fix
-        .result
-        .as_ref()
-        .and_then(|result| result.part_sentence.as_deref());
-    let label = if part_sentence.is_some() {
-        "Part"
-    } else {
-        "Module"
-    };
-    write!(
-        out,
-        "{label} fix {} [{}]: {decision}",
-        fix.finding, fix.module
-    )?;
-    if let Some(reason) = fix.skip_reason {
-        let reason = match reason {
-            ModuleFixSkip::NoTerminal => "no_terminal",
-            ModuleFixSkip::RevertFirst => "revert_first",
-            ModuleFixSkip::ManagerObservationOverdue => "manager_observation_overdue",
-            ModuleFixSkip::StopFailed => "stop_failed",
-            ModuleFixSkip::OperatorPresenceUnavailable => "operator_presence_unavailable",
-            ModuleFixSkip::ProgramChanged => "program_changed",
-            ModuleFixSkip::Interrupted => "interrupted",
-            ModuleFixSkip::SignalSetupFailed => "signal_setup_failed",
-        };
-        write!(out, " {reason}")?;
-        if let Some(why) = fix.not_asked {
-            write!(out, "; {why}")?;
-        }
-        #[cfg(windows)]
-        if fix.skip_reason == Some(ModuleFixSkip::NoTerminal) {
-            write!(out, "; the answer must be typed in a console window")?;
-        }
-    }
-    if let Some(sentence) = part_sentence {
-        write!(out, "; {sentence}")?;
-    } else if let Some(result) = &fix.result {
-        let outcome = match result.outcome {
-            ModuleFixOutcome::Fixed => "fixed",
-            ModuleFixOutcome::Refused => "refused",
-            ModuleFixOutcome::Failed => "failed",
-            ModuleFixOutcome::NoResult => "no_result",
-        };
-        write!(out, "; {outcome}")?;
-        if let Some(code) = &result.code {
-            write!(out, " {code}")?;
-            if result.outcome == ModuleFixOutcome::Refused {
-                match code.as_str() {
-                    "plan_changed" => write!(out, " (run `ck doctor` again)")?,
-                    // Module fixes are confirmed only through the system's own
-                    // prompt; a computer without one can't approve them here.
-                    "no_presence_prompt" => write!(
-                        out,
-                        " (this computer can't show the Verify it's you prompt; do the fix steps by hand)"
-                    )?,
-                    _ => {}
-                }
-            }
-        }
-    }
-    if let Some(restart) = fix.restart {
-        let restart = match restart {
-            ModuleRestart::Enabled => "enabled",
-            ModuleRestart::Failed => "failed",
-        };
-        write!(out, "; restart: {restart}")?;
-    }
-    writeln!(out)
 }
 
 #[cfg(test)]

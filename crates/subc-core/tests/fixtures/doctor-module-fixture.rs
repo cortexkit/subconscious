@@ -492,6 +492,7 @@ fn fix(scenario: &Scenario, id: &str, digest: &str, damage: Option<&Path>) {
     }
     thread::sleep(Duration::from_millis(scenario.fix_sleep_ms));
     let output = match scenario.fix.as_str() {
+        "asks" => ask_in_the_terminal(),
         "fixed" => {
             if let Some(damage) = damage {
                 let _lock = module_lock(damage);
@@ -518,6 +519,33 @@ fn fix(scenario: &Scenario, id: &str, digest: &str, damage: Option<&Path>) {
     } else {
         output
     });
+}
+
+/// Asks as polkit does for a part: only the agent that is registered for this very
+/// process can show the question. Without one, polkit says at once that nobody can be
+/// asked. The stand-in for the agent keeps a folder for each process it serves.
+fn ask_in_the_terminal() -> FixOutput {
+    let pid = process::id();
+    let start_time = subc_os::start_time(pid).expect("read fixture process start time");
+    let served = PathBuf::from(env::var_os("XDG_DATA_HOME").expect("data home"))
+        .join("agents")
+        .join(format!("{pid},{start_time}"));
+    if !served.exists() {
+        return FixOutput::refused("no_presence_prompt").unwrap();
+    }
+    fs::write(served.join("question"), "").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        if let Ok(typed) = fs::read_to_string(served.join("answer")) {
+            return if typed == "the password\n" {
+                FixOutput::fixed()
+            } else {
+                FixOutput::refused("not_confirmed").unwrap()
+            };
+        }
+        assert!(Instant::now() < deadline, "the question was not answered");
+        thread::sleep(Duration::from_millis(10));
+    }
 }
 
 // The server owns the lock until it exits. The fix cannot clear the damage

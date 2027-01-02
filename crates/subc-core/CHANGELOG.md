@@ -5,6 +5,10 @@
 - `ck restore` says more clearly what it does and what went wrong: the part that failed, the parts that weren't tried because of it, the lost computer's name right above the question, and what you still have to do, in the second person. After a refusal that going on can't solve, it offers to take the restore back instead of `--continue`.
 - `ck restore` says when it is waiting for Credential Vault to open, instead of blaming a part that needs the vault.
 - `ck upgrade --undo` works after a restart of the computer, too. On a Mac it could refuse with "Store location changed since capture", because macOS numbers its volumes anew at a start.
+- `ck doctor --fix` offers a part's own repair first. It offers to undo an update only if a part still fails afterwards, and not because of a part that says itself what else is wrong, such as a damaged database, a full disk or a locked vault. Until now it could take back a whole update because of a damaged database, and then the older program couldn't repair it.
+- On a Linux computer without a desktop, or over SSH, a part's repair asks for your password in the terminal of `ck doctor --fix`. Until now such a repair was always refused there.
+- `ck doctor --fix` says in plain sentences what happened to each repair and what you can do next.
+- `ck hub move` and `ck hub join` no longer say that the other computer can't be reached when a part of CortexKit on this computer didn't answer. They show what Connected Devices says about it.
 
 ## 0.25.83
 

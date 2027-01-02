@@ -45,13 +45,20 @@ const PAGES: Record<string, string> = {
 const EXTENSION_DEMO = "/extension-demo";
 export const EXTENSION_DEMO_SCRIPT = "sha256-RVun1ppr9MXyQ73VNHkISwNPMvo72XSFwicolqZRVJw=";
 
+// A button on the Catalog's website leads to this address, because a phone opens the app only for a link to another site
+// than the one that it shows. Without the app, the browser goes back to the package's page there.
+const CATALOG_PACKAGE = /^\/catalog\/(@[a-z0-9-]+\/[a-z0-9-]+)$/;
+const CATALOG_SITE = "https://catalog.cortexkit.io/";
+
 const RELEASE_ACTIONS = new Set(["published", "edited", "deleted"]);
 
 // Apple reads this file to let the Alfonso phone app use passkeys for
-// cortexkit.io accounts and open the address in a new computer's code. It must be served directly (no redirect) as JSON.
+// cortexkit.io accounts, and open the address in a new computer's code and the Catalog's package addresses. It must be
+// served directly (no redirect) as JSON.
+// The first entry that matches counts, and a star stands for slashes, too. So the longer address is excluded first.
 // The bytes are pinned: a change here changes which apps may sign in.
 export const APPLE_APP_SITE_ASSOCIATION =
-  '{"applinks":{"details":[{"appIDs":["5R5846NBPW.io.cortexkit.alfonso"],"components":[{"/":"/add"}]}]},"webcredentials":{"apps":["5R5846NBPW.io.cortexkit.alfonso"]}}';
+  '{"applinks":{"details":[{"appIDs":["5R5846NBPW.io.cortexkit.alfonso"],"components":[{"/":"/add"},{"/":"/catalog/@*/*/*","exclude":true},{"/":"/catalog/@*/*"}]}]},"webcredentials":{"apps":["5R5846NBPW.io.cortexkit.alfonso"]}}';
 // Android's counterpart: the signed Alfonso app may use passkeys of cortexkit.io and open its addresses. Which of them
 // it takes stands in the app.
 // The fingerprint is that of the app's signing certificate, which is public.
@@ -113,6 +120,13 @@ export default {
       return servePage(request.method, extensionDemo, {
         "content-security-policy": `default-src 'none'; style-src 'unsafe-inline'; script-src '${EXTENSION_DEMO_SCRIPT}'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
         "x-robots-tag": "noindex",
+      });
+    }
+    const catalogPackage = CATALOG_PACKAGE.exec(path)?.[1];
+    if (catalogPackage && (request.method === "GET" || request.method === "HEAD")) {
+      return new Response(null, {
+        status: 302,
+        headers: { location: CATALOG_SITE + catalogPackage, "cache-control": "public, max-age=300" },
       });
     }
     const page = PAGES[path];

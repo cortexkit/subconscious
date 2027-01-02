@@ -11,9 +11,9 @@ describe("GET /.well-known/apple-app-site-association", () => {
     expect(response.status).toBe(200);
     expect(response.headers.get("content-type")).toBe("application/json");
     const body = await response.text();
-    expect(body).toBe('{"applinks":{"details":[{"appIDs":["5R5846NBPW.io.cortexkit.alfonso"],"components":[{"/":"/add"}]}]},"webcredentials":{"apps":["5R5846NBPW.io.cortexkit.alfonso"]}}');
+    expect(body).toBe('{"applinks":{"details":[{"appIDs":["5R5846NBPW.io.cortexkit.alfonso"],"components":[{"/":"/add"},{"/":"/catalog/@*/*/*","exclude":true},{"/":"/catalog/@*/*"}]}]},"webcredentials":{"apps":["5R5846NBPW.io.cortexkit.alfonso"]}}');
     expect(JSON.parse(body)).toEqual({
-      applinks: { details: [{ appIDs: ["5R5846NBPW.io.cortexkit.alfonso"], components: [{ "/": "/add" }] }] },
+      applinks: { details: [{ appIDs: ["5R5846NBPW.io.cortexkit.alfonso"], components: [{ "/": "/add" }, { "/": "/catalog/@*/*/*", exclude: true }, { "/": "/catalog/@*/*" }] }] },
       webcredentials: { apps: ["5R5846NBPW.io.cortexkit.alfonso"] },
     });
   });

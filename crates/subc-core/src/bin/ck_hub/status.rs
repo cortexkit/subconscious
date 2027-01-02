@@ -203,7 +203,7 @@ fn local_computer_name() -> Option<String> {
 
 pub(super) struct Roster {
     hub: Option<Hub>,
-    computers: Vec<Computer>,
+    pub(super) computers: Vec<Computer>,
     /// Computers that used this hub until they left the account. Empty where this
     /// computer isn't the hub.
     removed: Vec<RemovedComputer>,

@@ -875,12 +875,37 @@ impl ControlHandler {
         }
     }
 
-    /// Serve one `app.open` call: run the ordered checks, then verify and
+    /// Serve one `app.open` call and write its answer to the log. Most answers
+    /// show nothing on the screen, and "nothing happened" has to be explainable.
+    pub(crate) async fn handle_app_open(
+        &self,
+        ctx: &RouteCtx,
+        frame: Frame,
+    ) -> Result<Vec<Frame>, RouterError> {
+        // Asked first: the caller may end as soon as it has its answer.
+        let caller = self.resolve_caller(ctx.connection_id).await;
+        let replies = self.answer_app_open(ctx, frame).await?;
+        let answer = replies
+            .first()
+            .and_then(|reply| serde_json::from_slice::<serde_json::Value>(&reply.body).ok())
+            .unwrap_or_default();
+        let text = |name: &str| answer[name].as_str().unwrap_or_default().to_owned();
+        tracing::info!(
+            status = %text("status"),
+            code = %text("code"),
+            pid = answer["pid"].as_u64(),
+            caller = %caller.description(),
+            "app.open answered"
+        );
+        Ok(replies)
+    }
+
+    /// Answer one `app.open` call: run the ordered checks, then verify and
     /// launch, or report the already-running pid. Like `operator.confirm`
     /// this is probed before the module branch, so any connection can ask;
     /// the launch itself grants nothing, and a shortcut still needs a stamped
     /// connection.
-    pub(crate) async fn handle_app_open(
+    async fn answer_app_open(
         &self,
         _ctx: &RouteCtx,
         frame: Frame,

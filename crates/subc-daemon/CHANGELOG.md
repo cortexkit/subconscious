@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.84.15
+
+- The log names a module that isn't well when its report changes, and once an hour while it stays the same. Until now it got the same line every 30 seconds. It also says when the module is well again.
+- Every `app.open` is in the log with its answer, the process it names and who asked.
+
 ## 0.84.14
 
 - An Alfonso that isn't a released one and approves changed settings is told so (`person_only`, `app_not_released`), and the change goes on waiting. Until now it heard that the change waits, and the plan was dropped.

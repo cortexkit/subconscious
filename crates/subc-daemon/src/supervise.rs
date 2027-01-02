@@ -128,6 +128,7 @@ use restart::set_child_enabled;
 use restart::ReloadExitRecordGate;
 use restart::{set_child_enabled_with_budget_policy, stop_child_for_update};
 
+mod health_line;
 mod health_probe;
 #[cfg(test)]
 use health_probe::handle_health_probe_failure;
@@ -685,6 +686,7 @@ struct SupervisorSnapshot {
     config_exit_failed_approval: Option<crate::config_gate::runtime::ApprovalIdentity>,
     subtree_target: crate::subtree_resources::Target,
     failed_retry: FailedRetry,
+    health_line: health_line::HealthLine,
     exec_outcome: Option<Arc<crate::activity::ExecOutcome>>,
     #[cfg(windows)]
     pipe_consumed: Option<Arc<OnceLock<()>>>,
@@ -826,6 +828,7 @@ impl SupervisorSnapshot {
             config_exit_failed_approval: None,
             subtree_target: crate::subtree_resources::Target::Unavailable("not_running"),
             failed_retry: FailedRetry::default(),
+            health_line: health_line::HealthLine::default(),
             exec_outcome: None,
             #[cfg(test)]
             actor_turns: 0,

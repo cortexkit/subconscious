@@ -2736,7 +2736,7 @@
     {
       "code": "update_interrupted",
       "group": "update",
-      "about": "An update stopped before it finished. Review the update and undo it if offered.",
+      "about": "An update stopped before it finished. Start the update again; it goes on where it stopped.",
       "values": [
         {
           "name": "at",
@@ -2763,7 +2763,7 @@
     {
       "code": "update_module_unhealthy",
       "group": "update",
-      "about": "A part that previously worked started failing after an update. Review whether to undo that update.",
+      "about": "A part that previously worked started failing after an update. Restart the part, and ask for help if it keeps failing.",
       "values": [
         {
           "name": "at",

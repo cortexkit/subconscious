@@ -798,10 +798,12 @@ also listed if the service has lost the record of its restore and only the mark 
 placement is left. If that mark can't be read, the answer is the refusal
 `restore_unavailable`. Backup and Restore leaves the folder of a listed module unread. A
 service before 0.25.68 sends no `half_placed`. `waiting` lists, in the same order and also
-without a `run`, the modules that an unfinished restore has stopped and still has to bring
-back, with their data as it was. They belong to another state of this computer than the
-modules that are back already, so a backup of both together would be a mixture. No module
-is in both lists, and both are empty once the restore is finished, undone or dismissed. A
+without a `run`, the modules that an unfinished restore still has to bring back, with
+their data as it was, as soon as it has replaced the data of any module. They belong to
+another state of this computer than the modules that are back already, so a backup of both
+together would be a mixture. A module whose restore was refused stays listed while its old
+data is there. No module is in both lists. `waiting` is empty once the restore is finished,
+undone, dismissed or expired, which is a week after it stopped. A
 service before 0.25.83 sends no `waiting`. `restore.run` returns
 `{op, run, state, confirmed_at_ms?, plan_sha256?, plan?, step?, finished}`, with `step`
 in the form `{module, phase, folder?, undo?, document_sha256?, storage?}`.

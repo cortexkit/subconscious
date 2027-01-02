@@ -278,15 +278,16 @@ impl Records {
             .collect()
     }
 
-    /// The modules that an unfinished restore still has to bring back and whose data is
-    /// as it was. Beside the modules that are back already, they belong to another state
-    /// of this computer, so a backup of both together would be a mixture.
-    pub(crate) fn waiting_modules(&self) -> BTreeSet<String> {
-        self.runs
-            .values()
-            .flat_map(Run::waiting_modules)
-            .cloned()
-            .collect()
+    /// The modules that an unfinished restore still has to bring back, with their data
+    /// as it was. Beside the modules whose data is replaced already, they belong to
+    /// another state of this computer, so a backup of both together would be a mixture.
+    /// Before the first data is replaced there is none.
+    pub(crate) fn waiting_modules(&self) -> Result<BTreeSet<String>> {
+        let mut modules = BTreeSet::new();
+        for run in self.runs.values() {
+            modules.extend(run.waiting_modules()?);
+        }
+        Ok(modules)
     }
 
     pub(crate) fn holds(&self, module: &str) -> bool {
@@ -519,10 +520,31 @@ impl Run {
         })
     }
 
-    fn waiting_modules(&self) -> impl Iterator<Item = &String> {
-        self.holds.iter().filter(|module| {
-            !self.placed.contains(module) && self.parts.get(*module).is_some_and(|part| !part.back)
-        })
+    /// A stopped restore lets go of the modules that it hasn't touched, so what it holds
+    /// doesn't say what is left of its plan.
+    fn waiting_modules(&self) -> Result<Vec<String>> {
+        let unfinished = matches!(
+            self.state,
+            RestoreStatusState::Running | RestoreStatusState::Stopped | RestoreStatusState::Partial
+        );
+        let begun = !self.placed.is_empty() || self.parts.values().any(|part| part.added);
+        if !unfinished || !begun {
+            return Ok(Vec::new());
+        }
+        let waits = |module: &String| {
+            !self.placed.contains(module)
+                && self
+                    .parts
+                    .get(module)
+                    .is_some_and(|part| !part.back && !part.added)
+        };
+        Ok(self
+            .plan()?
+            .modules
+            .into_iter()
+            .filter(|row| !row.entries.is_empty() && waits(&row.module))
+            .map(|row| row.module)
+            .collect())
     }
 
     pub(super) fn running(&self) -> bool {

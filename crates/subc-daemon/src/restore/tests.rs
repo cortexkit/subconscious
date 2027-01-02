@@ -1039,12 +1039,15 @@ fn status_blocks_updates_until_a_half_placed_module_is_whole() {
 #[test]
 fn a_stopped_restore_names_the_modules_that_still_have_their_old_data() {
     let mut rig = Rig::new(&[copy("first"), copy("second"), copy("third")]);
-    let waiting = |rig: &Rig| rig.records.waiting_modules();
+    let waiting = |rig: &Rig| rig.records.waiting_modules().unwrap();
     let none = BTreeSet::new();
     rig.does_all(&[("first", Here), ("second", Here), ("third", Here)]);
     rig.backup_ready();
     rig.does_all(&[("first", Prepare), ("second", Prepare), ("third", Prepare)]);
-    rig.does_all(&[("first", Check), ("first", Place), ("first", Start)]);
+    rig.does("first", Check);
+    // Nothing is replaced yet, so this computer is still one whole state.
+    assert_eq!(waiting(&rig), none);
+    rig.does_all(&[("first", Place), ("first", Start)]);
     // One is back. Together with the two others its data belongs to no computer.
     assert_eq!(waiting(&rig), names(&["second", "third"]));
     rig.does("second", Check);
@@ -1052,11 +1055,15 @@ fn a_stopped_restore_names_the_modules_that_still_have_their_old_data() {
     assert_eq!(waiting(&rig), names(&["third"]));
     assert_eq!(rig.records.half_modules(), names(&["second"]));
     rig.stop();
-    // Named although no run is under way any more.
+    // Named although no run is under way any more and the module runs again.
     assert_eq!(rig.records.active_id(), None);
-    assert!(waiting(&rig).contains("third"), "{:?}", waiting(&rig));
+    assert!(!rig.held().contains("third"));
+    assert_eq!(waiting(&rig), names(&["third"]));
     rig.take_back();
-    rig.does_all(&[("second", Undo), ("first", Undo)]);
+    rig.does("second", Undo);
+    // The second one has its old data again, and the first one not yet.
+    assert_eq!(waiting(&rig), names(&["second", "third"]));
+    rig.does("first", Undo);
     assert_eq!(rig.end(), RestoreOutcome::Undone);
     assert_eq!(waiting(&rig), none);
 }

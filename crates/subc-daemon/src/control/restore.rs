@@ -680,6 +680,7 @@ impl ControlHandler {
                     refusal.with_detail(serde_json::json!({ "blocks_update": blocks }))
                 })?;
                 let half_placed = half_placed?;
+                let waiting = waiting?;
                 let mut reply = RestoreActiveReply::new(id);
                 // A module that lost its record and kept only its mark counts as half
                 // placed, whatever a run says about it.

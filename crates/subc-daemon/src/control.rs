@@ -1644,7 +1644,7 @@ impl ControlHandler {
                             ctx,
                             None,
                             ops::APP_OPEN,
-                            self.handle_app_open(ctx, frame),
+                            Box::pin(self.handle_app_open(ctx, frame)),
                         )
                         .await;
                 }

@@ -2733,8 +2733,8 @@ the wanted public ID in `values.needs_key_id.id`. A backup may not name the
 key. In that case the value is absent.
 
 Giving an answer does not start or resume a restore. After `accepted`, repeat
-`--list` or `--plan`, or call `restore.resume {run}`. The vault can forget an
-accepted key if it restarts. If the list, plan or resumed run asks for the
+`--list` or `--plan`, or call `restore.resume {run}`. The vault forgets an
+accepted key when it restarts, and after half an hour without a restore. If the list, plan or resumed run asks for the
 account's recovery key again, ask the person for it again and send it before
 retrying. Do not keep the words for a later retry.
 

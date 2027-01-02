@@ -310,7 +310,7 @@ impl ControlHandler {
             spawn: channel_spawn.clone(),
             sink: sink.clone(),
         };
-        let module_id = channel_spawn.as_ref().map(|spawn| spawn.module_id.clone());
+        let launch = channel_spawn.clone();
         let replies = self.decide_hello(
             connection_id,
             sink.clone(),
@@ -321,16 +321,18 @@ impl ControlHandler {
             hello_value,
             resume,
         )?;
-        // The attempt above closes the channel of a refused launch at once. What
-        // this function returns then usually reaches neither the log nor the
-        // module, and a second copy can't reach it either.
-        if let (true, Some(module_id), Some(sink)) = (wait_for_gate, module_id, sink) {
+        // The attempt above closes the channel of a launch that isn't registered
+        // at once. What this function returns then usually reaches neither the
+        // log nor the module, and a second copy can't reach it either.
+        if let (true, Some(launch), Some(sink)) = (wait_for_gate, launch, sink) {
             if replies
                 .iter()
                 .any(|reply| reply.header.ty == FrameType::Error)
             {
-                log_hello_refusals(Some(&module_id), connection_id.get(), &replies);
-                send_before_close(&sink, &replies);
+                log_hello_refusals(Some(&launch.module_id), connection_id.get(), &replies);
+                if !launch.registered() {
+                    send_before_close(&sink, &replies);
+                }
             }
         }
         Ok(replies)

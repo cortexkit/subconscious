@@ -19,7 +19,7 @@ Two words are used throughout: a **Fonso** is an agent that you hire in Alfonso,
 
 **Claude Code or Antigravity that your company manages.** If your company's rules would send your chats to another address or account, the chat doesn't start in CortexKit and names the rule. Your own Claude Code or Antigravity goes on working outside CortexKit.
 
-**Programs of your own account on a Mac.** The page of Browser and Computer Use says that macOS keeps other programs of your account out of the Fonso's own browser and out of the module. That isn't so. As on Windows and Linux, a program that runs as you can use the sign-ins in that browser and change permissions that you saved. This includes a Fonso's commands when no limits are set for them. Such a program can also start a CortexKit program by itself and use what you allowed it in System Settings, for example to see your screen. See [The security model](../how-it-works/security-model.md#what-it-does-not-protect).
+**Programs of your own account on a Mac.** As on Windows and Linux, a program that runs as you can use the sign-ins in a Fonso's own browser and change permissions that you saved. This includes a Fonso's commands when no limits are set for them. Such a program can also start a CortexKit program by itself and use what you allowed it in System Settings, for example to see your screen. See [The security model](../how-it-works/security-model.md#what-it-does-not-protect).
 
 **A key in a program's environment, on a Mac.** A Fonso's command can read the environment variables and the command line of your other running programs, also from inside the sandbox. macOS offers no way to forbid that. CortexKit's own programs keep no secret there. So don't start a program with a key in a variable, such as `API_KEY=… npm start`, while a Fonso works that shouldn't have the key, and give a key for a local MCP server as a [saved key](../how-it-works/vault.md) where the server allows it.
 
@@ -39,12 +39,12 @@ Two words are used throughout: a **Fonso** is an agent that you hire in Alfonso,
 
 **Removing a computer that you lost or sold.** A lost computer keeps every key and login that it had. So change the keys and passwords that were saved there, and use `ck auth login` to sign in again to the services whose sign-in was on it.
 
-Then remove the lost computer from your account. Alfonso can't do this yet. Do this in a terminal on one of your other computers:
+Then remove it from your account. In Alfonso on one of your other computers, open **Computers**, go to the lost computer and choose **Remove from your account…**. You sign in once more to show that it's you. Afterwards, Alfonso lists the keys and passwords that were on it, as far as this computer knows. The list can be incomplete. If the lost one was your main computer, Alfonso then asks you to choose another.
+
+Without Alfonso, for example on a server, do it in a terminal:
 
 1. Only if the lost one was your main computer: `ck hub move <name of the computer that you're using now>`.
 2. `ck account devices list` shows your computers. Run `ck account devices remove <its name or key ID>`, and sign in when it asks. The computer leaves your account and Connected Devices together.
-
-Afterwards the terminal lists the API keys and passwords that were on the lost computer, as far as this computer knows. The list can be incomplete.
 
 To go on with a Fonso of the lost computer, run `ck agents take <the Fonso's name>` on the computer where it should live now.
 
@@ -124,7 +124,7 @@ ck upgrade
 
 **Don't run `ck machine use-again`: it deletes your Fonsos and their chats on that computer.** `ck machine` offers it on an old computer after a copy has replaced it. The deletion can't be undone. Core 0.25.63 and later refuse the command until it works. `ck machine replaces-old` on the new computer isn't affected: go on using that one. Don't run `ck callosum keep-as-new` there either: it can do the same. If you have run one of them already, run `ck stack stop` on both computers and [send a report](send-a-report.md).
 
-**Alfonso doesn't say that the computer was copied.** On a copied computer, its window stays empty and shows "Checking modules" for good. Open a terminal and type `ck machine`: that shows what to do.
+**A copied computer with Alfonso 0.5.0 or older.** On the copy, its window stays empty and shows "Checking modules" for good. Open a terminal and type `ck machine`: that shows what to do. Alfonso 0.6.0 and later says on its first page that the computer was copied.
 
 **Moving to a new Mac with Migration Assistant, from an older version.** Since core 0.25.55, CortexKit notices that it was copied and [asks which computer counts](../using-ck/new-mac-or-copy.md). It can't notice it if the old Mac never ran that version. So run `ck upgrade` on the old Mac before you start the copy. If you have copied an older version already, use CortexKit on one of the two Macs only: run `ck setup --uninstall` on the other one. Your settings and data stay there. If both have run already, `ck health` says that another computer uses this computer's identity.
 
@@ -182,9 +182,7 @@ ck upgrade
 
 **Reminders while your computer is off.** A reminder that falls due while your computer is off comes when you start it again, for at least a week after its time. If the computer stays off for longer, the reminder can be lost without a message.
 
-**Removing a plugin.** That doesn't sign you out at the service. If you want that, too, delete the plugin's sign-in under *Sign-ins & keys* in Alfonso. A tool server that you added by its address can't be removed in Alfonso yet: turn it off on the page of each Fonso, and delete its key under *Sign-ins & keys* if it has one.
-
-**The open MCP directory.** Alfonso says that every action asks you first. Tools that the server itself marks as read-only run without asking; everything else asks.
+**Removing a plugin.** That doesn't sign you out at the service. If you want that, too, delete the plugin's sign-in under *Sign-ins & keys* in Alfonso. To remove a tool server that you added yourself, open it in the Catalog and choose **Remove**. Its sign-in stays under *Sign-ins & keys* until you delete it there.
 
 ## Backup and restore
 
@@ -198,33 +196,23 @@ ck upgrade
 
 ## Fonsos that use your apps
 
-**After you allow a permission on a Mac.** Browser and Computer Use can use a new permission only after a restart. The Fonso tells you so. Run `ck module restart cerebellum`.
+**Typing into apps on Windows while Task Manager is open.** A Fonso can then read and press in other apps, but not type into them, and it says so. The same holds for any window with administrator rights at the front. Close Task Manager first.
 
-**Pictures on a Mac.** A Fonso can't take a picture of an app's window while a notification stands at the top right of the screen. Close the notifications first. Reading the app and working in it go on without a picture.
+**Longer text on Windows.** When a Fonso types into an app, it can stop partway through if it can't confirm that the text arrived. Look at the field before it tries again, so the same text doesn't stand there twice.
 
-**Typing into apps on a Mac.** A Fonso can only type and use shortcuts in an app when Browser and Computer Use may also record the screen. On macOS 27.3 and newer, the permission to control the computer isn't enough for that. Open **System Settings → Privacy & Security → Screen Recording**, switch on **Browser and Computer Use**, and run `ck module restart cerebellum`.
+**Firefox and some other apps on Linux.** They need the desktop's accessibility support, which is switched on when you allow a Fonso to use an app. An app that was open before that has to be closed and opened again once.
 
-**WhatsApp and a few other apps on a Mac.** The name of such an app contains a character that nobody can see, so Browser and Computer Use from 0.3.1 on doesn't find it by its name. Tell the Fonso to use the app's id instead, for WhatsApp `net.whatsapp.WhatsApp`.
-
-**Typing into apps on Windows while Task Manager is open.** A Fonso can then read and press in other apps, but not type into them. The same holds for any window with administrator rights at the front. Close Task Manager first.
-
-**Saving a sign-in from the Fonso's browser on Windows.** This can fail in this version: the sign-in window stays empty or behind other windows, and the Fonso says that the page didn't load. Nothing is saved then. Sign in in your own Chrome instead, and let the Fonso use the site there.
-
-**Firefox and some other apps on Linux.** A Fonso can't see Firefox, and probably not Qt apps or apps such as VS Code, until you switch on the desktop's accessibility support. Run `gsettings set org.gnome.desktop.interface toolkit-accessibility true` once in a terminal, then close the app and open it again.
-
-**Apps on Linux after a system update.** When Linux has updated a library that an open app uses, a Fonso can't use that app any more. It says that the app can't be read now and that waiting may help. Waiting doesn't help: close the app and open it again.
-
-**Several Fonsos that open their browser at the same moment.** One of them may say that Google Chrome couldn't be verified. Nothing is wrong with Chrome. Ask the Fonso to try again.
-
-**A short app name can select the wrong app.** In Browser and Computer Use up to 0.3.0, a Fonso that asks for "Editor" on Windows can get the Registry Editor. Check the name on the approval card. If you already allowed that app, or the whole computer, there may be no card. You can take a permission back in Alfonso under Permissions. If you tell a Fonso which app to use, give its full name.
+**Apps on Linux after a system update.** When Linux has updated an app, or a library that it uses, while the app was open, a Fonso can't use that app until it starts again. Close the app and open it again.
 
 **The recording sign on a Mac says "Subconscious".** While a Fonso looks at an app's window, macOS shows its purple sign in the menu bar. Control Center names "Subconscious" there, not "Browser and Computer Use". Both are CortexKit: Subconscious is the service that starts the parts, and macOS names the program that started another one. The permission itself still belongs to Browser and Computer Use.
+
+**Mail for one address on a Mac.** The Fonso hears of new mail only while Apple Mail is open and your main computer can be reached. It reads those emails without their attachments and can't answer them. For as long as it looks after the address, its other ways into Apple Mail are off.
+
+**Apple Mail on macOS 27 stops answering programs after 63 emails made by programs,** until Mail is restarted. Alfonso stops before that. It restarts Mail by itself when nobody has used the Mac for five minutes and no email is open in Mail; otherwise the Fonso asks you to restart it.
 
 ## Installing and the terminal
 
 **On a new Mac, Settings protection can stay off.** Setup should turn it on, so that no program changes CortexKit's settings without your approval. On some Macs that were set up with CortexKit 0.25.60 to 0.25.67, it stays off without a message. `ck config status` shows it in its first line. To turn it on, run `ck config protect on`. From 0.25.68 on, the next update turns it on, unless you turned it off yourself.
-
-**Installing a harness from Alfonso on Linux.** If installing OpenCode, Claude Code or Pi says "operator confirmation refused", run `ck setup operator-prompt` in a terminal once, and press **Try again**.
 
 **A recovery file made on Windows before Credential Vault 0.7.0.** If you typed its password in a terminal, some characters may be missing from it, and then the file doesn't open. An update doesn't repair the file. Make a new one while your vault still opens: `ck auth recovery-key create --to <file>`.
 

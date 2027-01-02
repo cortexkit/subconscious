@@ -52,12 +52,23 @@ fn write_receipt(path: &Path, entries: &[Value]) {
 
 #[cfg(unix)]
 fn module(supervisor: &Supervisor, program: PathBuf, id: &str, enabled: bool) -> SupervisedModule {
+    supervised(supervisor, program, id, enabled, vec!["60".into()])
+}
+
+#[cfg(unix)]
+fn supervised(
+    supervisor: &Supervisor,
+    program: PathBuf,
+    id: &str,
+    enabled: bool,
+    args: Vec<String>,
+) -> SupervisedModule {
     supervisor
         .supervise_configured(
             ModuleSpec {
                 module_id: id.into(),
                 program,
-                args: vec!["60".into()],
+                args,
                 env: vec![],
                 script: None,
                 reserved: false,
@@ -320,6 +331,52 @@ async fn app_program_versions_follow_only_the_installers_direct_link() {
     link_to(new_target);
     assert!(observer.disk_release("aft", &program).is_none());
     app.stop().await.unwrap();
+}
+
+/// The credential vault does so, because it holds secrets.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_program_that_hides_its_file_has_a_version_too() {
+    let root = ScratchDir::new("hidden-version");
+    let receipt = root.join("installer-manifest.json");
+    let (go, log) = (root.join("go"), root.join("log"));
+    let vault = root.join("ck-claustrum");
+    let sha = place_program(&vault, "vault");
+    write_receipt(
+        &receipt,
+        &[mutation(
+            "managed-binary",
+            &vault,
+            "claustrum",
+            "0.15.0",
+            &sha,
+        )],
+    );
+    let handle = SupervisorHandle::new();
+    let supervisor = Supervisor::new_for_test(Arc::default(), RestartPolicy::default())
+        .with_handle(handle.clone());
+    let args = [
+        "hide-sleep".into(),
+        go.display().to_string(),
+        log.display().to_string(),
+    ];
+    let module = supervised(&supervisor, vault, "claustrum", true, args.into());
+    running(&module).await;
+    fs::write(&go, "").unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !log.exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the program must hide its file");
+
+    let process = module.version_process().unwrap();
+    assert!(crate::supervise::hides_image(process.pid, process.start));
+    let seen = Observer::new(receipt).sample(&handle);
+    let (_, release) = seen.rows["claustrum"].running.as_ref().unwrap();
+    assert_eq!(release.version, "0.15.0");
+    module.stop().await.unwrap();
 }
 
 #[cfg(target_os = "linux")]

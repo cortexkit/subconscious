@@ -2,7 +2,8 @@
 
 ## 0.13.125
 
-- After a restore or undo, the store module can ask a hub with no other computer logins to start with a new TLS key and empty shared streams.
+- After a restore onto a single new computer, or after its undo, Fonsos and Projects can have the message hub start anew, with a new key and empty shared lists (`ckbus.hub_renew`). A hub that other computers use is left alone.
+- Fonsos and Projects can ask which message hub this computer has chosen, also while that hub can't be reached. `ck hub join --cancel` needs it.
 
 ## 0.13.124
 

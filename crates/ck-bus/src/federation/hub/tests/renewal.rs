@@ -725,6 +725,8 @@ async fn a_vault_that_is_locked_or_away_is_waited_for_before_anything_changes() 
         let callosum = reserved("callosum").unwrap();
         assert_eq!(told_why(area, callosum.clone(), &fed).await, "null");
         assert_eq!(told_why(area, callosum, "callosum").await, error);
+        let fonsos = reserved("entorhinal").unwrap();
+        assert_eq!(told_why(area, fonsos, "entorhinal").await, "null");
 
         *vault.refuses.lock().unwrap() = None;
         vault.down.store(false, Ordering::SeqCst);

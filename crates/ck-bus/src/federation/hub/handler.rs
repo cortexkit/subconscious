@@ -47,7 +47,7 @@ const HUB_IDENTITY_NOT_READY: &str = "not_ready";
 const OWN_HUB_UNREADABLE: &str = "hub_record_unreadable";
 /// The view and record normally load within a second of a start.
 const HUB_IDENTITY_RETRY_AFTER_MS: u64 = 1_000;
-const RESTORE_MODULE: &str = "entorhinal";
+const FONSOS_MODULE: &str = "entorhinal";
 
 /// Who opened a route: the daemon's principal and the opener's harness.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -203,18 +203,21 @@ fn refuse(caller: Option<&Caller>, method: &str, who: &str) -> Option<HandlerOut
 fn status(area: &HubArea, leaf: &LeafArea, caller: Option<&Caller>) -> Option<HandlerOutcome> {
     let callosum =
         caller.is_some_and(|caller| reserved(caller.principal.as_ref(), CALLOSUM_MODULE));
+    // Fonsos and Projects asks which hub this computer has chosen, also while that hub
+    // can't be reached.
+    let fonsos = caller.is_some_and(|caller| reserved(caller.principal.as_ref(), FONSOS_MODULE));
     let direct = caller.is_some_and(|caller| matches!(caller.principal, Some(Principal::Direct)));
-    if !direct && !callosum {
+    if !direct && !callosum && !fonsos {
         return refuse(
             caller,
             HUB_STATUS_OP,
-            "a direct caller or reserved:callosum",
+            "a direct caller, reserved:callosum or reserved:entorhinal",
         );
     }
     let mut status = leaf.hub_status().to_json();
     let for_another_computer = caller
         .is_some_and(|caller| callosum && caller.harness.starts_with(FED_COMPUTER_HARNESS_PREFIX));
-    if !for_another_computer {
+    if !for_another_computer && !fonsos {
         if let Some(error) = area.setup_failure() {
             status["hub_setup_error"] = json!(error);
         }
@@ -266,13 +269,13 @@ async fn hub_renew(
     };
     if !reserved(
         caller.and_then(|caller| caller.principal.as_ref()),
-        RESTORE_MODULE,
+        FONSOS_MODULE,
     ) {
         return refused(
             issue_code::NOT_ADMITTED,
             error(
                 issue_code::NOT_ADMITTED,
-                format!("{HUB_RENEW_OP} answers only reserved:{RESTORE_MODULE}"),
+                format!("{HUB_RENEW_OP} answers only reserved:{FONSOS_MODULE}"),
             ),
         );
     }

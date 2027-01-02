@@ -637,7 +637,8 @@ Credentials (design D; foundation amendment `48c83a68e`, `0eb12229f`, `b9e827c69
     a generation. `linked` is true only for a live leaf link to the current hub; the
     old link does not count during a move. `state` is the same as `fed.hub_state`.
     A local command can read it as a `Direct` caller, and Connected Devices as
-    `reserved:callosum` (from 0.13.116 on also for itself). A peer computer can read it
+    `reserved:callosum` (from 0.13.116 on also for itself). Fonsos and Projects can read it
+    as `reserved:entorhinal` from 0.13.125 on, without `hub_setup_error`. A peer computer can read it
     through `reserved:callosum` when the daemon stamps the route's harness with a
     `fed-computer:` prefix to identify a forwarded computer call. When a hub answers a
     computer it issued a leaf credential to, the answer also has `leaf_grant_digest`, the

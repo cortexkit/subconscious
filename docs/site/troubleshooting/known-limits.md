@@ -19,7 +19,7 @@ Two words are used throughout: a **Fonso** is an agent that you hire in Alfonso,
 
 **Claude Code or Antigravity that your company manages.** If your company's rules would send your chats to another address or account, the chat doesn't start in CortexKit and names the rule. Your own Claude Code or Antigravity goes on working outside CortexKit.
 
-**Programs of your own account on a Mac.** The page of Browser and Computer Use says that macOS keeps other programs of your account out of the Fonso's own browser and out of the module. That isn't so. As on Windows and Linux, a program that runs as you can use the sign-ins in that browser and change permissions that you saved. This includes a Fonso's commands when no limits are set for them. Such a program can also start a CortexKit program by itself and use what you allowed it in System Settings, for example to see your screen. See [The security model](../how-it-works/security-model.md#what-it-does-not-protect).
+**Programs of your own account on a Mac.** As on Windows and Linux, a program that runs as you can use the sign-ins in a Fonso's own browser and change permissions that you saved. This includes a Fonso's commands when no limits are set for them. Such a program can also start a CortexKit program by itself and use what you allowed it in System Settings, for example to see your screen. See [The security model](../how-it-works/security-model.md#what-it-does-not-protect).
 
 **A key in a program's environment, on a Mac.** A Fonso's command can read the environment variables and the command line of your other running programs, also from inside the sandbox. macOS offers no way to forbid that. CortexKit's own programs keep no secret there. So don't start a program with a key in a variable, such as `API_KEY=… npm start`, while a Fonso works that shouldn't have the key, and give a key for a local MCP server as a [saved key](../how-it-works/vault.md) where the server allows it.
 
@@ -39,12 +39,12 @@ Two words are used throughout: a **Fonso** is an agent that you hire in Alfonso,
 
 **Removing a computer that you lost or sold.** A lost computer keeps every key and login that it had. So change the keys and passwords that were saved there, and use `ck auth login` to sign in again to the services whose sign-in was on it.
 
-Then remove the lost computer from your account. Alfonso can't do this yet. Do this in a terminal on one of your other computers:
+Then remove it from your account. In Alfonso on one of your other computers, open **Computers**, go to the lost computer and choose **Remove from your account…**. You sign in once more to show that it's you. Afterwards, Alfonso lists the keys and passwords that were on it, as far as this computer knows. The list can be incomplete. If the lost one was your main computer, Alfonso then asks you to choose another.
+
+Without Alfonso, for example on a server, do it in a terminal:
 
 1. Only if the lost one was your main computer: `ck hub move <name of the computer that you're using now>`.
 2. `ck account devices list` shows your computers. Run `ck account devices remove <its name or key ID>`, and sign in when it asks. The computer leaves your account and Connected Devices together.
-
-Afterwards the terminal lists the API keys and passwords that were on the lost computer, as far as this computer knows. The list can be incomplete.
 
 To go on with a Fonso of the lost computer, run `ck agents take <the Fonso's name>` on the computer where it should live now.
 
@@ -124,7 +124,7 @@ ck upgrade
 
 **Don't run `ck machine use-again`: it deletes your Fonsos and their chats on that computer.** `ck machine` offers it on an old computer after a copy has replaced it. The deletion can't be undone. Core 0.25.63 and later refuse the command until it works. `ck machine replaces-old` on the new computer isn't affected: go on using that one. Don't run `ck callosum keep-as-new` there either: it can do the same. If you have run one of them already, run `ck stack stop` on both computers and [send a report](send-a-report.md).
 
-**Alfonso doesn't say that the computer was copied.** On a copied computer, its window stays empty and shows "Checking modules" for good. Open a terminal and type `ck machine`: that shows what to do.
+**A copied computer with Alfonso 0.5.0 or older.** On the copy, its window stays empty and shows "Checking modules" for good. Open a terminal and type `ck machine`: that shows what to do. Alfonso 0.6.0 and later says on its first page that the computer was copied.
 
 **Moving to a new Mac with Migration Assistant, from an older version.** Since core 0.25.55, CortexKit notices that it was copied and [asks which computer counts](../using-ck/new-mac-or-copy.md). It can't notice it if the old Mac never ran that version. So run `ck upgrade` on the old Mac before you start the copy. If you have copied an older version already, use CortexKit on one of the two Macs only: run `ck setup --uninstall` on the other one. Your settings and data stay there. If both have run already, `ck health` says that another computer uses this computer's identity.
 
@@ -132,15 +132,13 @@ ck upgrade
 
 **A question about your main computer that you didn't ask for.** If a connected computer has a main computer of its own and yours has no Fonsos yet, Alfonso up to 0.6.0 can ask by itself on the page Computers: "Make … the hub for all your computers?" Press Cancel if you don't want that. Nothing changes then.
 
-**Joining a main computer in another network.** `ck hub join`, or Alfonso's page Computers, can say "Could not read the join report" again and again when the new computer reaches the main one only over the internet and your Fonsos have some history already. Nothing is lost. Put the new computer into the same network as the main one until it has joined. CortexKit 0.25.80 repairs it.
-
 **Joining two computers that were each used on their own.** From then on, the main computer's list of installed plugins, skills and personas counts for both, even when Alfonso says that nothing is deleted. Your Fonsos keep the persona that they have. A plugin that only the other computer had is gone, with its connection and your permissions for it. When you install it again on that computer, your sign-in is still there, and you choose again which Fonsos may use it. To hire new Fonsos with a persona that only the other computer had, install it again, too. With Agent Coordination 0.1.10 or older, such a Fonso became a Software Head: choose its persona again on its page.
 
 **Unpairing a phone.** The phone then says that it can't reach your computer. It doesn't say yet that you unpaired it. It has no access any more; to use it again, pair it anew.
 
 **Bringing back a computer that you removed.** If you took a computer out under Connected Devices and want it back, run `ck account login --pair` on that computer and follow what it says. Then pair the computer with your other computers again. Your other computers may show the Fonsos that live there as "Another computer", and can't open their chats: run `ck agents take <Fonso>` for each of them on the computer that came back.
 
-**A permission for a saved key that you gave from another computer.** It can be missing from the list on the computer where you look, also when both are up to date. To take it away, open *Permissions* in Alfonso on the computer whose Fonso uses it.
+**A permission for a saved key that you gave from another computer.** It can be missing from the list on the computer where you look, also when both are up to date. That happens mostly with a computer that you added while another one of yours was off. To take the permission away, open *Permissions* in Alfonso on the computer whose Fonso uses it.
 
 **Permissions on a computer that comes back.** A permission for a key or a sign-in that you took away on another computer meanwhile can count again on it for a while, until your computers have caught up with each other. So turn your other computers on first. Then open *Permissions* in Alfonso on the computer that came back, and take away what you had taken away before. Let its Fonsos and automations work only after that.
 
@@ -174,9 +172,11 @@ ck upgrade
 
 **An approval that a Claude Code chat waits for.** It ends after about 28 hours, and the chat goes on without it. In the other programs it waits.
 
-**Finding words in documents.** Fonsos read PDF, Word, Excel, PowerPoint, EPUB and email. In a project with Git, a search through a folder leaves documents out, and it doesn't always say so. If a Fonso finds nothing, tell it which kind to search, for example "search the PDFs in this folder". Claude Code, Codex and Cursor can read documents through the Agent Foundational Toolkit, but can't find words in them yet. Both come with its version 0.88.0.
+**Finding words in documents.** In a project with Git, a search through the whole folder leaves documents out. The Fonso hears about them only when the search finds nothing at all. If you miss something, tell it which kind to search, for example "search the PDFs in this folder".
 
-**Scanned pages on a Mac.** When a Fonso reads a PDF on a Mac, scanned pages come back empty. PDFs with real text work, and so do scans on Windows and Linux. Agent Foundational Toolkit 0.90.0 repairs this.
+**More than 20,000 documents in one folder.** A Fonso finds words in the newest 20,000 only, and it says so. In such a folder, the first search can also end with an error; ask once more, or name a folder inside it. Agent Foundational Toolkit 0.92.0 raises the limit to 100,000 and repairs the error.
+
+**Scanned pages and photos on Linux.** A Fonso finds no words in a scan or photo on Linux once the Agent Foundational Toolkit has prepared the folder in the background, and the Fonso hears that the page couldn't be read. PDFs with real text work. Agent Foundational Toolkit 0.92.0 repairs this and reads those pages again by itself.
 
 **The first answer after you change how a Fonso replies, in OpenCode.** When you switch between answering while it works and answering at the end, the first answer after it can be missing from the chat, or an extra one appears. Ask once more; from the second message on it's right.
 
@@ -184,9 +184,7 @@ ck upgrade
 
 **Reminders while your computer is off.** A reminder that falls due while your computer is off comes when you start it again, for at least a week after its time. If the computer stays off for longer, the reminder can be lost without a message.
 
-**Removing a plugin.** That doesn't sign you out at the service. If you want that, too, delete the plugin's sign-in under *Sign-ins & keys* in Alfonso. A tool server that you added by its address can't be removed in Alfonso yet: turn it off on the page of each Fonso, and delete its key under *Sign-ins & keys* if it has one.
-
-**The open MCP directory.** Alfonso says that every action asks you first. Tools that the server itself marks as read-only run without asking; everything else asks.
+**Removing a plugin.** That doesn't sign you out at the service. If you want that, too, delete the plugin's sign-in under *Sign-ins & keys* in Alfonso. To remove a tool server that you added yourself, open it in the Catalog and choose **Remove**. Its sign-in stays under *Sign-ins & keys* until you delete it there.
 
 ## Backup and restore
 
@@ -200,38 +198,28 @@ ck upgrade
 
 ## Fonsos that use your apps
 
-**After you allow a permission on a Mac.** Browser and Computer Use can use a new permission only after a restart. The Fonso tells you so. Run `ck module restart cerebellum`.
+**Typing into apps on Windows while Task Manager is open.** A Fonso can then read and press in other apps, but not type into them, and it says so. The same holds for any window with administrator rights at the front. Close Task Manager first.
 
-**Pictures on a Mac.** A Fonso can't take a picture of an app's window while a notification stands at the top right of the screen. Close the notifications first. Reading the app and working in it go on without a picture.
+**Longer text on Windows.** When a Fonso types into an app, it can stop partway through if it can't confirm that the text arrived. Look at the field before it tries again, so the same text doesn't stand there twice.
 
-**Typing into apps on a Mac.** A Fonso can only type and use shortcuts in an app when Browser and Computer Use may also record the screen. On macOS 27.3 and newer, the permission to control the computer isn't enough for that. Open **System Settings → Privacy & Security → Screen Recording**, switch on **Browser and Computer Use**, and run `ck module restart cerebellum`.
+**Firefox and some other apps on Linux.** They need the desktop's accessibility support, which is switched on when you allow a Fonso to use an app. An app that was open before that has to be closed and opened again once.
 
-**WhatsApp and a few other apps on a Mac.** The name of such an app contains a character that nobody can see, so Browser and Computer Use from 0.3.1 on doesn't find it by its name. Tell the Fonso to use the app's id instead, for WhatsApp `net.whatsapp.WhatsApp`.
-
-**Typing into apps on Windows while Task Manager is open.** A Fonso can then read and press in other apps, but not type into them. The same holds for any window with administrator rights at the front. Close Task Manager first.
-
-**Saving a sign-in from the Fonso's browser on Windows.** This can fail in this version: the sign-in window stays empty or behind other windows, and the Fonso says that the page didn't load. Nothing is saved then. Sign in in your own Chrome instead, and let the Fonso use the site there.
-
-**Firefox and some other apps on Linux.** A Fonso can't see Firefox, and probably not Qt apps or apps such as VS Code, until you switch on the desktop's accessibility support. Run `gsettings set org.gnome.desktop.interface toolkit-accessibility true` once in a terminal, then close the app and open it again.
-
-**Apps on Linux after a system update.** When Linux has updated a library that an open app uses, a Fonso can't use that app any more. It says that the app can't be read now and that waiting may help. Waiting doesn't help: close the app and open it again.
-
-**Several Fonsos that open their browser at the same moment.** One of them may say that Google Chrome couldn't be verified. Nothing is wrong with Chrome. Ask the Fonso to try again.
-
-**A short app name can select the wrong app.** In Browser and Computer Use up to 0.3.0, a Fonso that asks for "Editor" on Windows can get the Registry Editor. Check the name on the approval card. If you already allowed that app, or the whole computer, there may be no card. You can take a permission back in Alfonso under Permissions. If you tell a Fonso which app to use, give its full name.
+**Apps on Linux after a system update.** When Linux has updated an app, or a library that it uses, while the app was open, a Fonso can't use that app until it starts again. Close the app and open it again.
 
 **The recording sign on a Mac says "Subconscious".** While a Fonso looks at an app's window, macOS shows its purple sign in the menu bar. Control Center names "Subconscious" there, not "Browser and Computer Use". Both are CortexKit: Subconscious is the service that starts the parts, and macOS names the program that started another one. The permission itself still belongs to Browser and Computer Use.
+
+**Mail for one address on a Mac.** The Fonso hears of new mail only while Apple Mail is open and your main computer can be reached. It reads those emails without their attachments and can't answer them. For as long as it looks after the address, its other ways into Apple Mail are off.
+
+**Apple Mail on macOS 27 stops answering programs after 63 emails made by programs,** until Mail is restarted. Alfonso stops before that. It restarts Mail by itself when nobody has used the Mac for five minutes and no email is open in Mail; otherwise the Fonso asks you to restart it.
 
 ## Installing and the terminal
 
 **On a new Mac, Settings protection can stay off.** Setup should turn it on, so that no program changes CortexKit's settings without your approval. On some Macs that were set up with CortexKit 0.25.60 to 0.25.67, it stays off without a message. `ck config status` shows it in its first line. To turn it on, run `ck config protect on`. From 0.25.68 on, the next update turns it on, unless you turned it off yourself.
 
-**Installing a harness from Alfonso on Linux.** If installing OpenCode, Claude Code or Pi says "operator confirmation refused", run `ck setup operator-prompt` in a terminal once, and press **Try again**.
-
 **A recovery file made on Windows before Credential Vault 0.7.0.** If you typed its password in a terminal, some characters may be missing from it, and then the file doesn't open. An update doesn't repair the file. Make a new one while your vault still opens: `ck auth recovery-key create --to <file>`.
 
-**Search by meaning without a graphics card.** The Local AI Engine reads your old chats once, in the background, before it can find them by meaning. Without a graphics card, that can take several hours for a large history. Searching itself is fast. Turning speech into text on the computer itself and the better order of results still need a graphics card.
+**Search by meaning without a graphics card.** The Local AI Engine reads your old chats once, in the background, before it can find them by meaning. Without a graphics card, that can take several hours for a large history. On a laptop it waits while you're on battery and goes on once it's plugged in; "Pause background work on battery" in the engine's settings turns that off. Searching itself is fast. Turning speech into text on the computer itself, reading tables on scanned pages, and the better order of results still need a graphics card.
 
-**Voice messages in a chat with many names, on AMD and other graphics cards without NVIDIA's software.** Each message can take about a second longer. The next version of the Local AI Engine repairs it.
+**Tables on scanned pages.** The Local AI Engine reads them on your own computer, and a mistake looks like real text. In our tests, about 1 in 100 numbers was wrong or missing, and on real scans with much on the page about 1 in 30. Check important amounts on the page itself.
 
 **Transcribing on a slow graphics chip.** On a slow graphics chip, for example the one inside an older AMD laptop processor, the Local AI Engine may not be able to transcribe recordings on the computer itself. Every try then ends with an error. Search isn't affected.

@@ -1194,6 +1194,8 @@ pub(super) fn place_menu(
     {
         if files::digest(path)?.is_some_and(|digest| digest != recorded) {
             super::presentation::log("Alfonso: the desktop entry was changed; leaving it alone.");
+            // The icon files are still ours, and the changed entry may show them.
+            icon::place_icons(place, inventory, candidate)?;
             return Ok(());
         }
     }

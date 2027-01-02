@@ -471,7 +471,9 @@ fn catalog_link_desktop_entry_uses_only_the_installed_release_opener() {
 
     let foreign = launcher_entry.replace(&*launcher.to_string_lossy(), "/usr/bin/other-opener");
     fs::write(&place.entry, &foreign).unwrap();
+    fs::remove_file(&place.icon).unwrap();
     assert_eq!(commit_menu(&place, &mut inventory, &candidate), foreign);
+    assert!(place.icon.is_file());
 }
 
 #[test]
@@ -925,6 +927,8 @@ fn desktop_transactions_keep_signed_bytes_and_never_probe_the_app() {
     assert_restored(Some(legacy_pick));
     fs::remove_file(&icon).unwrap();
     assert!(!waiting.exists());
+    // An entry that somebody changed would stay as it is.
+    fs::remove_file(paths.launcher_path()).unwrap();
     update_app(&paths, v2.clone()).unwrap();
     assert_pair(&paths, &v2);
     assert_helper(&manifest, &page_view, b"helper for 2.0.0");

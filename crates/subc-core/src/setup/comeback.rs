@@ -21,8 +21,8 @@ pub(super) const SEE_WHY: &str = "Run ck doctor to see why and what you can do."
 const NOT_RUNNING: &str = "isn't running, as before the update";
 const NOT_WORKING: &str = "isn't working properly, as before the update";
 
-/// The name of a module in what an update says about it.
-pub(super) fn part_name(module: &str) -> &str {
+/// The name of a module in a sentence for people, or its ID if it has none here.
+pub fn part_name(module: &str) -> &str {
     if module == local_mcp::MODULE {
         local_mcp::DISPLAY_NAME
     } else {

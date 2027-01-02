@@ -168,6 +168,9 @@ pub(super) struct Added {
     pub(super) more: usize,
 }
 
+/// What the service found out about the two lists. Its `automatic` rows settle
+/// themselves, so they are deliberately not read here: nobody has to look at
+/// them or decide anything about them, and they never hold up a join.
 #[derive(Deserialize)]
 pub(in super::super) struct Report {
     pub(super) cause: Cause,

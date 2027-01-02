@@ -6,7 +6,7 @@ use super::super::{
     message, output_line, terminal_safe_string, CkError, Output,
 };
 use super::report::{Category, Item, Report, MOVED_FILES};
-use super::{Choices, Front, Phase, Preview};
+use super::{parts_not_paused, Choices, Front, Paused, Phase, Preview};
 use serde_json::{json, Value};
 
 pub(super) fn interactive(output: &Output<'_, impl Write, impl Write>) -> bool {
@@ -22,6 +22,17 @@ pub(super) fn escaped_names(names: &[String]) -> String {
         .map(|name| terminal_safe_string(name))
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+/// What to do when parts on this computer hold up the permissions as well.
+/// Waiting for the other computers alone wouldn't help then.
+pub(super) fn blocked_sentence(parts: &[String]) -> Option<String> {
+    (!parts.is_empty()).then(|| {
+        format!(
+            "{} yet, so update CortexKit here with `ck upgrade`.",
+            terminal_safe_string(&parts_not_paused(parts))
+        )
+    })
 }
 
 pub(super) fn output_json(
@@ -333,20 +344,23 @@ impl<O: Write, E: Write> Front for Terminal<'_, O, E> {
         .map_err(Stop::Output)
     }
 
-    fn split_done(&mut self, backup: &str, offline: Option<&[String]>) -> Result<(), Stop> {
+    fn split_done(&mut self, backup: &str, paused: Option<Paused<'_>>) -> Result<(), Stop> {
         if self.output.json_output.enabled || self.output.json_output.ckni {
-            return output_json(
-                &mut self.output,
-                json!({"result":"joined_again", "backup_path":backup,
-                "permissions": if offline.is_some() { "paused" } else { "on" }, "offline":offline}),
-            )
-            .map_err(Stop::Output);
+            let mut value = json!({"result":"joined_again", "backup_path":backup,
+                "permissions": if paused.is_some() { "paused" } else { "on" },
+                "offline": paused.map(|paused| paused.offline)});
+            if let Some(paused) = paused.filter(|paused| !paused.blocked_parts.is_empty()) {
+                value["blocked_parts"] = json!(paused.blocked_parts);
+            }
+            return output_json(&mut self.output, value).map_err(Stop::Output);
         }
         let out = &mut self.output.out;
-        if let Some(offline) = offline {
+        if let Some(Paused { offline, blocked_parts }) = paused {
             let until = if offline.is_empty() { "until the other computers have reported".into() }
                 else { format!("until {} {} reported", escaped_names(offline), if offline.len() == 1 { "has" } else { "have" }) };
-            output_line(out, format_args!("Joined. Permissions stay paused {until}. Resume now: ck hub join --resume-permissions"))
+            let blocked = blocked_sentence(blocked_parts)
+                .map_or_else(String::new, |sentence| format!("{sentence} "));
+            output_line(out, format_args!("Joined. Permissions stay paused {until}. {blocked}Resume now: ck hub join --resume-permissions"))
         } else {
             output_line(out, format_args!("Joined again. The list from before is kept at {}.", terminal_safe_string(backup)))
         }.map_err(Stop::Output)

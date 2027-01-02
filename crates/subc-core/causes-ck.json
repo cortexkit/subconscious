@@ -744,6 +744,11 @@
       ]
     },
     {
+      "code": "guards_pending",
+      "group": "update",
+      "about": "A part of CortexKit on this computer has not paused its shared permissions. Check that it is up to date."
+    },
+    {
       "code": "here_unreadable",
       "group": "defect",
       "about": "CortexKit could not check which data would be lost on this computer."

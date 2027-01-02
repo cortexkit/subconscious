@@ -4,7 +4,7 @@ use std::{collections::BTreeMap, path::Path, process::Stdio};
 
 use serde::Deserialize;
 use serde_json::{json, Value};
-use subc_core::setup::{callosum, presentation::plain};
+use subc_core::setup::{callosum, part_name, presentation::plain};
 
 use super::super::{ck_terminal_confirm, running_executable, terminal_safe_string};
 use super::{
@@ -44,7 +44,7 @@ pub(super) trait Front {
     fn split_interrupted(&mut self) -> Result<(), Stop> {
         Ok(())
     }
-    fn split_done(&mut self, backup: &str, offline: Option<&[String]>) -> Result<(), Stop>;
+    fn split_done(&mut self, backup: &str, paused: Option<Paused<'_>>) -> Result<(), Stop>;
     fn split_read_only(&self) -> bool;
     fn split_is_stream(&self) -> bool {
         false
@@ -56,6 +56,14 @@ pub(super) struct Preview<'a> {
     pub(super) previous: Option<&'a Report>,
     pub(super) blockers: &'a [String],
     pub(super) offline: &'a [String],
+}
+
+/// What a finished join still waits for before permissions count again.
+#[derive(Clone, Copy)]
+pub(super) struct Paused<'a> {
+    pub(super) offline: &'a [String],
+    /// Parts of CortexKit on this computer, by the names that people know.
+    pub(super) blocked_parts: &'a [String],
 }
 
 #[derive(Clone, Copy)]
@@ -73,13 +81,13 @@ impl Phase {
             Self::Comparing => ("comparing_lists", "Comparing the shared lists."),
             Self::Confirming => (
                 "joining_lists",
-                "Joining the shared lists. Verify it's you on this computer.",
+                "Joining the shared lists. This computer may ask you to verify it's you.",
             ),
             Self::Joining => ("joining_lists", "Joining the shared lists."),
             Self::WaitingPermissions => ("waiting_permissions", "Waiting for permissions."),
             Self::RemovingAgain => (
                 "comparing_lists",
-                "Removing the computer again. Verify it's you on this computer.",
+                "Removing the computer again. This computer may ask you to verify it's you.",
             ),
         }
     }
@@ -91,6 +99,10 @@ pub(super) struct Blocker {
     action: Option<String>,
     removed_box_id: Option<String>,
     message: Option<String>,
+    /// Names that other computers gave themselves. Any JSON is accepted, because
+    /// a later kind of blocker may use this member for something else.
+    #[serde(default)]
+    computers: Value,
 }
 
 impl Blocker {
@@ -116,6 +128,18 @@ impl Blocker {
             "open_moves_or_archives" => {
                 "A Fonso is being moved, or an archive isn't finished. Wait for it, then try again."
                     .into()
+            }
+            "computers_too_old" => {
+                let names: Vec<_> = app_texts(&self.computers)
+                    .map(|name| format!("\"{name}\""))
+                    .collect();
+                match &self.message {
+                    _ if !names.is_empty() => {
+                        format!("CortexKit is too old on {}.", names.join(", "))
+                    }
+                    Some(message) => message.clone(),
+                    None => "CortexKit is too old on one of your other computers.".into(),
+                }
             }
             _ => self.message.clone().unwrap_or_else(|| BLOCKED.into()),
         }
@@ -183,11 +207,19 @@ struct Recovery {
     phase: String,
     #[serde(default)]
     missing_witnesses: Vec<String>,
+    /// Module IDs on this computer. Older versions leave them out. The review
+    /// doesn't show those of a report, because the parts pause only after the yes.
+    #[serde(default)]
+    blocked_modules: Value,
 }
 
 impl Recovery {
     fn released(&self) -> bool {
         matches!(self.phase.as_str(), "complete" | "overridden")
+    }
+
+    fn blocked_parts(&self) -> Vec<String> {
+        part_names(&self.blocked_modules)
     }
 }
 
@@ -253,6 +285,37 @@ async fn callosum_call(
 
 fn app_text(text: &str) -> String {
     plain(text, 160)
+}
+
+/// The texts in a list that another program wrote, without empty ones.
+fn app_texts(list: &Value) -> impl Iterator<Item = String> + '_ {
+    list.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(app_text)
+        .filter(|text| !text.is_empty())
+}
+
+/// What people call the modules in a list of module IDs. A module that `ck` has
+/// no name for keeps its ID, so that the person can at least ask about it.
+fn part_names(modules: &Value) -> Vec<String> {
+    app_texts(modules)
+        .map(|id| part_name(&id).to_owned())
+        .collect()
+}
+
+/// Says which parts on this computer still hold up the permissions, as the
+/// beginning of a sentence. Without names it speaks of a part in general.
+pub(super) fn parts_not_paused(parts: &[String]) -> String {
+    match parts {
+        [] => "a part of CortexKit on this computer hasn't paused its shared permissions".into(),
+        [part] => format!("{part} on this computer hasn't paused its shared permissions"),
+        [parts @ .., last] => format!(
+            "{} and {last} on this computer haven't paused their shared permissions",
+            parts.join(", ")
+        ),
+    }
 }
 
 pub(super) async fn try_named(
@@ -439,7 +502,13 @@ async fn review(
             Err(error) if refused_as(&error, "permission_recovery_unavailable") => {
                 return Err(refusal::permission_recovery_unavailable())
             }
-            Err(error) => return Err(refusal::apply_failure(error, None)),
+            Err(CallFailure::Refused(error)) if error.code == "guards_pending" => {
+                let parts = error
+                    .detail
+                    .map_or_else(Vec::new, |detail| part_names(&detail["modules"]));
+                return Err(refusal::guards_pending(&parts));
+            }
+            Err(error) => return Err(refusal::split_apply_failure(error)),
             Ok(value) => {
                 let status: Status = decode(value).map_err(unread)?;
                 if status.incident_id.as_deref() != Some(incident) {
@@ -498,6 +567,7 @@ async fn wait(
                     .as_deref()
                     .ok_or_else(refusal::split_failed)?;
                 let recovery = status.permission_recovery.unwrap_or_default();
+                let blocked_parts = recovery.blocked_parts();
                 let offline = if recovery.missing_witnesses.is_empty() {
                     Vec::new()
                 } else {
@@ -505,7 +575,11 @@ async fn wait(
                         .await
                         .names(&recovery.missing_witnesses)
                 };
-                return front.split_done(backup, (!recovery.released()).then_some(&offline));
+                let paused = Paused {
+                    offline: &offline,
+                    blocked_parts: &blocked_parts,
+                };
+                return front.split_done(backup, (!recovery.released()).then_some(paused));
             }
             State::Done => {
                 let backup = status

@@ -457,7 +457,7 @@ Just before `end` stands one line that says how it ended:
 computer it used before. When it is true, this computer uses the other one already
 or may do so, and its own projects and Fonsos wait. `--resume` goes on from there.
 
-**Split lists (samples v1.1).** A named join to the main computer that is already
+**Split lists (samples v1.2).** A named join to the main computer that is already
 selected may go straight to `split`, without `before` or a change of main
 computer. The preview has `cause` (`lists_parted` or `hub_log_gap`), `text`,
 `blockers` (sentences), `keep`, `removals`, `not_kept`, `review`, `added`,
@@ -467,7 +467,8 @@ and `default`. Missing names and unavailable defaults are null. `review` is
 for changes whose category this version doesn't recognize and has no `default` member. A `remove_again`
 question names the computer that needs removing. A successful removal prompts
 another preview; a failed removal ends with its exit code. Any other blocker
-ends the join without applying the preview.
+ends the join without applying the preview. Changes that settle themselves are
+not in the preview.
 
 `confirm_split` follows the preview. To confirm, send `choice: 0` with an optional
 `choices` object keyed by `item`, for example:
@@ -490,11 +491,21 @@ The reconciliation phases are `comparing_lists`, `joining_lists`, and
 `waiting_permissions`; progress can include `done` and `total`. `--resume` or a
 named join follows an accepted reconciliation without asking again. Its `done`
 has `result: "joined_again"`, `backup_path`, and `permissions: "on"` or
-`"paused"`. `"paused"` includes `offline` and still exits 0. `stopping` can also
-say that the work continues. Other split failures include `split_blocked` and
-`permission_recovery_unavailable`. The failure `lists_parted` means that this
-version of Fonsos and Projects can't put the lists together, and sets
-`retry: true`. A newer version may not be out yet, so show `next` as it is.
+`"paused"`. `"paused"` includes `offline` and still exits 0. Since `ck` 0.25.85 it
+also has `blocked_parts` if parts of CortexKit on this computer haven't paused
+their shared permissions yet: their names, or the ID of a part that `ck` has no
+name for. It is left out when there are none. `stopping` can also say that the
+work continues.
+
+Other split failures include `split_blocked` and `permission_recovery_unavailable`.
+Since `ck` 0.25.85, `guards_pending` means that nothing was joined, because parts of
+CortexKit on this computer haven't paused their shared permissions. `sentence` names
+them if they are known. Since the same version, every refused join of split lists
+says that nothing was joined: `devices_unavailable` if Connected Devices on this
+computer isn't ready yet, and `split_blocked` with the other code in `refused_with`
+if `ck` doesn't know that code. `join_unconfirmed` only means that no answer came.
+The failure `lists_parted` means that this version of Fonsos and Projects can't put
+the lists together, and sets `retry: true`. A newer version may not be out yet, so show `next` as it is.
 
 **`before`.** Each item has `kind` and `count`, and most have `names`, at most 20.
 `count` can be larger than the number of names. New kinds can come later.

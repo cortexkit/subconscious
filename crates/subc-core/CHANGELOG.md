@@ -4,6 +4,9 @@
 
 - When a second try at a partly finished update changes nothing, `ck upgrade` no longer says that every part still has its old version.
 - If CortexKit can no longer confirm the file or folder whose settings you approved, it asks you to approve the change again.
+- When shared lists that changed separately can't be joined yet, `ck hub join` names the computers that need an update first, or the parts on this computer that haven't paused their shared permissions, and says what to do.
+- When permissions stay paused after such a join, `ck hub join` also says if a part on this computer is holding them up, not only which computers haven't reported.
+- When joining two such lists is refused, `ck hub join` says that nothing was joined and why, for example that Connected Devices isn't ready yet. Until now it could say that it isn't clear whether the join has begun.
 
 ## 0.25.84
 

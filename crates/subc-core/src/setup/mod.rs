@@ -25,7 +25,7 @@ mod ckni;
 mod cli_faces;
 mod comeback;
 #[doc(hidden)]
-pub use comeback::StillDown;
+pub use comeback::{part_name, StillDown};
 pub use parts_off::PartsOff;
 mod components;
 pub(crate) use components::ck_candidates;

@@ -84,6 +84,7 @@ pub(in super::super) async fn resume(
         if !matches!(recovery.phase.as_str(), "holding" | "waiting" | "refilling") {
             return Err(unavailable());
         }
+        let blocked_parts = recovery.blocked_parts();
         let preview: Preview = match callosum_call(calls, PREVIEW, json!({"incident_id": incident}))
             .await
         {
@@ -100,6 +101,9 @@ pub(in super::super) async fn resume(
                             terminal::escaped_names(&offline)
                         ),
                     )?;
+                }
+                if let Some(sentence) = terminal::blocked_sentence(&blocked_parts) {
+                    output_line(output.err, format_args!("{sentence}"))?;
                 }
                 return Err(message(
                     "The other computers may still be reporting. Wait for them, then try again.",
@@ -128,10 +132,11 @@ pub(in super::super) async fn resume(
             .map(|row| computers.name(&row.machine_id))
             .collect::<Vec<_>>();
         if output.json_output.ckni || output.json_output.enabled {
-            terminal::output_json(
-                &mut output,
-                json!({"split": {"offline": offline.iter().map(|name| app_text(name)).collect::<Vec<_>>()}, "permissions":"paused"}),
-            )?;
+            let mut value = json!({"split": {"offline": offline.iter().map(|name| app_text(name)).collect::<Vec<_>>()}, "permissions":"paused"});
+            if !blocked_parts.is_empty() {
+                value["split"]["blocked_parts"] = json!(blocked_parts);
+            }
+            terminal::output_json(&mut output, value)?;
         } else {
             output_line(output.out, format_args!("Permissions are waiting for:"))?;
             for (name, row) in offline.iter().zip(&preview.missing) {
@@ -145,6 +150,9 @@ pub(in super::super) async fn resume(
                     output.out,
                     format_args!("  {} ({state})", super::terminal_safe_string(name)),
                 )?;
+            }
+            if let Some(sentence) = terminal::blocked_sentence(&blocked_parts) {
+                output_line(output.out, format_args!("{sentence}"))?;
             }
             output
                 .out

@@ -1,6 +1,7 @@
 # Hub join stream v1 samples
 
-Sample set v1.1 adds split-list reconciliation; the event schema stays v1.
+Sample set v1.1 adds split-list reconciliation, and v1.2 adds the parts and computers
+that are in the way of it. The event schema stays v1.
 
 These are stdout recordings of `ck hub join <computer> --stream`. See the
 [wire contract](../../docs/ck-json.md#ckhubjoineventv1). The real code writes them
@@ -37,17 +38,23 @@ against scripted replies of the modules. "Studio" is the other computer. The
 | `no-report-in-time.jsonl` | The hub is chosen, but no other computer lets this one in within three minutes. |
 | `lists-parted.jsonl` | An older service cannot compare the lists. The join ends within a few seconds and names the update. |
 | `split-paused.jsonl` | Four invalid answers are refused. The accepted join ends with permissions paused. |
+| `split-paused-blocked-parts.jsonl` | The same end, found with `--resume`. A part on this computer hasn't paused its shared permissions yet either. |
 | `split-blocked.jsonl` | A hand-made unknown blocker stops the join before any question. |
+| `split-computers-too-old.jsonl` | Two other computers need a newer CortexKit first. |
 | `split-changed.jsonl` | A changed row is shown again; the answer to an unchanged removal is kept. |
 | `split-stale-twice.jsonl` | Another change after confirmation ends the join. |
 | `split-permission-recovery-unavailable.jsonl` | Connected Devices cannot help recover permissions. |
+| `split-guards-pending.jsonl` | After the confirmation, two parts on this computer haven't paused their shared permissions. `ck` has no name for one of them, so its ID is there. |
+| `split-devices-not-ready.jsonl` | Connected Devices on this computer isn't ready yet, so the join is refused before it begins. |
+| `split-unknown-refusal.jsonl` | The join is refused with a code that `ck` doesn't know. Nothing was joined, and the refusal's own message says why. |
 | `pending-changes.jsonl` | This computer has changes that aren't saved yet with the main computer it used before. |
 | `contents-unread.jsonl` | It can't be read what this computer has. |
 
 Failures carry `causes` beside their original text; the report puts causes on the rows for Fonsos that stay behind.
 
 Split-list fixtures replay recorded Fonsos and Projects replies. The pending
-status, stale and unknown-blocker variants are hand-made; permission preview
+status, stale and blocker variants, the blocked parts, and the refusals other than
+`permission_recovery_unavailable` are hand-made; permission preview
 and override replies used by the terminal tests are also hand-made.
 
 The test compares every recording byte for byte:

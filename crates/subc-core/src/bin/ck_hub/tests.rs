@@ -1272,6 +1272,29 @@ async fn status_says_that_a_computer_needs_pairing_after_it_came_back() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_command_for_one_of_two_computers_with_the_same_name_takes_the_fingerprint() {
+    let mut devices = roster(self_hub(), "away");
+    devices["devices"][0]["name"] = json!("desk");
+    devices["devices"][0]["trust"] = json!("suspended");
+    let mut calls = Calls::default();
+    calls.expect("callosum", "callosum.devices_read", json!({}), Ok(devices));
+    calls.sample(
+        false,
+        bus(Some(NEW), "ok"),
+        registry(Some(NEW), "installed"),
+    );
+    let (result, out, _) = calls.run(Action::Status, false).await;
+    result.unwrap();
+    // This computer is called "Desk", and the command finds names in any case.
+    assert!(
+        out.contains(&format!(
+            "needs to be paired again: ck callosum pair --computer {PEER}\n"
+        )),
+        "{out}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn the_hub_names_a_computer_that_left_the_account() {
     const REMOVED: &str = "dddddddddddddddddddddddddddddddd";
     let left = json!({"fingerprint":REMOVED,"name":"Birch","device_class":"computer","trust":"tombstoned","tunnel":"away"});

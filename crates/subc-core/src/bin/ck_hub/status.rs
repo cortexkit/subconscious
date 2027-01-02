@@ -96,9 +96,17 @@ pub(super) struct Computer {
 
 impl Computer {
     /// What to type for this computer in a command: its name if every shell takes it as
-    /// one word in double quotes, or else its fingerprint.
-    pub(super) fn in_command(&self) -> String {
+    /// one word in double quotes and no other of `all` has it, or else its fingerprint.
+    pub(super) fn in_command(&self, all: &[Self]) -> String {
+        let shared = |name: &str| {
+            let same = |other: &&Self| {
+                let other = other.name.as_deref().unwrap_or_default();
+                other.to_lowercase() == name.to_lowercase()
+            };
+            all.iter().filter(same).count() > 1
+        };
         match &self.name {
+            Some(name) if shared(name) => self.fingerprint.clone(),
             Some(name)
                 if name
                     .chars()
@@ -839,7 +847,7 @@ impl ComputerProgress {
         }
     }
 
-    fn unknown(computer: &Computer) -> Self {
+    fn unknown(computer: &Computer, all: &[Computer]) -> Self {
         Self {
             name: computer.name().to_owned(),
             fingerprint: computer.fingerprint.clone(),
@@ -852,7 +860,7 @@ impl ComputerProgress {
             message: computer.needs_pairing.then(|| {
                 format!(
                     "needs to be paired again: ck callosum pair --computer {}",
-                    computer.in_command()
+                    computer.in_command(all)
                 )
             }),
             causes: computer
@@ -897,7 +905,7 @@ impl Progress {
             computers: roster
                 .computers
                 .iter()
-                .map(ComputerProgress::unknown)
+                .map(|computer| ComputerProgress::unknown(computer, &roster.computers))
                 .collect(),
             causes: None,
             new_hub_id: None,

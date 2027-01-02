@@ -796,11 +796,15 @@ fn a_finished_restore_is_taken_back_last_first_after_the_settings() {
     rig.backup_ready();
     rig.does_all(&[("first", Prepare), ("second", Prepare), ("third", Prepare)]);
     rig.does(STEP_SETTINGS, Place);
+    // The settings are the lost computer's, and no module is yet.
+    let waiting = |rig: &Rig| rig.records.waiting_modules().unwrap();
+    assert_eq!(waiting(&rig), names(&["first", "second", "third"]));
     for module in ["first", "second"] {
         rig.does_all(&[(module, Check), (module, Place), (module, Start)]);
     }
     rig.does_all(&[("third", Check), ("third", Place)]);
     assert_eq!(rig.end(), RestoreOutcome::Done);
+    assert_eq!(waiting(&rig), names(&[]));
     assert_eq!(
         rig.status().can,
         [RestoreAction::Undo, RestoreAction::Dismiss]
@@ -811,6 +815,7 @@ fn a_finished_restore_is_taken_back_last_first_after_the_settings() {
     assert!(rig.status().undoing);
     assert_eq!(rig.records.undo_question(RUN).unwrap(), None);
     rig.does(STEP_SETTINGS, Undo);
+    assert_eq!(waiting(&rig), names(&[STEP_SETTINGS]));
     assert_eq!(rig.stopped, names(&["first", "second"]));
     // A refused undo stops there, and the person can ask for it again.
     let open = rig.step("second", Undo);

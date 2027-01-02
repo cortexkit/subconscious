@@ -802,7 +802,8 @@ without a `run`, the modules that an unfinished restore still has to bring back,
 their data as it was, as soon as it has replaced the data of any module. They belong to
 another state of this computer than the modules that are back already, so a backup of both
 together would be a mixture. A module whose restore was refused stays listed while its old
-data is there. No module is in both lists. `waiting` is empty once the restore is finished,
+data is there. `settings` stands for CortexKit's own settings while the restore's settings
+step is still ahead or taken back. No name is in both lists. `waiting` is empty once the restore is finished,
 undone, dismissed or expired, which is a week after it stopped. A
 service before 0.25.83 sends no `waiting`. `restore.run` returns
 `{op, run, state, confirmed_at_ms?, plan_sha256?, plan?, step?, finished}`, with `step`

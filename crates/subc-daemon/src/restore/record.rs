@@ -8,7 +8,7 @@ use serde_json::json;
 use subc_control::restore::{
     plan::Plan, Cause, Phase, RestoreBeginReply, RestoreDoneResult, RestoreFinishedResult,
     RestoreFinishedStep, RestoreRecentRun, RestoreRunReply, RestoreStatusState, RestoreTodoList,
-    RunState, Step, RESTORE_RUN, STEP_REMOVE_LOST,
+    RunState, Step, RESTORE_RUN, STEP_REMOVE_LOST, STEP_SETTINGS,
 };
 
 use super::{Refusal, Result, UNAVAILABLE, UNKNOWN};
@@ -527,7 +527,7 @@ impl Run {
             self.state,
             RestoreStatusState::Running | RestoreStatusState::Stopped | RestoreStatusState::Partial
         );
-        let begun = !self.placed.is_empty() || self.parts.values().any(|part| part.added);
+        let begun = self.undoable() || self.parts.values().any(|part| part.added);
         if !unfinished || !begun {
             return Ok(Vec::new());
         }
@@ -538,13 +538,18 @@ impl Run {
                     .get(module)
                     .is_some_and(|part| !part.back && !part.added)
         };
-        Ok(self
-            .plan()?
+        let plan = self.plan()?;
+        let settings = plan.settings.filter(|settings| settings.changes != 0);
+        let mut waiting: Vec<_> = plan
             .modules
             .into_iter()
             .filter(|row| !row.entries.is_empty() && waits(&row.module))
             .map(|row| row.module)
-            .collect())
+            .collect();
+        if settings.is_some() && !self.settings_applied {
+            waiting.push(STEP_SETTINGS.into());
+        }
+        Ok(waiting)
     }
 
     pub(super) fn running(&self) -> bool {

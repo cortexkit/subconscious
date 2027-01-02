@@ -9,6 +9,7 @@
 - On a Linux server, `ck config apply` can ask about a new entry in a settings file, such as one more provider in AI Model Routing. Until now it said that this computer can't ask about the change.
 - After a restore that stopped halfway, this computer's own backup leaves out the parts that still wait for the lost computer's data. Until now a backup could mix two computers.
 - On Windows and Linux, Alfonso can open again by itself after it closes, for example after a change of language. This needs the next Alfonso.
+- When two of your computers have the same name, the command that `ck hub status` and `ck hub move` show names the right one by its fingerprint.
 
 ## 0.25.82
 

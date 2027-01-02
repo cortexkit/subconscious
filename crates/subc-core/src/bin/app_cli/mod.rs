@@ -58,7 +58,8 @@ pub(super) fn has_catalog_link_tail(args: &[OsString]) -> bool {
             Some("--subc") => {
                 args.next();
             }
-            Some(AFTER_SETUP) => return false,
+            // An option that isn't known here is a mistake in the command, not a link.
+            Some(option) if option.starts_with("--") => return false,
             _ => return true,
         }
     }
@@ -106,6 +107,13 @@ pub(super) fn parse(args: &[OsString]) -> Result<Command, CkError> {
         [verb, path] if verb == "trust" => Action::Trust(path.into()),
         [verb] if verb == "trusted" || verb == "list" => Action::Trusted,
         [verb, selector] if verb == "untrust" => Action::Untrust(untrust_selector(selector)?),
+        [verb, app, link, ..]
+            if verb == "open"
+                && app == ALFONSO
+                && link.to_str().is_some_and(|link| link.starts_with("--")) =>
+        {
+            return Err(CkError::Usage(HELP.into()))
+        }
         [verb, app, rest @ ..] if verb == "open" && app == ALFONSO => {
             match catalog_link::parse(rest) {
                 Some(show) => Action::OpenLink(show),

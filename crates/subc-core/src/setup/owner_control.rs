@@ -27,6 +27,10 @@ pub mod protection;
 use super::install_journal::activation::StopAnswer;
 
 const CONTROL_RESPONSE_TIMEOUT: Duration = Duration::from_secs(10);
+/// For what an update asks before and while it changes parts. On a computer at its limit the
+/// service can need longer than ten seconds for an answer, and a question without an answer
+/// ends the update in the middle and brings parts back.
+const PATIENT_RESPONSE_TIMEOUT: Duration = Duration::from_secs(60);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 /// A busy service can need several seconds for its first answer.
 const AUTH_TIMEOUT: Duration = Duration::from_secs(20);
@@ -847,7 +851,7 @@ impl Session {
         self.client
             .as_mut()
             .expect("connected")
-            .request(Request::SupervisorList {}, CONTROL_RESPONSE_TIMEOUT)
+            .request(Request::SupervisorList {}, PATIENT_RESPONSE_TIMEOUT)
             .await
     }
 
@@ -857,7 +861,7 @@ impl Session {
             .map_err(|error| error.text)?;
         let client = self.client.as_mut().expect("connected");
         let description = client
-            .request(Request::ServerDescribe {}, CONTROL_RESPONSE_TIMEOUT)
+            .request(Request::ServerDescribe {}, PATIENT_RESPONSE_TIMEOUT)
             .await
             .map_err(RpcError::text)?;
         // Older daemons can ignore `preview: true` and apply the rescan. The
@@ -875,7 +879,7 @@ impl Session {
         client
             .request(
                 Request::SupervisorRescan { preview: true },
-                CONTROL_RESPONSE_TIMEOUT,
+                PATIENT_RESPONSE_TIMEOUT,
             )
             .await
             .map_err(RpcError::text)
@@ -895,7 +899,7 @@ impl Session {
         self.ensure_current(rerun).await?;
         let client = self.client.as_mut().expect("connected");
         let service = client
-            .request(Request::ServerDescribe {}, CONTROL_RESPONSE_TIMEOUT)
+            .request(Request::ServerDescribe {}, PATIENT_RESPONSE_TIMEOUT)
             .await?;
         let offered = service["subc_ops"].as_array().is_some_and(|ops| {
             ops.iter()
@@ -910,7 +914,7 @@ impl Session {
                 return Ok(StopAnswer::HelpersUnsupported);
             }
             let list = client
-                .request(Request::SupervisorList {}, CONTROL_RESPONSE_TIMEOUT)
+                .request(Request::SupervisorList {}, PATIENT_RESPONSE_TIMEOUT)
                 .await?;
             module_rows(&list)
                 .iter()
@@ -920,7 +924,7 @@ impl Session {
                 .unwrap_or(subc_daemon::DEFAULT_ACCEPTING_DRAIN_TIMEOUT)
                 .saturating_add(Duration::from_secs(5))
         } else {
-            CONTROL_RESPONSE_TIMEOUT
+            PATIENT_RESPONSE_TIMEOUT
         };
         if !offered {
             let request = Request::SupervisorSetEnabled {
@@ -1139,11 +1143,11 @@ pub(crate) fn stop_helpers_for_undo(
             let found = connection_file::discover(connection).ok()?;
             let mut client = Client::connect(&found.path).await.ok()?;
             client
-                .request(Request::ServerDescribe {}, CONTROL_RESPONSE_TIMEOUT)
+                .request(Request::ServerDescribe {}, PATIENT_RESPONSE_TIMEOUT)
                 .await
                 .ok()?;
             let enabled = client
-                .request(Request::SupervisorList {}, CONTROL_RESPONSE_TIMEOUT)
+                .request(Request::SupervisorList {}, PATIENT_RESPONSE_TIMEOUT)
                 .await
                 .ok()?;
             Some((found.path, client, enabled))

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.25.86
+
+- On a computer at its limit, an update no longer ends in the middle because the service needed more than ten seconds for one answer. It waits up to a minute.
+
 ## 0.25.85
 
 - When a second try at a partly finished update changes nothing, `ck upgrade` no longer says that every part still has its old version.

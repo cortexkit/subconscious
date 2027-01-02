@@ -2,6 +2,11 @@
 
 use serde::{Deserialize, Serialize};
 
+/// A service that keeps and rechecks update approvals advertises this in `subc_capabilities`.
+pub const CONSENT_V1: &str = "update-consent/v1";
+/// Top-level member of `config.show` for the daemon's effective user settings.
+pub const MAY_UPDATE_FROM_ELSEWHERE: &str = "may_update_from_elsewhere";
+
 pub const ACCEPT_OP: &str = "updates.accept";
 pub const START_OP: &str = "updates.start";
 pub const WITHDRAW_OP: &str = "updates.withdraw";
@@ -85,6 +90,9 @@ pub struct WithdrawRequest {
     op: WithdrawOp,
     pub device: String,
     pub plan_digest: String,
+    /// The signed time as decimal text, so a withdrawal can precede its approval.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issued_at_ms: Option<String>,
 }
 
 impl WithdrawRequest {
@@ -93,7 +101,14 @@ impl WithdrawRequest {
             op: WithdrawOp::Op,
             device: device.into(),
             plan_digest: plan_digest.into(),
+            issued_at_ms: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_issued_at_ms(mut self, issued_at_ms: impl Into<String>) -> Self {
+        self.issued_at_ms = Some(issued_at_ms.into());
+        self
     }
 }
 
@@ -135,6 +150,12 @@ impl StartReply {
 #[non_exhaustive]
 pub struct WithdrawReply {
     pub withdrawn: bool,
+}
+
+impl WithdrawReply {
+    pub fn new(withdrawn: bool) -> Self {
+        Self { withdrawn }
+    }
 }
 
 impl Default for WithdrawReply {

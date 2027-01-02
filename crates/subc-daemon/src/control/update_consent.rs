@@ -6,9 +6,8 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use cortexkit_approval_statement::update;
 use serde::{de::DeserializeOwned, Deserialize};
 use serde_json::{json, Value};
-use sha2::{Digest as _, Sha256};
 use std::{ffi::OsString, path::Path};
-use subc_control::{computer::AcceptedUpdate, UpdatesStatus};
+use subc_control::UpdatesStatus;
 use subc_protocol::{approver::ListedState, update_consent::*};
 
 use crate::{
@@ -17,6 +16,9 @@ use crate::{
 };
 
 mod launch;
+mod record;
+pub(crate) use record::{attribute_run, remove_approvals};
+use record::{Kept, Record, Signer, Started};
 #[cfg(all(test, feature = "test-support"))]
 mod tests;
 
@@ -74,57 +76,6 @@ fn refusal(words: (&str, &str)) -> ErrorBody {
     ErrorBody::new(words.0, words.1)
 }
 
-#[derive(Debug, Deserialize, Serialize)]
-struct Kept {
-    plan_digest: String,
-    by: String,
-    pairing_id: String,
-    signing_key: String,
-    computer: String,
-    issued_at_ms: String,
-    accepted_at_ms: u64,
-    good_until_ms: u64,
-    statement_digest: String,
-    /// An intervening local update invalidates an approval even if it leaves the same plan.
-    previous_run: Option<String>,
-    /// Written before attempting the launch, reused after a service crash.
-    run_id: Option<String>,
-    #[serde(default)]
-    withdrawn: bool,
-    #[serde(default)]
-    stale: bool,
-}
-
-impl Kept {
-    fn read(path: &Path) -> Result<Option<Self>, ErrorBody> {
-        disk::read(path)
-            .map_err(|error| unavailable(&error))?
-            .map(|bytes| serde_json::from_slice(&bytes).map_err(|error| unavailable(&error)))
-            .transpose()
-    }
-
-    fn save(&self, path: &Path) -> Result<(), ErrorBody> {
-        let bytes = serde_json::to_vec(self).map_err(|error| unavailable(&error))?;
-        disk::publish(path, &bytes, |_| Ok(())).map_err(|error| unavailable(&error))
-    }
-
-    fn expired(&self, now: u64) -> bool {
-        now > self.good_until_ms || now.saturating_add(SKEW_MS) < self.accepted_at_ms
-    }
-
-    fn accept_reply(&self) -> AcceptReply {
-        AcceptReply::new(self.plan_digest.clone(), self.good_until_ms)
-    }
-
-    fn matches_run(&self, seen: &update_runs::Seen) -> bool {
-        self.run_id.as_deref() == Some(&seen.run.run_id)
-            && seen.run.plan_digest.as_deref() == Some(&self.plan_digest)
-            && seen.run.extra.get("by").and_then(Value::as_str) == Some(&self.by)
-            && seen.run.extra.get("issued_at_ms").and_then(Value::as_str)
-                == Some(&self.issued_at_ms)
-    }
-}
-
 fn unavailable(error: &impl std::fmt::Display) -> ErrorBody {
     tracing::debug!(%error, "could not read or save update consent");
     refusal(UNAVAILABLE)
@@ -144,15 +95,26 @@ fn approver_keys<'a>(
     })
 }
 
-fn may_start(list: Option<&Approvers>, kept: &Kept) -> bool {
-    list.is_some_and(|list| {
-        list.computer == kept.computer
-            && approver_keys(list, &kept.by, &kept.pairing_id)
-                .any(|(id, _)| id == &kept.signing_key)
-    })
+struct Issued {
+    text: String,
+    ms: u64,
 }
 
-fn signed(request: &AcceptRequest, list: &Approvers, now: u64) -> Result<Kept, ErrorBody> {
+fn decimal_ms(text: &str) -> Option<u64> {
+    text.bytes()
+        .all(|byte| byte.is_ascii_digit())
+        .then(|| text.parse().ok())
+        .flatten()
+}
+
+fn is_device_fingerprint(text: &str) -> bool {
+    text.len() == 32
+        && text
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn signed(request: &AcceptRequest, list: &Approvers) -> Result<(Signer, Issued), ErrorBody> {
     let mut keys = approver_keys(list, &request.device, &request.pairing_id).peekable();
     if keys.peek().is_none() {
         return Err(refusal(NOT_APPROVER));
@@ -172,34 +134,39 @@ fn signed(request: &AcceptRequest, list: &Approvers, now: u64) -> Result<Kept, E
         &request.device,
         None,
     );
-    let signing_key = keys
+    let signer = keys
         .find_map(|(id, key)| {
-            let key = key.parse()?;
-            (key.fingerprint() == *id
-                && update::verify_approval(&statement, &signature, &asked, &key).is_ok())
-            .then(|| id.clone())
+            let parsed = key.parse()?;
+            (parsed.fingerprint() == *id
+                && update::verify_approval(&statement, &signature, &asked, &parsed).is_ok())
+            .then(|| {
+                let (since_ms, enrollment) = key.approval_epoch();
+                Signer {
+                    key: id.clone(),
+                    since_ms,
+                    enrollment: enrollment.map(str::to_owned),
+                }
+            })
         })
         .ok_or_else(|| refusal(BAD_APPROVAL))?;
-    let fields: Value = serde_json::from_slice(&statement).map_err(|_| refusal(BAD_APPROVAL))?;
-    let issued_at_ms = fields["issued_at_ms"]
+    Ok((signer, signed_time(&statement)?))
+}
+
+fn issued_from(request: &AcceptRequest) -> Result<Issued, ErrorBody> {
+    let bytes = URL_SAFE_NO_PAD
+        .decode(&request.approval.statement)
+        .map_err(|_| refusal(BAD_APPROVAL))?;
+    signed_time(&bytes)
+}
+
+fn signed_time(statement: &[u8]) -> Result<Issued, ErrorBody> {
+    let fields: Value = serde_json::from_slice(statement).map_err(|_| refusal(BAD_APPROVAL))?;
+    let text = fields["issued_at_ms"]
         .as_str()
         .ok_or_else(|| refusal(BAD_APPROVAL))?
         .to_owned();
-    Ok(Kept {
-        plan_digest: request.plan_digest.clone(),
-        by: request.device.clone(),
-        pairing_id: request.pairing_id.clone(),
-        signing_key,
-        computer: list.computer.clone(),
-        issued_at_ms,
-        accepted_at_ms: now,
-        good_until_ms: now.saturating_add(KEEP_MS),
-        statement_digest: format!("{:x}", Sha256::digest(statement)),
-        previous_run: None,
-        run_id: None,
-        withdrawn: false,
-        stale: false,
-    })
+    let ms = decimal_ms(&text).ok_or_else(|| refusal(BAD_APPROVAL))?;
+    Ok(Issued { text, ms })
 }
 
 fn decode<T: DeserializeOwned>(frame: &Frame) -> Result<T, ErrorBody> {
@@ -236,14 +203,24 @@ fn check_eligible(handler: &ControlHandler, status: &UpdatesStatus) -> Result<()
     }
 }
 
-pub(crate) fn invalidate_plan(path: &Path, plan_digest: Option<&str>) -> Result<(), ErrorBody> {
-    if let Some(mut kept) =
-        Kept::read(path)?.filter(|kept| !kept.stale && plan_digest != Some(&kept.plan_digest))
-    {
-        // Keep the receipt for idempotent accept/start replies, but never let
-        // a plan that went away grant permission if it comes back later.
-        kept.stale = true;
-        kept.save(path)?;
+pub(crate) fn invalidate_plan(
+    path: &Path,
+    plan_digest: Option<&str>,
+    apply: Option<&Value>,
+    install: Option<&Path>,
+) -> Result<(), ErrorBody> {
+    let now = crate::clock::wall_now_ms();
+    let mut record = Record::load(path, now)?;
+    let runs = install.and_then(|install| update_runs::ids(install).ok());
+    let pruned = record.prune(now, runs.as_deref());
+    let started = apply.is_some_and(|run| record.observe_run(run));
+    let ended = apply
+        .and_then(|run| {
+            Some(record.end_for_run(run["run_id"].as_str()?, run["plan_digest"].is_string()))
+        })
+        .unwrap_or(false);
+    if record.retire_plans(plan_digest) || ended || started || pruned {
+        record.save(path)?;
     }
     Ok(())
 }
@@ -257,23 +234,43 @@ impl ControlHandler {
             .map_err(|_| refusal(UNAVAILABLE))
     }
 
-    /// The approval that waits here, and the time that was signed, as its text.
-    pub(super) fn kept_update(&self, status: &UpdatesStatus) -> Option<(AcceptedUpdate, String)> {
-        let kept = Kept::read(&self.consent_path().ok()?).ok()??;
-        if kept.stale
-            || kept.withdrawn
-            || kept.expired(crate::clock::wall_now_ms())
-            || latest(status) != kept.previous_run.as_deref()
-            || plan(status) != Some(&kept.plan_digest)
-        {
-            return None;
-        }
-        let update = AcceptedUpdate {
-            plan_digest: kept.plan_digest,
-            by: kept.by,
-            good_until_ms: kept.good_until_ms,
+    pub(super) fn supports_update_consent(&self) -> bool {
+        self.updates.consent_record().is_some() && self.updates.install_root().is_some()
+    }
+
+    /// Only show approvals that still authorize the current plan; the record is ordered by device.
+    pub(super) fn kept_updates(&self, status: &UpdatesStatus) -> Vec<Value> {
+        let Some((list, record)) = (|| {
+            let list = self.config_runtime.as_ref()?.read_approvers()?;
+            let record = Record::read_only(&self.consent_path().ok()?)?;
+            Some((list, record))
+        })() else {
+            return Vec::new();
         };
-        Some((update, kept.issued_at_ms))
+        let now = crate::clock::wall_now_ms();
+        record
+            .devices
+            .iter()
+            .filter_map(|(device, entry)| {
+                let kept = entry.kept.as_ref()?;
+                if kept.request.device != *device
+                    || kept.stale
+                    || latest(status) != kept.previous_run.as_deref()
+                    || plan(status) != Some(&kept.request.plan_digest)
+                {
+                    return None;
+                }
+                let issued = kept.verify(&list).ok()?;
+                (!kept.expired(now, issued.ms)).then(|| {
+                    json!({
+                        "by": device,
+                        "plan_digest": kept.request.plan_digest,
+                        "good_until_ms": kept.good_until_ms(issued.ms),
+                        "issued_at_ms": issued.text,
+                    })
+                })
+            })
+            .collect()
     }
 
     pub(super) async fn handle_update_consent(
@@ -310,82 +307,212 @@ impl ControlHandler {
             return Err(refusal(SENDER));
         }
         let path = self.consent_path()?;
-        let kept = Kept::read(&path)?;
         let now = crate::clock::wall_now_ms();
-        let approvers = || {
-            self.config_runtime
-                .as_ref()
-                .and_then(|owner| owner.read_approvers())
-        };
+        let mut record = Record::load(&path, now)?;
+        let runs = self
+            .updates
+            .install_root()
+            .map(update_runs::ids)
+            .transpose()
+            .map_err(|error| unavailable(&error))?;
+        let pruned = record.prune(now, runs.as_deref());
+        let started = status
+            .apply
+            .as_ref()
+            .is_some_and(|run| record.observe_run(run));
+        let ended = status
+            .apply
+            .as_ref()
+            .and_then(|run| {
+                Some(record.end_for_run(run["run_id"].as_str()?, run["plan_digest"].is_string()))
+            })
+            .unwrap_or(false);
+        if pruned || ended || started {
+            record.save(&path)?;
+        }
+        let list = self
+            .config_runtime
+            .as_ref()
+            .and_then(|owner| owner.read_approvers());
         match op {
             ACCEPT_OP => {
-                let request = decode(frame)?;
-                let list = approvers().ok_or_else(|| refusal(NOT_APPROVER))?;
-                let mut next = signed(&request, &list, now)?;
-                if let Some(kept) = &kept {
-                    if next.statement_digest == kept.statement_digest {
-                        return Ok(json!(kept.accept_reply()));
-                    }
-                }
-                let issued = next
-                    .issued_at_ms
-                    .parse::<u64>()
-                    .map_err(|_| refusal(BAD_APPROVAL))?;
-                if issued > now.saturating_add(SKEW_MS) {
+                let request: AcceptRequest = decode(frame)?;
+                let list = list.ok_or_else(|| refusal(NOT_APPROVER))?;
+                let (signer, issued) = signed(&request, &list)?;
+                if issued.ms > now.saturating_add(SKEW_MS) {
                     return Err(refusal(CLOCKS));
                 }
-                // An earlier yes of the same device can't take the place of its
-                // later one. The clocks of two devices say nothing about order.
-                if issued < now.saturating_sub(FRESH_MS + SKEW_MS)
-                    || kept.as_ref().is_some_and(|kept| {
-                        !kept.expired(now)
-                            && kept.by == next.by
-                            && kept
-                                .issued_at_ms
-                                .parse::<u64>()
-                                .is_ok_and(|prior| issued <= prior)
-                    })
+                if let Some(device) = record.devices.get(&request.device) {
+                    if let Some(kept) = device.kept.as_ref().filter(|kept| {
+                        kept.request.device == request.device
+                            && kept.request.pairing_id == request.pairing_id
+                            && kept.request.plan_digest == request.plan_digest
+                            && kept.request.approval.statement == request.approval.statement
+                            && kept.signer == signer
+                            && !kept.expired(now, issued.ms)
+                            && kept.verify(&list).is_ok()
+                    }) {
+                        if kept.stale || plan(&status) != Some(&request.plan_digest) {
+                            return Err(refusal(STALE));
+                        }
+                        check_eligible(self, &status)?;
+                        return Ok(json!(AcceptReply::new(
+                            request.plan_digest,
+                            kept.good_until_ms(issued.ms)
+                        )));
+                    }
+                    if device
+                        .highest_issued_at_ms
+                        .is_some_and(|prior| issued.ms <= prior)
+                    {
+                        return Err(refusal(EXPIRED));
+                    }
+                }
+                if issued.ms < now.saturating_sub(FRESH_MS + SKEW_MS)
+                    || record.predates_record(issued.ms)
                 {
                     return Err(refusal(EXPIRED));
                 }
+                if !self.supports_update_consent() {
+                    return Err(refusal(UNAVAILABLE));
+                }
                 check_eligible(self, &status)?;
-                if plan(&status) != Some(&next.plan_digest) {
+                if plan(&status) != Some(&request.plan_digest) {
                     return Err(refusal(STALE));
                 }
-                next.previous_run = latest(&status).map(str::to_owned);
-                next.save(&path)?;
-                Ok(json!(next.accept_reply()))
+                record.retire_unlisted(&list);
+                record.make_room_for(&request.device)?;
+                if record.predates_record(issued.ms) {
+                    return Err(refusal(EXPIRED));
+                }
+                let device = record.device_mut(&request.device)?;
+                let reply = AcceptReply::new(
+                    request.plan_digest.clone(),
+                    issued.ms.min(now).saturating_add(KEEP_MS),
+                );
+                device.highest_issued_at_ms = Some(issued.ms);
+                device.kept = Some(Kept {
+                    request,
+                    signer,
+                    accepted_at_ms: now,
+                    previous_run: latest(&status).map(str::to_owned),
+                    run_id: None,
+                    stale: false,
+                });
+                record.save(&path)?;
+                Ok(json!(reply))
             }
             START_OP => {
                 let request: StartRequest = decode(frame)?;
-                let kept = kept
-                    .filter(|kept| {
-                        kept.by == request.device && kept.pairing_id == request.pairing_id
-                    })
+                let list = list.ok_or_else(|| refusal(NOT_ACCEPTED))?;
+                let device = record
+                    .devices
+                    .get(&request.device)
                     .ok_or_else(|| refusal(NOT_ACCEPTED))?;
-                if !may_start(approvers().as_deref(), &kept) {
-                    return Err(refusal(NOT_ACCEPTED));
+                let matches_party = |kept: &Kept| {
+                    kept.request.device == request.device
+                        && kept.request.pairing_id == request.pairing_id
+                };
+                let kept = device.kept.as_ref().filter(|kept| matches_party(kept));
+                for started in [device.pending.as_ref(), device.last_started.as_ref()]
+                    .into_iter()
+                    .flatten()
+                {
+                    let same_approval =
+                        kept.is_none_or(|kept| kept.request == started.approval.request);
+                    if same_approval
+                        && matches_party(&started.approval)
+                        && request.plan_digest == started.approval.request.plan_digest
+                        && started.approval.verify(&list).is_ok()
+                        && update_runs::is_run_id(&started.run_id)
+                    {
+                        if let Some(root) = self.updates.install_root() {
+                            if update_runs::read(root, &started.run_id)
+                                .map_err(|error| unavailable(&error))?
+                                .is_some_and(|seen| started.matches_seen(&seen))
+                            {
+                                return Ok(json!(StartReply::new(
+                                    started.run_id.clone(),
+                                    request.plan_digest
+                                )));
+                            }
+                        }
+                    }
                 }
-                if request.plan_digest != kept.plan_digest {
+                let Some(kept) = kept.cloned() else {
+                    if status
+                        .apply
+                        .as_ref()
+                        .is_some_and(|run| run["state"] == "running")
+                    {
+                        check_eligible(self, &status)?;
+                    }
+                    return Err(refusal(NOT_ACCEPTED));
+                };
+                if request.plan_digest != kept.request.plan_digest {
                     return Err(refusal(STALE));
                 }
-                self.start_kept(connection, &path, kept, &status, now)
+                let issued = kept.verify(&list).map_err(|error| {
+                    if error.code == NOT_APPROVER.0 {
+                        refusal(NOT_ACCEPTED)
+                    } else {
+                        error
+                    }
+                })?;
+                if kept.expired(now, issued.ms) {
+                    return Err(refusal(EXPIRED));
+                }
+                self.start_kept(connection, &path, &mut record, kept, &status, issued)
                     .await
                     .map(|reply| json!(reply))
             }
             WITHDRAW_OP => {
                 let request: WithdrawRequest = decode(frame)?;
-                if let Some(mut kept) = kept.filter(|kept| {
-                    !kept.withdrawn
-                        && kept.by == request.device
-                        && kept.plan_digest == request.plan_digest
-                }) {
-                    // Remember a withdrawn statement until the next acceptance so
-                    // that replaying its signed bytes can't reinstate permission.
-                    kept.withdrawn = true;
-                    kept.save(&path)?;
+                let issued = request
+                    .issued_at_ms
+                    .as_deref()
+                    .map(|text| decimal_ms(text).ok_or_else(|| refusal(BAD_REQUEST)))
+                    .transpose()?;
+                if issued.is_some_and(|issued| issued > now.saturating_add(SKEW_MS)) {
+                    return Err(refusal(CLOCKS));
                 }
-                Ok(json!(WithdrawReply::default()))
+                let mut changed = false;
+                if let Some(issued) = issued.filter(|issued| {
+                    is_device_fingerprint(&request.device)
+                        && *issued >= now.saturating_sub(FRESH_MS + SKEW_MS)
+                        && !record.predates_record(*issued)
+                }) {
+                    if let Some(list) = &list {
+                        record.retire_unlisted(list);
+                    }
+                    record.make_room_for(&request.device)?;
+                    let device = record.device_mut(&request.device)?;
+                    if device
+                        .highest_issued_at_ms
+                        .is_none_or(|prior| prior < issued)
+                    {
+                        device.highest_issued_at_ms = Some(issued);
+                        changed = true;
+                    }
+                }
+                if let Some(device) = record.devices.get_mut(&request.device) {
+                    if device.kept.as_ref().is_some_and(|kept| {
+                        if let Some(issued) = issued {
+                            // The retained approval is the device's last accepted statement;
+                            // use its signed time, not the watermark just raised by a withdrawal.
+                            issued_from(&kept.request).is_ok_and(|previous| previous.ms <= issued)
+                        } else {
+                            kept.request.plan_digest == request.plan_digest
+                        }
+                    }) {
+                        device.kept = None;
+                        changed = true;
+                    }
+                }
+                if changed {
+                    record.save(&path)?;
+                }
+                Ok(json!(WithdrawReply::new(changed)))
             }
             _ => Err(refusal(BAD_REQUEST)),
         }
@@ -395,33 +522,15 @@ impl ControlHandler {
         &self,
         connection: ConnectionId,
         path: &Path,
+        record: &mut Record,
         mut kept: Kept,
         status: &UpdatesStatus,
-        now: u64,
+        issued: Issued,
     ) -> Result<StartReply, ErrorBody> {
         let root = self
             .updates
             .install_root()
             .ok_or_else(|| refusal(NOT_STARTED))?;
-        let reply = |id: &str| StartReply::new(id.to_owned(), kept.plan_digest.clone());
-        if let Some(id) = kept
-            .run_id
-            .as_deref()
-            .filter(|id| update_runs::is_run_id(id))
-        {
-            if update_runs::read(root, id)
-                .map_err(|error| unavailable(&error))?
-                .is_some_and(|seen| kept.matches_run(&seen))
-            {
-                return Ok(reply(id));
-            }
-        }
-        if kept.withdrawn {
-            return Err(refusal(NOT_ACCEPTED));
-        }
-        if kept.expired(now) {
-            return Err(refusal(EXPIRED));
-        }
         if latest(status) != kept.previous_run.as_deref()
             && latest(status) != kept.run_id.as_deref()
         {
@@ -434,7 +543,7 @@ impl ControlHandler {
             }
             return Err(refusal(NOT_ACCEPTED));
         }
-        if kept.stale || plan(status) != Some(&kept.plan_digest) {
+        if kept.stale || plan(status) != Some(&kept.request.plan_digest) {
             return Err(refusal(STALE));
         }
         // An empty journal for this intent may be left by a crash before its
@@ -457,26 +566,23 @@ impl ControlHandler {
         if !self.approver_sender_allowed(connection) {
             return Err(refusal(SENDER));
         }
-        if !may_start(
-            self.config_runtime
-                .as_ref()
-                .and_then(|owner| owner.read_approvers())
-                .as_deref(),
-            &kept,
-        ) {
-            return Err(refusal(NOT_ACCEPTED));
-        }
         let id = match &kept.run_id {
             Some(id) if update_runs::is_run_id(id) => id.clone(),
             Some(_) => return Err(refusal(UNAVAILABLE)),
-            None => {
-                let id = update_runs::next_id(kept.previous_run.as_deref(), chrono::Utc::now())
-                    .map_err(|error| unavailable(&error))?;
-                kept.run_id = Some(id.clone());
-                kept.save(path)?;
-                id
-            }
+            None => update_runs::next_id(kept.previous_run.as_deref(), chrono::Utc::now())
+                .map_err(|error| unavailable(&error))?,
         };
+        kept.run_id = Some(id.clone());
+        let started = Started {
+            run_id: id.clone(),
+            approval: kept.clone(),
+        };
+        // Reserve the id before handing it to the worker. If the service is
+        // replaced by the update, the restarted service can still recognize it.
+        let device = record.device_mut(&kept.request.device)?;
+        device.kept = Some(kept.clone());
+        device.pending = Some(started.clone());
+        record.save(path)?;
         let mut args = Vec::new();
         if let Some(path) = self.updates.connection_file() {
             args.extend([OsString::from("--subc"), path.into()]);
@@ -485,30 +591,57 @@ impl ControlHandler {
             [
                 "upgrade",
                 "--plan",
-                &kept.plan_digest,
+                &kept.request.plan_digest,
                 "--backup",
                 update_runs::UNATTENDED_WORKER,
                 &id,
-                &kept.by,
-                &kept.issued_at_ms,
+                &kept.request.device,
+                &issued.text,
                 kept.previous_run.as_deref().unwrap_or("-"),
             ]
             .map(OsString::from),
         );
-        let pid = launch::detached(program, args).await.map_err(|error| {
-            tracing::warn!(%error, "could not detach the update worker");
-            refusal(NOT_DETACHED)
-        })?;
+        let pid = match launch::detached(program, args).await {
+            Ok(pid) => pid,
+            Err(error) => {
+                tracing::warn!(%error, "could not detach the update worker");
+                if record.end_launch(&kept.request.device, &id, false) {
+                    record.save(path)?;
+                }
+                return Err(refusal(NOT_DETACHED));
+            }
+        };
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
         loop {
             if update_runs::read(root, &id)
                 .map_err(|error| unavailable(&error))?
-                .is_some_and(|seen| kept.matches_run(&seen))
+                .is_some_and(|seen| started.matches_seen(&seen))
             {
-                return Ok(StartReply::new(id, kept.plan_digest));
+                let started = record.end_launch(&kept.request.device, &id, true);
+                if record.end_for_run(&id, true) || started {
+                    record.save(path)?;
+                }
+                return Ok(StartReply::new(id, kept.request.plan_digest));
             }
             use subc_os::process_identity::{liveness, Liveness};
-            if liveness(pid, None) == Liveness::Dead || tokio::time::Instant::now() >= deadline {
+            let dead = liveness(pid, None) == Liveness::Dead;
+            if dead || tokio::time::Instant::now() >= deadline {
+                // The worker may have written its first line between the read
+                // and the liveness check. Check once more before retiring the intent.
+                if dead {
+                    let wrote = update_runs::read(root, &id)
+                        .map_err(|error| unavailable(&error))?
+                        .is_some_and(|seen| started.matches_seen(&seen));
+                    let changed = record.end_launch(&kept.request.device, &id, wrote);
+                    if wrote {
+                        record.end_for_run(&id, true);
+                        record.save(path)?;
+                        return Ok(StartReply::new(id, kept.request.plan_digest));
+                    }
+                    if changed {
+                        record.save(path)?;
+                    }
+                }
                 let fresh = self.updates.status_with_current_run(false).await.status;
                 if latest(&fresh) != Some(id.as_str()) {
                     check_eligible(self, &fresh)?;

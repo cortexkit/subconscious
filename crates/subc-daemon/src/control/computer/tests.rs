@@ -50,7 +50,7 @@ fn snapshot(
     asks: bool,
     parts: Vec<subc_control::computer::ComputerPart>,
 ) -> Value {
-    encode_snapshot(snapshot_facts(status, asks, parts), None).unwrap()
+    encode_snapshot(snapshot_facts(status, asks, parts), Vec::new()).unwrap()
 }
 
 fn snapshot_facts(
@@ -234,7 +234,7 @@ fn computer_read_vectors() {
     opening.cortexkit.cpu_last_hour = Some(CpuLastHour::new(8_200, 3_600_000));
     opening.parts[0].resources = reading(73_400_320, 79_000, 13_500);
     opening.parts[0].cpu_last_hour = Some(CpuLastHour::new(53_000, 3_600_000));
-    let opening = encode_snapshot(opening, None).unwrap();
+    let opening = encode_snapshot(opening, Vec::new()).unwrap();
     let changed = snapshot(&ready, false, vec![degraded, stopped]);
     let updating = snapshot(&running, false, vec![healthy()]);
     assert_eq!(opening["update_from_here"]["code"], "nothing_to_update");
@@ -266,13 +266,12 @@ fn computer_read_vectors() {
 
     let by = "ab".repeat(16);
     let issued_at_ms = "1798816200000";
-    let mut accepted = snapshot_facts(&ready, false, vec![healthy()]);
-    accepted.update_from_here.accepted = Some(subc_control::computer::AcceptedUpdate {
-        plan_digest: ready.report.as_ref().unwrap().plan_digest.clone().unwrap(),
-        good_until_ms: 1798823400000,
-        by: by.clone(),
-    });
-    let accepted = encode_snapshot(accepted, Some(issued_at_ms)).unwrap();
+    let accepted = encode_snapshot(snapshot_facts(&ready, false, vec![healthy()]), vec![
+        json!({"plan_digest": ready.report.as_ref().unwrap().plan_digest, "good_until_ms": 1798823400000_u64,
+            "by": by, "issued_at_ms": issued_at_ms}),
+        json!({"plan_digest": ready.report.as_ref().unwrap().plan_digest, "good_until_ms": 1798823401000_u64,
+            "by": "cd".repeat(16), "issued_at_ms": "1798816201000"}),
+    ]).unwrap();
     let remote = |mut status: UpdatesStatus| {
         let apply = status.apply.as_mut().unwrap();
         apply["by"] = json!(by);
@@ -314,7 +313,7 @@ fn computer_read_vectors() {
     let read_frame = read_body(opening.clone());
     let frames = json!([event(&opening), event(&changed), event(&updating)]);
     let scenarios = json!({"healthy":opening, "degraded_stopped_and_update_waiting":changed, "update_running":updating, "update_ended_with_a_worse_part":ended,
-        "update_accepted":accepted, "remote_run_running":remotely_running, "remote_run_finished":remotely_finished, "remote_run_failed":remotely_failed,
+        "two_approvals_before_start":accepted, "after_two_approvals_one_run_starts":remotely_running, "remote_run_finished":remotely_finished, "remote_run_failed":remotely_failed,
         "asks_there":locked, "unfinished":unfinished, "not_checked_yet":not_checked,
         "wire_read_reply":read_frame, "wire_watch_events":frames});
 

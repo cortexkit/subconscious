@@ -853,6 +853,35 @@ impl UpdateRun {
     }
 }
 
+/// Remove journals with impossible names from the current installation, if present.
+pub fn clean_invalid_ids() -> Result<(), String> {
+    let Ok(root) = super::upgrade::load_current_inventory_root() else {
+        return Ok(());
+    };
+    records::clean_invalid_ids(&root).map_err(|error| at(&records::folder(&root), error))
+}
+
+#[test]
+fn ck_upgrade_can_start_past_planted_future_journals() {
+    let scratch = cortexkit_test_support::ScratchDir::new("ck-upgrade-future-journals");
+    let root = scratch.path();
+    std::fs::create_dir(records::folder(root)).unwrap();
+    let future = records::next_id(None, Utc::now() + chrono::TimeDelta::days(2)).unwrap();
+    let impossible = "99991331T160000Z-0000";
+    for id in [future.as_str(), impossible] {
+        std::fs::write(records::file(root, id), b"").unwrap();
+    }
+    let id = records::next_id(None, Utc::now()).unwrap();
+    let run = UpdateRun::begin_unattended(root, &id, None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(run.id(), id);
+    records::clean_invalid_ids(root).unwrap();
+    assert_eq!(records::ids(root).unwrap(), [id]);
+    assert!(!records::file(root, &future).exists());
+    assert!(!records::file(root, impossible).exists());
+}
+
 impl State {
     fn write(&mut self, kind: &str, mut fields: Value) -> bool {
         if self.ended {

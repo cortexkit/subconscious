@@ -1128,10 +1128,35 @@ impl ControlHandler {
             let projects = projects == Some(true) && runtime.project_settings_enabled();
             return self.handle_config_settings_watch(ctx, frame, runtime, modules, projects);
         }
+        let remote_update_policy = matches!(&request,
+            ConfigControlRequest::Show { module_id, project_id: None, through: None | Some(subc_control::config::ConfigThrough::User) }
+            if module_id == DAEMON_SETTINGS_MODULE
+        );
         let result = self
             .execute_config_request(ctx, &frame, runtime, request)
             .await;
         match result {
+            Ok(response @ ConfigControlResponse::Show { .. }) if remote_update_policy => {
+                let ConfigControlResponse::Show {
+                    effective,
+                    file_error,
+                    ..
+                } = &response
+                else {
+                    unreachable!("matched the settings answer");
+                };
+                let verdict =
+                    self.may_update_from_elsewhere(file_error.is_none().then_some(effective));
+                let mut wire = serde_json::to_value(&response).map_err(|error| {
+                    RouterError::backend(0, frame.header.corr, error.to_string())
+                })?;
+                wire[subc_protocol::update_consent::MAY_UPDATE_FROM_ELSEWHERE] = verdict.into();
+                Ok(vec![control_response_body_frame(
+                    &frame,
+                    &wire,
+                    "ConfigControlResponse",
+                )?])
+            }
             Ok(response) => Ok(vec![control_response_body_frame(
                 &frame,
                 &response,

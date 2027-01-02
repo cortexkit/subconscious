@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.40.34
+
+- Add the `update-consent/v1` capability and optional `issued_at_ms` on `updates.withdraw`, so a withdrawal can precede its approval.
+
 ## 0.40.33
 
 - Add the requests and replies for accepting, starting and withdrawing a paired device’s update approval.

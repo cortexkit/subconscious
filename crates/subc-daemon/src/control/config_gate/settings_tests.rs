@@ -13,6 +13,34 @@ fn request(body: Value) -> Frame {
     request_with_corr(body, 91)
 }
 
+#[tokio::test]
+async fn update_consent_config_show_returns_the_service_policy_for_remote_updates() {
+    let rig = SettingsRig::new();
+    let handler = handler(&rig);
+    let (ctx, _rx) = context();
+    let show = |handler: ControlHandler| {
+        let ctx = ctx.clone();
+        async move {
+            let result = handler
+                .handle_control_frame(
+                    &ctx,
+                    request(json!({"op":"config.show","module_id":"daemon","through":"user"})),
+                )
+                .await
+                .unwrap();
+            assert_eq!(result[0].header.ty, FrameType::Response);
+            serde_json::from_slice::<Value>(&result[0].body).unwrap()
+        }
+    };
+    let policy = subc_protocol::update_consent::MAY_UPDATE_FROM_ELSEWHERE;
+    assert_eq!(show(handler.clone()).await[policy], true);
+    assert_eq!(
+        show(handler.with_privileged_operator_prompt(PrivilegedOperatorPrompt::Enforce)).await
+            [policy],
+        false
+    );
+}
+
 fn request_with_corr(body: Value, corr: u64) -> Frame {
     Frame::build(
         FrameType::Request,

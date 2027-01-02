@@ -4,6 +4,9 @@
 
 - An Alfonso that isn't a released one and approves changed settings is told so (`person_only`, `app_not_released`), and the change goes on waiting. Until now it heard that the change waits, and the plan was dropped.
 - When you start a part again, its health no longer counts crashes from before the start. If the part keeps crashing, those new crashes still count.
+- Keep signed update approvals separately per device; recheck them at start, remember withdrawals received first, and retire approvals after key removal or any run. Recover unusable approval files without replaying old statements.
+- Advertise `update-consent/v1` on installations that can keep approvals, show usable approvals in `computer.read`, and attribute a run only to a matching service start. Share the effective remote-update policy with the worker.
+- Ignore invalid and far-future update journal names when finding the newest run.
 
 ## 0.84.13
 

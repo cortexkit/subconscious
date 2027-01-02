@@ -272,8 +272,14 @@ impl ControlHandler {
         let Some(runtime) = self.config_runtime.clone() else {
             return refuse(&frame, STORE_UNAVAILABLE);
         };
+        let consent = if matches!(&request, ApproverRequest::Decide { .. }) {
+            Some(self.updates.consent_lock.clone().lock_owned().await)
+        } else {
+            None
+        };
         let store = Arc::clone(&runtime);
         let result = tokio::task::spawn_blocking(move || {
+            let _consent = consent;
             store.update_approvers(|store| match request {
                 ApproverRequest::List {} => store.list_approvers(ApproverOp::List).map(|list| {
                     crate::config_store::approvers::ClientDecision {
@@ -352,9 +358,15 @@ impl ControlHandler {
         let Some(runtime) = self.config_runtime.clone() else {
             return refuse(&frame, STORE_UNAVAILABLE);
         };
+        let consent = if matches!(op, TAKE_OVER_OP | END_OP) {
+            Some(self.updates.consent_lock.clone().lock_owned().await)
+        } else {
+            None
+        };
         let op = op.to_owned();
         let handler = self.clone();
         tokio::task::spawn_blocking(move || {
+            let _consent = consent;
             if !handler.approver_sender_allowed(connection) {
                 return refuse(&frame, SENDER_NOT_ALLOWED);
             }
@@ -618,7 +630,9 @@ impl ControlHandler {
             .map_err(|busy| busy.body())?;
         let module = self.supervisor.get(ACCOUNT_BRIDGE);
         let handler = self.clone();
+        let consent = self.updates.consent_lock.clone().lock_owned().await;
         let started = tokio::task::spawn_blocking(move || {
+            let _consent = consent;
             let (started, revision) = runtime.update_approvers(|store| {
                 let Some((connection, computer)) =
                     handler.registry.approver_refused_computer(ACCOUNT_BRIDGE)

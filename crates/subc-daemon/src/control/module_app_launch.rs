@@ -66,6 +66,9 @@ impl ControlHandler {
         if self.config_runtime.is_some() {
             capabilities.push(subc_protocol::approver::LIST_START_ANEW_V1.to_owned());
         }
+        if self.supports_update_consent() {
+            capabilities.push(subc_protocol::update_consent::CONSENT_V1.to_owned());
+        }
         // Only a module can send this request, so clients aren't told about it.
         capabilities.push(subc_protocol::session::OPERATOR_CONFIRM_ANSWER_AT_CAPABILITY.to_owned());
         capabilities.push(subc_protocol::session::OPERATOR_CONFIRM_WORDS_CAPABILITY.to_owned());

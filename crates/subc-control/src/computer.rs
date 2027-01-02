@@ -77,7 +77,7 @@ pub struct UpdateFromHere {
     pub code: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sentence: Option<String>,
-    /// Added by a service that can retain an approval for this update plan.
+    /// Only sent by older services. Read `approvals` from the JSON for current services.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accepted: Option<AcceptedUpdate>,
 }

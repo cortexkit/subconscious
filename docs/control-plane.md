@@ -429,8 +429,11 @@ state, health, phase and refusal strings are allowed.
 `{possible: false, code, sentence}`. Codes are `nothing_to_update`,
 `update_running`, `asks_there`, `unfinished`, `not_checked_yet` and `no_room`
 (the check found that the backup wouldn't fit). The read does not check for
-updates. While an approval is kept, `accepted` adds `{plan_digest,
-good_until_ms, issued_at_ms, by}`; `issued_at_ms` is the text that was signed.
+updates. `approvals`, when present, lists the usable approvals in fingerprint
+order (`by`), one per device: `{plan_digest, good_until_ms, issued_at_ms, by}`.
+`issued_at_ms` is the text that was signed. Older services sent one `accepted`
+object instead. Starting any run ends all of the approvals, even if the run
+fails without changing the plan.
 Show the sentence for a new refusal code rather than assuming it allows an update.
 
 The first watch event is the current object. While at least one watch is open,
@@ -451,29 +454,39 @@ Only the current supervised Connected Devices registration can call these
 channel-0 operations. `device` is the fingerprint of the paired device's
 static key, and `pairing_id` comes from the current pairing, not from its
 request. Connected Devices still checks access before forwarding each call.
+Use these operations only when the module's `HELLO_ACK` lists
+`update-consent/v1` in `subc_capabilities`. Older services can list all three op
+names without providing the same approval guarantees.
 
 * `updates.accept`: `{device, pairing_id, plan_digest, approval: {statement,
   signature}}`. Both approval members use base64url without padding. The
   service verifies the `ck-update-consent/v1` statement with its own approver
-  list and checks the signed row for the computer. A repeat of the identical
-  statement returns the same `{accepted: true, plan_digest, good_until_ms}`.
-  A new approval must be at most ten minutes old. The two clocks may differ
-  by five minutes, and a device's later approval can't be replaced by its
-  earlier one. The computer must allow remote updates, and the plan must still
-  match. The computer keeps one approval for two hours. Sending the same statement
-  again always gets the same reply, without another check. So a reply to a repeated
-  statement doesn't promise a start: after the plan has changed, `updates.start`
-  answers `plan_stale`, and the app reads the computer again and asks the person anew.
+  list and checks the signed row for the computer. A new approval must be at
+  most ten minutes old, allowing five minutes of clock difference. Each device
+  can keep one approval; an earlier or equal signed time cannot replace its
+  latest acceptance or withdrawal. The computer must allow remote updates, and
+  the plan must still match. Repeating the identical, still usable approval
+  returns the same `{accepted: true, plan_digest, good_until_ms}`. The deadline
+  is two hours after the earlier of the signed time and the time of acceptance.
+  If the plan changed, read it again and ask the person anew.
 * `updates.start`: `{device, pairing_id, plan_digest}`. Starts the kept plan
   with a backup and replies `{run_id, plan_digest}` once its worker writes the
   first run record. The run is recorded before it downloads or stops anything.
   Repeating the start returns the same `run_id`, even after
-  the service restarts. The signer must still be on the approver list with the
-  same pairing. `updates.apply.by` is the device fingerprint and
-  `updates.apply.issued_at_ms` is the signed time as text; both are absent for
-  a locally started run.
-* `updates.withdraw`: `{device, plan_digest}`. Replies `{withdrawn: true}`
-  even if nothing matched; it never stops a run.
+  the service restarts. The service rechecks the exact signed statement against
+  its current list, for this computer, device, pairing and plan. Removing the
+  key ends its approval even if the key is allowed again. `updates.apply.by`
+  and `updates.apply.issued_at_ms` (the signed time as text) are shown only for
+  a run the service started with that approval.
+* `updates.withdraw`: `{device, plan_digest, issued_at_ms?}`. If provided,
+  `issued_at_ms` is a string of decimal digits, copied from the approval being
+  withdrawn. The computer remembers it for a device fingerprint of 32 lowercase
+  hexadecimal digits even if the device hasn't enrolled or the approval hasn't
+  arrived. It refuses a later delivery of the same or an earlier statement.
+  A newer approval is unaffected. Time more than five minutes ahead is `clocks_differ`.
+  Omit `issued_at_ms` to withdraw only a kept approval for that device and plan.
+  The reply is `{withdrawn: true}` when something was remembered or ended, and
+  `{withdrawn: false}` otherwise. It never stops a run.
 
 Replies carry the request's `op`. A refusal is a channel-0 error with a code
 and a sentence. An invalid signer or proof is `not_an_approver` or
@@ -487,6 +500,12 @@ computer could not start a worker that would survive replacing the service;
 no update started. A signed approval does not grant authorization for any
 other service operation. If the safety level is changed while an update runs,
 the computer can still ask; without an answer the update ends.
+
+For `config.show` of the daemon's effective user settings, the top-level
+`may_update_from_elsewhere` boolean describes the same policy the service uses:
+remote updates are not allowed with `confirm_module_control`, `routine_actions:
+prompt`, or enforced operator prompts, or when the service cannot read the
+settings. It is not a verdict about a particular plan or its approval.
 
 Send `{"op":"computer.notes","part":"example"}` for the cached notes of an
 update row by its id. The response carries `op: "computer.notes"`, `part`,

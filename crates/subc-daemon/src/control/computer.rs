@@ -135,9 +135,12 @@ impl ControlHandler {
                 .and_then(|(_, hour)| hour.clone());
         }
         let status = updates.status;
-        let mut update_from_here = self.update_from_here(&status);
-        let (accepted, issued_at_ms) = self.kept_update(&status).unzip();
-        update_from_here.accepted = accepted;
+        let update_from_here = self.update_from_here(&status);
+        let approvals = if update_from_here.possible {
+            self.kept_updates(&status)
+        } else {
+            Vec::new()
+        };
         let snapshot = ComputerSnapshot {
             schema: SCHEMA.into(),
             read_at_ms: crate::clock::wall_now_ms(),
@@ -160,18 +163,29 @@ impl ControlHandler {
             updates: project::updates(&status),
             update_from_here,
         };
-        Ok(encode_snapshot(snapshot, issued_at_ms.as_deref()))
+        Ok(encode_snapshot(snapshot, approvals))
     }
 
     pub(super) fn update_from_here(
         &self,
         status: &subc_control::UpdatesStatus,
     ) -> subc_control::computer::UpdateFromHere {
-        let asks = self.active_daemon_settings().is_some_and(|settings| {
-            settings.confirm_module_control || settings.routine_actions == RoutineActions::Prompt
-        }) || self.start_settings.get().privileged_operator_prompt
-            == PrivilegedOperatorPrompt::Enforce;
-        project::update_from_here(status, asks)
+        let settings = self
+            .config_runtime
+            .as_ref()
+            .and_then(|owner| owner.settings_for_remote_update());
+        project::update_from_here(status, !self.may_update_from_elsewhere(settings.as_ref()))
+    }
+
+    pub(super) fn may_update_from_elsewhere(&self, settings: Option<&Value>) -> bool {
+        self.start_settings.get().privileged_operator_prompt != PrivilegedOperatorPrompt::Enforce
+            && settings.is_some_and(|settings| {
+                settings["confirm_module_control"].as_bool() == Some(false)
+                    && matches!(
+                        settings["routine_actions"].as_str(),
+                        Some("no_prompt" | "app_only")
+                    )
+            })
     }
 }
 
@@ -184,14 +198,11 @@ fn platform() -> String {
     format!("{}-{arch}", std::env::consts::OS)
 }
 
-/// `issued_at_ms` belongs to an accepted update. It's only on the wire, because
-/// other programs build the published [`AcceptedUpdate`] with a literal.
-///
-/// [`AcceptedUpdate`]: subc_control::computer::AcceptedUpdate
-fn encode_snapshot(snapshot: ComputerSnapshot, issued_at_ms: Option<&str>) -> Option<Value> {
+/// Keep the new rows on the wire without breaking users of the public struct literal.
+fn encode_snapshot(snapshot: ComputerSnapshot, approvals: Vec<Value>) -> Option<Value> {
     let mut wire = serde_json::to_value(snapshot).ok()?;
-    if let Some(accepted) = wire.pointer_mut("/update_from_here/accepted") {
-        accepted["issued_at_ms"] = json!(issued_at_ms?);
+    if !approvals.is_empty() {
+        wire["update_from_here"]["approvals"] = Value::Array(approvals);
     }
     limit::fit(wire)
 }

@@ -226,8 +226,11 @@ pub(crate) async fn run(action: Action, connection: Option<PathBuf>) -> Result<(
 
 fn execute(action: Action, connection: Option<PathBuf>) -> Result<(), CkError> {
     if matches!(action, Action::CleanUp) {
+        let journals = subc_core::setup::update_run::clean_invalid_ids();
         // Unlike a record, this doesn't need an installation.
-        return Windows::clean_up(connection.as_deref()).map_err(CkError::Message);
+        return Windows::clean_up(connection.as_deref())
+            .and(journals)
+            .map_err(CkError::Message);
     }
     let windows = Windows::discover(connection.as_deref()).map_err(window_error)?;
     match action {

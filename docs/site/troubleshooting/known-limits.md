@@ -132,8 +132,6 @@ ck upgrade
 
 **A question about your main computer that you didn't ask for.** If a connected computer has a main computer of its own and yours has no Fonsos yet, Alfonso up to 0.6.0 can ask by itself on the page Computers: "Make … the hub for all your computers?" Press Cancel if you don't want that. Nothing changes then.
 
-**Joining a main computer in another network.** `ck hub join`, or Alfonso's page Computers, can say "Could not read the join report" again and again when the new computer reaches the main one only over the internet and your Fonsos have some history already. Nothing is lost. Put the new computer into the same network as the main one until it has joined. CortexKit 0.25.80 repairs it.
-
 **Joining two computers that were each used on their own.** From then on, the main computer's list of installed plugins, skills and personas counts for both, even when Alfonso says that nothing is deleted. Your Fonsos keep the persona that they have. A plugin that only the other computer had is gone, with its connection and your permissions for it. When you install it again on that computer, your sign-in is still there, and you choose again which Fonsos may use it. To hire new Fonsos with a persona that only the other computer had, install it again, too. With Agent Coordination 0.1.10 or older, such a Fonso became a Software Head: choose its persona again on its page.
 
 **Unpairing a phone.** The phone then says that it can't reach your computer. It doesn't say yet that you unpaired it. It has no access any more; to use it again, pair it anew.
@@ -174,9 +172,9 @@ ck upgrade
 
 **An approval that a Claude Code chat waits for.** It ends after about 28 hours, and the chat goes on without it. In the other programs it waits.
 
-**Finding words in documents.** Fonsos read PDF, Word, Excel, PowerPoint, EPUB and email. In a project with Git, a search through a folder leaves documents out, and it doesn't always say so. If a Fonso finds nothing, tell it which kind to search, for example "search the PDFs in this folder". Claude Code, Codex and Cursor can read documents through the Agent Foundational Toolkit, but can't find words in them yet. Both come with its version 0.88.0.
+**Finding words in documents.** In a project with Git, a search through the whole folder leaves documents out. The Fonso hears about them only when the search finds nothing at all. If you miss something, tell it which kind to search, for example "search the PDFs in this folder".
 
-**Scanned pages on a Mac.** When a Fonso reads a PDF on a Mac, scanned pages come back empty. PDFs with real text work, and so do scans on Windows and Linux. Agent Foundational Toolkit 0.90.0 repairs this.
+**More than 20,000 documents in one folder.** A Fonso finds words in the newest 20,000 only, and it says so. In such a folder, the first search can also end with an error; ask once more, or name a folder inside it. Agent Foundational Toolkit 0.92.0 raises the limit to 100,000 and repairs the error.
 
 **The first answer after you change how a Fonso replies, in OpenCode.** When you switch between answering while it works and answering at the end, the first answer after it can be missing from the chat, or an extra one appears. Ask once more; from the second message on it's right.
 
@@ -230,8 +228,8 @@ ck upgrade
 
 **A recovery file made on Windows before Credential Vault 0.7.0.** If you typed its password in a terminal, some characters may be missing from it, and then the file doesn't open. An update doesn't repair the file. Make a new one while your vault still opens: `ck auth recovery-key create --to <file>`.
 
-**Search by meaning without a graphics card.** The Local AI Engine reads your old chats once, in the background, before it can find them by meaning. Without a graphics card, that can take several hours for a large history. Searching itself is fast. Turning speech into text on the computer itself and the better order of results still need a graphics card.
+**Search by meaning without a graphics card.** The Local AI Engine reads your old chats once, in the background, before it can find them by meaning. Without a graphics card, that can take several hours for a large history. On a laptop it waits while you're on battery and goes on once it's plugged in; "Pause background work on battery" in the engine's settings turns that off. Searching itself is fast. Turning speech into text on the computer itself, reading tables on scanned pages, and the better order of results still need a graphics card.
 
-**Voice messages in a chat with many names, on AMD and other graphics cards without NVIDIA's software.** Each message can take about a second longer. The next version of the Local AI Engine repairs it.
+**Tables on scanned pages.** The Local AI Engine reads them on your own computer, and a mistake looks like real text. In our tests, about 1 in 100 numbers was wrong or missing, and on real scans with much on the page about 1 in 30. Check important amounts on the page itself.
 
 **Transcribing on a slow graphics chip.** On a slow graphics chip, for example the one inside an older AMD laptop processor, the Local AI Engine may not be able to transcribe recordings on the computer itself. Every try then ends with an error. Search isn't affected.

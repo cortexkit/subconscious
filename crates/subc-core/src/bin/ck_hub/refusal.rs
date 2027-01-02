@@ -208,7 +208,7 @@ pub(super) fn old_hub_unknown() -> Refusal {
 }
 
 /// Why Connected Devices didn't change the hub.
-pub(super) fn hub_change(error: &CallFailure, name: &Name) -> Refusal {
+pub(super) fn hub_change(error: &CallFailure) -> Refusal {
     let refusal = match error {
         CallFailure::Refused(refusal) => refusal,
         CallFailure::RouteRefused(_) => {

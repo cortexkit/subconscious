@@ -673,7 +673,7 @@ pub(super) async fn follow(
         front.hub_changed(matches!(error, CallFailure::NoReply));
         return Err(refused(
             switch_failure("Not joined", &error),
-            refusal::hub_change(&error, &name),
+            refusal::hub_change(&error),
         ));
     }
     let snapshot = snapshot.insert(ResultSnapshot {
@@ -700,7 +700,7 @@ pub(super) async fn follow(
                 Ok(()) => Stop::Stays,
                 Err(error) => refused(
                     switch_failure("Not joined", &error),
-                    refusal::hub_change(&error, &name),
+                    refusal::hub_change(&error),
                 ),
             });
         }

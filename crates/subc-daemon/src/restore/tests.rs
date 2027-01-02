@@ -1733,8 +1733,8 @@ fn the_question_tells_two_backups_of_one_name_apart() {
     };
     let (first, review) = question(1_735_689_600_000);
     assert_ne!(first, question(1_735_776_000_000).0);
-    assert!(first.starts_with("Bring back “Study” onto this computer from its backup of "));
-    assert!(first.contains(":00? 1 module comes back. Study leaves your account"));
+    assert!(first.starts_with("Bring back the backup of Study from "));
+    assert!(first.contains(":00, onto this computer? 1 part comes back. Study leaves your account"));
     assert!(
         first.contains("This is deleted here: 2 Fonsos, 1 profile."),
         "{first}"
@@ -1810,7 +1810,7 @@ fn restore_words_for_the_question_review_and_audit_use_only_confirmed_computer_f
     for (facts_reply, question_prefix, name) in [
         (
             RestoreSourceReply::new(false, Some(trusted), false),
-            format!("Bring back “Study” onto this computer from its backup of {when}?"),
+            format!("Bring back the backup of Study from {when}, onto this computer?"),
             Some("Study"),
         ),
         (

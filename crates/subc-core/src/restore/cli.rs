@@ -7,10 +7,13 @@ use std::{
 };
 
 use chrono::{DateTime, Local as LocalTime, Utc};
+use cortexkit_restore::plan::Plan;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
-use super::{backup, host::Local, minimum, one_line, plan, recovery_key, run_cli, Refusal};
+use super::{
+    backup, host::Local, minimum, one_line, part_names, plan, recovery_key, run_cli, Refusal,
+};
 
 enum Action {
     List { json: bool },
@@ -368,6 +371,9 @@ async fn run(
                 write_stdout(b"There is nothing in this backup to bring back here.\n")?;
                 return Ok(0);
             }
+            if let Some(line) = named_backup(&preview.plan, &source.name) {
+                write_stdout(line.as_bytes())?;
+            }
             return run_cli::begin(&host, before_asking, preview.plan, recovery).await;
         }
         Action::Run(_) | Action::Key(_) => unreachable!("these actions don't read the backup list"),
@@ -454,6 +460,21 @@ pub(super) fn date(ms: u64) -> String {
         )
 }
 
+/// The day and time as in the question that the service asks.
+fn spoken_date(ms: u64) -> String {
+    i64::try_from(ms)
+        .ok()
+        .and_then(DateTime::<Utc>::from_timestamp_millis)
+        .map_or_else(
+            || "an unknown day".into(),
+            |date| {
+                date.with_timezone(&LocalTime)
+                    .format("%-d %B %Y, %H:%M")
+                    .to_string()
+            },
+        )
+}
+
 pub(super) fn backup_day(ms: u64) -> Option<String> {
     let date = DateTime::<Utc>::from_timestamp_millis(i64::try_from(ms).ok()?)?;
     Some(
@@ -533,8 +554,29 @@ fn noun(what: &str, count: u64) -> &str {
     }
 }
 
-fn computer_name(name: &str) -> Option<String> {
-    (!name.is_empty()).then(|| format!("“{}”", one_line(name)))
+/// What the lost computer is called, or nothing. Without an entry in the account the name
+/// is only what the backup list says.
+fn shown_name(plan: &Plan, backup_name: &str) -> String {
+    let lost = plan.lost.as_ref().map_or("", |lost| lost.name.as_str());
+    let name = if !plan.removes_lost_computer() && lost.is_empty() {
+        backup::display_name(backup_name)
+    } else {
+        lost.to_owned()
+    };
+    one_line(&name)
+}
+
+/// The last line before the question. Nothing confirms the name in a backup, so the
+/// service's own question leaves it out. Somebody with two backups of one day still has to
+/// see which computer they say yes to.
+pub(super) fn named_backup(plan: &Plan, backup_name: &str) -> Option<String> {
+    let name = shown_name(plan, backup_name);
+    (!plan.this_computer && !name.is_empty()).then(|| {
+        format!(
+            "\nNext, confirm that the backup of {name} from {}, comes back onto this computer.\n",
+            spoken_date(plan.backup.made_at_ms)
+        )
+    })
 }
 
 fn remove_lost_first(name: &str) -> String {
@@ -575,25 +617,16 @@ pub(super) fn plan_text(
     backup_name: &str,
 ) -> String {
     let plan = &preview.plan;
-    let lost_name = plan.lost.as_ref().map_or("", |lost| lost.name.as_str());
-    let backup_name = backup::display_name(backup_name);
-    let shown_name = if !plan.removes_lost_computer() && lost_name.is_empty() {
-        &backup_name
-    } else {
-        lost_name
-    };
-    let name = computer_name(shown_name);
+    let name = shown_name(plan, backup_name);
+    let when = spoken_date(plan.backup.made_at_ms);
     let heading = if plan.this_computer {
-        "Bring back this computer".into()
-    } else if let Some(name) = &name {
-        format!("Bring back {name} onto this computer")
+        format!("Bring back this computer from its backup of {when}")
+    } else if name.is_empty() {
+        format!("Bring back the backup of {when}, onto this computer")
     } else {
-        "Bring back a backup onto this computer".into()
+        format!("Bring back the backup of {name} from {when}, onto this computer")
     };
-    let mut text = format!(
-        "{heading}\nBackup from {}. Nothing has changed.\n",
-        date(plan.backup.made_at_ms)
-    );
+    let mut text = format!("{heading}\nNothing has changed.\n");
     let _ = writeln!(text, "{}", subc_control::restore::SET_ASIDE_NOTICE);
     if let Some(ms) = prior_undo {
         let day = i64::try_from(ms)
@@ -610,17 +643,17 @@ pub(super) fn plan_text(
             let _ = writeln!(
                 text,
                 "{} leaves your account and can't read new backups.",
-                name.as_deref().unwrap_or("The old computer"),
+                if name.is_empty() {
+                    "The old computer"
+                } else {
+                    &name
+                },
             );
         } else {
-            let _ = writeln!(text, "{}", remove_lost_first(lost_name));
+            let _ = writeln!(text, "{}", remove_lost_first(&name));
         }
-    } else if !plan.this_computer && !shown_name.is_empty() {
-        let _ = writeln!(
-            text,
-            "{} isn't in your account any more.",
-            one_line(shown_name)
-        );
+    } else if !plan.this_computer && !name.is_empty() {
+        let _ = writeln!(text, "{name} isn't in your account any more.");
     } else if !plan.this_computer {
         text.push_str("Nobody knows which computer of your account this backup is from. Nothing leaves your account; you can remove the old computer under Computers.\n");
     } else {
@@ -656,8 +689,18 @@ pub(super) fn plan_text(
             text.push_str("    What the backup doesn't have stays as it is.\n");
         }
     }
-    for module in &preview.unknown {
-        let _ = writeln!(text, "\nCortexKit doesn't know how much room {} needs. If there isn't enough, that part stays as it is, and the others go on.", part(module));
+    let unknown = part_names(preview.unknown.iter().map(String::as_str));
+    match preview.unknown.len() {
+        0 => (),
+        1 => {
+            let _ = writeln!(text, "\nCortexKit doesn't know how much room {unknown} needs. If there isn't enough, that part stays as it is, and the others go on.");
+        }
+        _ => {
+            let _ = writeln!(
+                text,
+                "\nCortexKit doesn't know yet how much room these parts need: {unknown}."
+            );
+        }
     }
     if plan.space.iter().any(|row| row.at_least == Some(true)) && preview.unknown.is_empty() {
         text.push_str("\nCortexKit doesn't know how much room the total download needs.\n");

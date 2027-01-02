@@ -632,6 +632,7 @@ uses the reported date, name and account entry for the question, not the values
 from the plan. If the machine ID is confirmed but neither the facts nor the plan
 name an account entry, `plan.lost.name` may carry the backup list's display name.
 It is not used in the restore question and never identifies a computer to remove.
+`ck restore` shows the name itself, in its plan and right above the question.
 On a yes the service checks again before committing the plan, then replies
 `{run, plan_sha256}`. If the facts cannot be confirmed, the reply is
 `plan_not_confirmed` and no run is recorded. The

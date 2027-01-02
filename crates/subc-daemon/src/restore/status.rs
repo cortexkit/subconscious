@@ -195,7 +195,7 @@ impl Run {
                 step.as_ref().and_then(|step| step.module.as_ref()) == Some(*module)
             }).map(|module| format!("The restore command for {module} is still running. Nothing goes on until it ends.")),
             RestoreStatusState::Expired => Some("The restore expired.".into()),
-            RestoreStatusState::Partial => Some("Some modules weren't brought back.".into()),
+            RestoreStatusState::Partial => Some("Some parts didn't come back.".into()),
             RestoreStatusState::Stopped if self.changed_here() => {
                 Some("The restore stopped after making changes.".into())
             }

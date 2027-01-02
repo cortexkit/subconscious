@@ -106,14 +106,14 @@ pub(crate) fn validate_plan(
     if !missing.is_empty() {
         return Err(Refusal::new(
             "not_installed",
-            "The restore plan names modules that aren't installed.",
+            "The restore plan names parts that aren't installed.",
         )
         .with_detail(json!({"modules": missing})));
     }
     if !old.is_empty() {
         return Err(Refusal::new(
             "update_first",
-            "Update these modules before bringing the backup back.",
+            "Update these parts before bringing the backup back.",
         )
         .with_detail(json!({"modules": old})));
     }
@@ -266,7 +266,7 @@ fn backup_question(facts: &Facts) -> String {
     if facts.source.this_computer {
         format!("Bring back this computer from its backup of {when}?")
     } else if let Some(name) = lost_name(facts) {
-        format!("Bring back “{name}” onto this computer from its backup of {when}?")
+        format!("Bring back the backup of {name} from {when}, onto this computer?")
     } else {
         format!("Bring back the backup of {when}, onto this computer?")
     }
@@ -295,8 +295,8 @@ pub(crate) fn question(plan: &Plan, facts: &Facts, prior_undo: Option<u64>) -> S
     let mut question = backup_question(facts);
     question.push(' ');
     question += &match back {
-        1 => "1 module comes back.".into(),
-        _ => format!("{back} modules come back."),
+        1 => "1 part comes back.".into(),
+        _ => format!("{back} parts come back."),
     };
     if leaving(facts).is_some() {
         let name = lost_name(facts).unwrap_or("The old computer");

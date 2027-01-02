@@ -1131,8 +1131,17 @@ fn a_refusal_in_any_phase_leaves_that_module_as_it_was() {
             String::from_utf8_lossy(&refused.stderr)
         );
         if phase == "source" {
-            assert!(stdout.contains("could not verify the prepared backup files"));
+            assert!(stdout.contains(&format!(
+                "\n  {module}: CortexKit could not verify the prepared backup files"
+            )));
         }
+        // `mover` comes after `copier`. A refused first look at this computer ends it all.
+        assert_eq!(
+            stdout.contains("\n  Not tried because of that: mover.\n"),
+            module == "copier",
+            "{}: {stdout}",
+            rig.case
+        );
         rig.unflag(&flag);
         let run = rig.status().await;
         let left_out = |part: &str| {
@@ -1609,6 +1618,7 @@ async fn the_plan_names_the_lost_computer_and_the_restore_works_after_it_is_remo
     let questions = rig.questions();
     assert_eq!(questions.len(), 1);
     assert!(questions[0].starts_with("Bring back the backup of "));
+    assert!(questions[0].contains("? 4 parts come back."));
     assert!(!questions[0].contains("Study"));
     rig.see_through(false).await;
     assert_eq!(rig.files(), restored());
@@ -1620,11 +1630,32 @@ async fn restore_undo_names_the_backup_without_using_its_unconfirmed_name_in_the
     rig.backup_computer("22222222222222222222222222222222", '2');
     rig.start_service().await;
     rig.ready_for_restore().await;
-    assert!(rig.ck(&["--backup", BACKUP]).status.success());
+    let started = rig.ck(&["--backup", BACKUP]);
+    assert!(started.status.success());
     let status = rig.status().await;
     assert_eq!(status.lost.name, "Study");
     assert!(!status.lost_removed);
-    assert!(!rig.questions()[0].contains("Study"));
+    let question = &rig.questions()[0];
+    assert!(!question.contains("Study"));
+    // The terminal says the name instead, at the top of the plan and right above the question.
+    let when = question
+        .strip_prefix("Bring back the backup of ")
+        .and_then(|rest| rest.split_once(", onto this computer? "))
+        .unwrap()
+        .0;
+    let text = String::from_utf8_lossy(&started.stdout);
+    assert!(text.starts_with(&format!(
+        "Bring back the backup of Study from {when}, onto this computer\n"
+    )));
+    let (plan, _) = text
+        .split_once("CortexKit is bringing the backup back.")
+        .unwrap();
+    assert!(
+        plan.ends_with(&format!(
+            "\nNext, confirm that the backup of Study from {when}, comes back onto this computer.\n"
+        )),
+        "{text}"
+    );
     assert!(rig.ck(&["--undo", &status.run]).status.success());
     assert!(rig.questions()[1].starts_with("Take back the restore of “Study” from "));
 }
@@ -1959,7 +1990,7 @@ async fn restore_status_shows_empty_running_stopped_and_finished_without_changin
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     let stopped = check(&["--status"]);
-    assert!(stopped.contains("The test asked for this refusal."));
+    assert!(stopped.contains("  mover: The test asked for this refusal.\n"));
     assert!(!stopped.contains("fixture_refused"));
     assert!(stopped.contains(&format!("ck restore --continue {run}")));
     assert!(stopped.contains(&format!("ck restore --undo {run}")));

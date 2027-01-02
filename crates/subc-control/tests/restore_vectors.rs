@@ -337,7 +337,7 @@ fn status_samples() -> BTreeMap<&'static str, Value> {
             },
         ],
         causes: vec![],
-        summary: Some("Some modules weren't brought back.".into()),
+        summary: Some("Some parts didn't come back.".into()),
         step: None,
         ..stopped.clone()
     };

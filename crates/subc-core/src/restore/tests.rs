@@ -372,7 +372,7 @@ async fn restore_plan_orders_checks_and_accounts_for_each_disk() {
         bytes
     );
     let text = cli::plan_text(&preview, None, "");
-    assert!(text.contains("Bring back “Study” onto this computer"));
+    assert!(text.starts_with("Bring back the backup of Study from "));
     assert!(text.contains("Study is still in your account. Remove it before you start:"));
     assert!(text.contains("ck account devices remove 'Study'"));
     assert_eq!(
@@ -738,6 +738,68 @@ async fn restore_unknown_space_is_not_zero_or_a_false_refusal() {
     assert_eq!(wire["space"][0]["at_least"], true);
     assert_eq!(wire["space"][0]["needed_bytes"], 60);
     assert!(cli::plan_text(&preview, None, "").contains("doesn't know how much room"));
+}
+
+#[tokio::test]
+async fn restore_unknown_space_of_several_parts_is_one_line() {
+    let (source, inventory) = inputs();
+    let mut preview = plan::build(
+        &Computer::new(100),
+        COMPUTER,
+        source,
+        &inventory,
+        &programs(),
+    )
+    .await
+    .unwrap();
+    let mut shown = |modules: &[&str]| {
+        preview.unknown = modules.iter().map(|id| (*id).to_owned()).collect();
+        let text = cli::plan_text(&preview, None, "");
+        let lines = text.lines().filter(|line| line.contains("how much room"));
+        lines.map(str::to_owned).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        shown(&["wernicke", "cingulate", "occipital", "fusiform", "basal", "plexus", "aft", "broca"]),
+        ["CortexKit doesn't know yet how much room these parts need: Agent Foundational Toolkit, Approvals and 6 more."]
+    );
+    assert_eq!(
+        shown(&["occipital", "cingulate", "basal"]),
+        ["CortexKit doesn't know yet how much room these parts need: Approvals, Automations and Chat Views."]
+    );
+    assert_eq!(
+        shown(&["cingulate"]),
+        ["CortexKit doesn't know how much room Approvals needs. If there isn't enough, that part stays as it is, and the others go on."]
+    );
+}
+
+/// `ck restore` prints these descriptions to the person as they are. The ones that it
+/// adds to the list of what is left to do tell the reader what to do.
+#[test]
+fn restore_speaks_of_parts_and_to_the_reader() {
+    let about = |code: &str| {
+        crate::causes::restore::DEFINITIONS
+            .iter()
+            .find(|row| row.code == code)
+            .unwrap()
+            .about
+    };
+    for row in crate::causes::restore::DEFINITIONS {
+        assert!(!row.about.contains("module"), "{}", row.about);
+    }
+    assert_eq!(
+        about("look_at_permissions"),
+        "Look at the permissions on this computer, and give the ones again that you still want: open Permissions in Alfonso."
+    );
+    for code in [
+        "pair_phone",
+        "remove_lost_computer",
+        "new_recovery_key",
+        "look_at_permissions",
+        "download_models",
+        "delete_last_backup",
+    ] {
+        assert!(!about(code).contains("person"), "{}", about(code));
+    }
 }
 
 #[test]

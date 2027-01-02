@@ -1712,7 +1712,7 @@ async fn an_old_backup_part_blocks_a_new_plan_but_not_undo() {
     let done = rig.status().await;
     assert_eq!(rig.files(), restored());
 
-    rig.flag("version-engram", "0.1.99");
+    rig.flag("version-engram", "0.1.11");
     let client = rig.service().await;
     client.supervisor_restart("engram", None).await.unwrap();
     let deadline = Instant::now() + LIMIT;
@@ -1721,7 +1721,7 @@ async fn an_old_backup_part_blocks_a_new_plan_but_not_undo() {
         if catalog
             .modules
             .iter()
-            .any(|row| row.ready && row.module_version.as_deref() == Some("0.1.99"))
+            .any(|row| row.ready && row.module_version.as_deref() == Some("0.1.11"))
         {
             break;
         }

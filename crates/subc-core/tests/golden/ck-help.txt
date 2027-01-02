@@ -18,6 +18,7 @@ commands:
   daemon           inspect, triage, lint, or upgrade the CortexKit service
   hub              show or change your main computer
   machine          say which computer counts after CortexKit was copied, and show this computer's ID
+  backup           see, turn on or pause the cloud backup of this computer
   module           inspect and control supervised modules
   doctor           diagnose the stack, even when the CortexKit service is down
   setup            plan and apply the managed CortexKit installation

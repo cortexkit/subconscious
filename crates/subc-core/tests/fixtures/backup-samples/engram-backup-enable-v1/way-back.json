@@ -1,0 +1,41 @@
+{
+  "contract": "engram-backup-enable-v1",
+  "replies": {
+    "enable_keys_lost": {
+      "frame": "response",
+      "method": "engram.backup_enable",
+      "reply": {
+        "result": {
+          "setup": {
+            "state": "keys_lost"
+          }
+        }
+      },
+      "when": "The same on a computer that lost its keys."
+    },
+    "enable_removed": {
+      "frame": "response",
+      "method": "engram.backup_enable",
+      "reply": {
+        "result": {
+          "setup": {
+            "state": "removed"
+          }
+        }
+      },
+      "when": "An app asks a removed computer to turn backup on. The way back in is the join."
+    },
+    "enable_replacing": {
+      "frame": "error",
+      "method": "engram.backup_enable",
+      "reply": {
+        "code": "busy",
+        "detail": {
+          "message": "This computer is just getting its place in the backup back."
+        },
+        "message": "This computer is just getting its place in the backup back."
+      },
+      "when": "The computer is just getting its place in the backup back."
+    }
+  }
+}

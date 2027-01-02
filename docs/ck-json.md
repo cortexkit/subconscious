@@ -17,7 +17,7 @@ Every other built-in prints piped `ck` plain text: `health <module>`, `module
 status`, `module logs`, `module stderr`, `module terminals`, `module rescan`,
 `module release`, `module restart` (including `--swap`), `module stop`, `module
 start`, `routes`, `catalog`, `provenance`, `daemon`, `daemon triage`, `daemon
-lint`, `doctor`, `machine`, `machine show`, `machine adopt`, `quota`, `setup`, `upgrade`, `hub`,
+lint`, `doctor`, `machine`, `machine show`, `machine adopt`, `backup`, `quota`, `setup`, `upgrade`, `hub`,
 `stack`, `mcp`, help and version. These are not covered by the
 three-table formatting guarantees.
 Under ckni, setup refuses where ck would ask, and
@@ -88,6 +88,9 @@ writes the doctor stream described below.
 | `machine replaces-old` | no JSON form |
 | `machine use-again` | no JSON form |
 | `machine keep-both` | no JSON form |
+| `backup on` | no JSON form |
+| `backup off` | no JSON form |
+| `backup now` | no JSON form |
 | `help` | no JSON form |
 | `version` | no JSON form |
 
@@ -2179,6 +2182,37 @@ renews what the service remembers of this computer, because that belongs to the 
 So it is refused, also with `--force`, while the running service says that this
 computer was copied or replaced, and while it doesn't answer that question. `note` is a
 sentence for the person that names `ck machine` for a copied computer.
+
+### `ck.backup/v1`
+
+`ck backup --json` and `ckni --json backup` print the same object, both with `schema`:
+
+```text
+{schema:"ck.backup/v1", state:string, setup:string|null, text:[string], next:string|null,
+ last_backup_at_ms:number|null, next_backup_at_ms:number|null,
+ used_bytes:number|null, limit_bytes:number|null, overview:{}}
+```
+
+| `state` | Meaning |
+| --- | --- |
+| `on` | This computer is backed up. `overview.state` can still name a problem, such as `failing` or `out_of_credit`. |
+| `paused` | Somebody paused backup. |
+| `waiting_for_person` | Backup isn't on yet: somebody has to say yes. |
+| `setting_up` | Backup is being turned on. |
+| `off` | Backup isn't on. `setup` says why. |
+| `unknown` | Backup and Restore reports a state that this version of `ck` doesn't know. |
+
+`setup` is the state's own name in Backup and Restore, for example `needs_account`,
+`needs_recovery_key`, `needs_credit`, `needs_approval`, `removed`, `keys_lost`, `copied` or
+`failed`. It is `null` if Backup and Restore doesn't send one, and new names can appear.
+`text` holds the lines that `ck backup` prints, and `next` the one command that comes next,
+or `null` if there is none or no command can do it. Both are for showing; their wording can
+change. `last_backup_at_ms` is `null` before the first backup. Sizes are in bytes, and a
+limit of 50 GB is 50,000,000,000. `overview` is the whole answer of `backup.overview`,
+unchanged.
+
+If the state can't be read, stdout stays empty, the error is on stderr, and the exit code
+isn't 0. `backup on`, `off` and `now` have no JSON form and refuse `--json`.
 
 ### `ck.quota/v1`
 

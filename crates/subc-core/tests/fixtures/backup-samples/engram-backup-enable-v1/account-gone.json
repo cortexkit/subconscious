@@ -1,0 +1,287 @@
+{
+  "contract": "engram-backup-enable-v1",
+  "replies": {
+    "enable": {
+      "frame": "response",
+      "method": "engram.backup_enable",
+      "reply": {
+        "result": {
+          "setup": {
+            "offer": {
+              "currency": "USD",
+              "storagePerGbMonthNanos": "15000000"
+            },
+            "quotaBytes": 50000000000,
+            "requestKey": "example-setup",
+            "state": "setting_up"
+          }
+        }
+      },
+      "when": "Backup is turned on."
+    },
+    "overview_checking": {
+      "frame": "response",
+      "method": "backup.overview",
+      "reply": {
+        "result": {
+          "code": "account_gone",
+          "sentence": "The backup account of this computer was deleted, and its cloud backups with it. Turn on backup to start again.",
+          "setup": {
+            "checking": true,
+            "state": "off"
+          },
+          "state": "failing"
+        }
+      },
+      "when": "The account is gone, and it isn't known yet what the person can do next."
+    },
+    "overview_cloud_unavailable": {
+      "frame": "response",
+      "method": "backup.overview",
+      "reply": {
+        "result": {
+          "code": "account_gone",
+          "sentence": "The backup account of this computer was deleted, and its cloud backups with it. Turn on backup to start again.",
+          "setup": {
+            "offer": {
+              "currency": "USD",
+              "storagePerGbMonthNanos": "15000000"
+            },
+            "quotaBytes": 50000000000,
+            "reason": "cloud_unavailable",
+            "requestKey": "example-setup",
+            "state": "failed"
+          },
+          "state": "failing"
+        }
+      },
+      "when": "The cloud didn't confirm that the account is gone. Nothing has changed."
+    },
+    "overview_declined": {
+      "frame": "response",
+      "method": "backup.overview",
+      "reply": {
+        "result": {
+          "code": "account_gone",
+          "sentence": "The backup account of this computer was deleted, and its cloud backups with it. Turn on backup to start again.",
+          "setup": {
+            "offer": {
+              "currency": "USD",
+              "storagePerGbMonthNanos": "15000000"
+            },
+            "quotaBytes": 50000000000,
+            "reason": "declined",
+            "requestKey": "example-setup",
+            "state": "off"
+          },
+          "state": "failing"
+        }
+      },
+      "when": "The person said no. Nothing has changed."
+    },
+    "overview_interrupted_after_yes": {
+      "frame": "response",
+      "method": "backup.overview",
+      "reply": {
+        "result": {
+          "sentence": "Backup is off on this computer.",
+          "setup": {
+            "offer": {
+              "currency": "USD",
+              "storagePerGbMonthNanos": "15000000"
+            },
+            "quotaBytes": 50000000000,
+            "reason": "interrupted",
+            "requestKey": "example-setup",
+            "state": "off"
+          },
+          "state": "off"
+        }
+      },
+      "when": "The attempt ended after that. Backup is simply off."
+    },
+    "overview_needs_account": {
+      "frame": "response",
+      "method": "backup.overview",
+      "reply": {
+        "result": {
+          "code": "account_gone",
+          "sentence": "The backup account of this computer was deleted, and its cloud backups with it. Turn on backup to start again.",
+          "setup": {
+            "offer": {
+              "currency": "USD",
+              "storagePerGbMonthNanos": "15000000"
+            },
+            "state": "needs_account"
+          },
+          "state": "failing"
+        }
+      },
+      "when": "Nobody is signed in on this computer, or it is still signed in with the deleted account."
+    },
+    "overview_needs_approval": {
+      "frame": "response",
+      "method": "backup.overview",
+      "reply": {
+        "result": {
+          "code": "account_gone",
+          "sentence": "The backup account of this computer was deleted, and its cloud backups with it. Turn on backup to start again.",
+          "setup": {
+            "firstComputer": {
+              "name": "Study computer",
+              "sinceMs": 1797930000000
+            },
+            "offer": {
+              "currency": "USD",
+              "storagePerGbMonthNanos": "15000000"
+            },
+            "state": "needs_approval"
+          },
+          "state": "failing"
+        }
+      },
+      "when": "Another computer has started a backup in this account since then."
+    },
+    "overview_needs_credit": {
+      "frame": "response",
+      "method": "backup.overview",
+      "reply": {
+        "result": {
+          "code": "account_gone",
+          "sentence": "The backup account of this computer was deleted, and its cloud backups with it. Turn on backup to start again.",
+          "setup": {
+            "offer": {
+              "currency": "USD",
+              "storagePerGbMonthNanos": "15000000"
+            },
+            "state": "needs_credit"
+          },
+          "state": "failing"
+        }
+      },
+      "when": "The new account has no credit."
+    },
+    "overview_needs_recovery_key": {
+      "frame": "response",
+      "method": "backup.overview",
+      "reply": {
+        "result": {
+          "code": "account_gone",
+          "sentence": "The backup account of this computer was deleted, and its cloud backups with it. Turn on backup to start again.",
+          "setup": {
+            "offer": {
+              "currency": "USD",
+              "storagePerGbMonthNanos": "15000000"
+            },
+            "state": "needs_recovery_key"
+          },
+          "state": "failing"
+        }
+      },
+      "when": "The vault of this computer has no recovery key."
+    },
+    "overview_off": {
+      "frame": "response",
+      "method": "backup.overview",
+      "reply": {
+        "result": {
+          "code": "account_gone",
+          "sentence": "The backup account of this computer was deleted, and its cloud backups with it. Turn on backup to start again.",
+          "setup": {
+            "offer": {
+              "currency": "USD",
+              "storagePerGbMonthNanos": "15000000"
+            },
+            "state": "off"
+          },
+          "state": "failing"
+        }
+      },
+      "when": "The account that the person is signed in to has no backup. Backup can be turned on."
+    },
+    "overview_old_backup_cleanup": {
+      "frame": "response",
+      "method": "backup.overview",
+      "reply": {
+        "result": {
+          "code": "account_gone",
+          "sentence": "The backup account of this computer was deleted, and its cloud backups with it. Turn on backup to start again.",
+          "setup": {
+            "cleanupUntilMs": 1798100000000,
+            "offer": {
+              "currency": "USD",
+              "storagePerGbMonthNanos": "15000000"
+            },
+            "reason": "old_backup_cleanup",
+            "state": "failed"
+          },
+          "state": "failing"
+        }
+      },
+      "when": "It is the same account, and the cloud still removes the deleted backups."
+    },
+    "overview_setting_up": {
+      "frame": "response",
+      "method": "backup.overview",
+      "reply": {
+        "result": {
+          "code": "account_gone",
+          "sentence": "The backup account of this computer was deleted, and its cloud backups with it. Turn on backup to start again.",
+          "setup": {
+            "offer": {
+              "currency": "USD",
+              "storagePerGbMonthNanos": "15000000"
+            },
+            "quotaBytes": 50000000000,
+            "requestKey": "example-setup",
+            "state": "setting_up"
+          },
+          "state": "failing"
+        }
+      },
+      "when": "The same moment on the page."
+    },
+    "overview_setting_up_after_yes": {
+      "frame": "response",
+      "method": "backup.overview",
+      "reply": {
+        "result": {
+          "sentence": "Backup is off on this computer.",
+          "setup": {
+            "offer": {
+              "currency": "USD",
+              "storagePerGbMonthNanos": "15000000"
+            },
+            "quotaBytes": 50000000000,
+            "requestKey": "example-setup",
+            "state": "setting_up"
+          },
+          "state": "off"
+        }
+      },
+      "when": "The person said yes. From here on this is a computer without a setup, also at the top."
+    },
+    "overview_waiting_for_person": {
+      "frame": "response",
+      "method": "backup.overview",
+      "reply": {
+        "result": {
+          "code": "account_gone",
+          "sentence": "The backup account of this computer was deleted, and its cloud backups with it. Turn on backup to start again.",
+          "setup": {
+            "confirmByMs": 1797930290000,
+            "offer": {
+              "currency": "USD",
+              "storagePerGbMonthNanos": "15000000"
+            },
+            "quotaBytes": 50000000000,
+            "requestKey": "example-setup",
+            "state": "waiting_for_person"
+          },
+          "state": "failing"
+        }
+      },
+      "when": "The question on this computer is open. The old setup is still here."
+    }
+  }
+}

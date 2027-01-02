@@ -104,6 +104,15 @@ pub(super) const COMMANDS: &[CommandSpec] = &[
         flag("--force", "write the ID even if the service is running"), VERBOSE,
     ], detail = "The new identity takes effect the next time the CortexKit service starts."),
 
+    command!("backup", "[<command>]", "see, turn on or pause the cloud backup of this computer", true, [VERBOSE],
+        detail = "With no command, say whether backup is on, when the last backup was made, how much of the limit is used, and what to do next."),
+    command!("backup on", "", "turn on the cloud backup, or go on with a paused one", false, [
+        value("--limit", "GB", "how much the backups can take, from 1 to 50 GB (default: 50)"),
+        flag("--yes", "answer the question beforehand, for example in a script"), VERBOSE,
+    ], detail = "Says first what happens, and asks. If your account already has backups, it asks your other computers to let this one in."),
+    command!("backup off", "", "pause the cloud backup; the backups made so far stay", false, [VERBOSE]),
+    command!("backup now", "", "make a backup at once and show how far it is", false, [VERBOSE]),
+
     command!("module", "<command>", "inspect and control supervised modules", false, [],
         detail = "exit codes:\n  1  operation refused or failed (including read-only timeout)\n  4  mutating operation timed out; outcome unknown, verify before retrying"),
     command!("module check-script", "<file>", "check a script with the installed runner", false, [

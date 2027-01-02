@@ -1,9 +1,9 @@
 use super::ck_external::{external_domain_candidates, probe_external_domains, ExternalDomain};
 use super::connect_cli::OFFERED as CONNECT_OFFERED;
 use super::{
-    activity, app_cli, ck_hub, config_cli, doctor_cli, machine_cli, mcp_cli, safety_cli, stack_cli,
-    CATALOG_HELP, DAEMON_HELP, HEALTH_HELP, MODULE_HELP, PROVENANCE_HELP, QUOTA_HELP, ROUTES_HELP,
-    SETUP_HELP, UPGRADE_HELP,
+    activity, app_cli, backup_cli, ck_hub, config_cli, doctor_cli, machine_cli, mcp_cli,
+    safety_cli, stack_cli, CATALOG_HELP, DAEMON_HELP, HEALTH_HELP, MODULE_HELP, PROVENANCE_HELP,
+    QUOTA_HELP, ROUTES_HELP, SETUP_HELP, UPGRADE_HELP,
 };
 
 mod early;
@@ -21,6 +21,7 @@ pub(super) fn discover_external_domains() -> Vec<ExternalDomain> {
 pub(super) const BUILTIN_DOMAINS: &[&str] = &[
     "activity",
     "app",
+    "backup",
     "catalog",
     "config",
     "daemon",
@@ -52,6 +53,7 @@ const TOP_HELP_BASE: &str = "ck — CortexKit operator CLI\n\nusage:\n  ck [--su
   doctor    diagnose the stack and modules; --issue saves or files sanitized reports
   machine   after CortexKit was copied: say which computer counts
   hub       show or change your main computer
+  backup    see, turn on or pause the cloud backup of this computer
   activity  consequential Fonso and module events
   app       open desktop apps or manage trusted development builds
   mcp       list outside apps and replace groups of their tools
@@ -82,6 +84,7 @@ pub(super) fn topic_help(topic: Option<&str>) -> String {
         Some("daemon") => DAEMON_HELP,
         Some("doctor") => doctor_cli::HELP,
         Some("machine") => machine_cli::HELP,
+        Some("backup") => backup_cli::HELP,
         Some("mcp") => mcp_cli::HELP,
         Some("connect") if CONNECT_OFFERED => super::connect_cli::HELP,
         Some("disconnect") if CONNECT_OFFERED => super::connect_cli::BACK_HELP,

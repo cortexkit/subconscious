@@ -5,6 +5,7 @@
 - On a computer at its limit, an update no longer ends in the middle because the service needed more than ten seconds for one answer. It waits up to a minute.
 - `ck`, Setup and the doctor speak of your main computer, through which your computers stay in sync, and no longer of a message hub, a shared registry or shared lists. Two computers whose Fonsos and projects were changed separately are out of sync, and `ck hub join` shows the differences and syncs them again. Commands, codes and JSON members keep their names.
 - When a join is refused because nobody knows where some Fonsos run, `ck hub join` names them and says which computer has to be on.
+- A server without a screen can have a cloud backup now. `ck backup on` turns it on, or lets the computer into the backups that your account already has. `ck backup` shows whether it is on, when the last backup was made and how much of the limit is used, `ck backup now` makes one at once, and `ck backup off` pauses. Turning it on needs the newest Backup and Restore.
 
 ## 0.25.85
 

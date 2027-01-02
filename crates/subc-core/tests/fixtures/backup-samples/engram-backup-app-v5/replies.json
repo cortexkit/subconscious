@@ -1,0 +1,1903 @@
+{
+  "contract": "engram-backup-app-v5",
+  "samples": {
+    "browse-children": {
+      "frame": "response",
+      "method": "backup.browse",
+      "reply": {
+        "result": {
+          "items": [
+            {
+              "kind": "file",
+              "name": "data.bin",
+              "restoreOptions": [
+                {
+                  "kind": "to_folder",
+                  "operation": "restore.start",
+                  "overwrites": "nothing outside that folder",
+                  "params": {
+                    "device": "00000000000000000000000000000001",
+                    "entry": "configs/tree",
+                    "generation": 1,
+                    "manifestId": "11111111111111111111111111111111",
+                    "paths": [
+                      "configs/tree/data.bin"
+                    ],
+                    "targetRoot": "<chosen>"
+                  },
+                  "title": "Restore to a folder"
+                }
+              ],
+              "size": 96000
+            }
+          ],
+          "nextCursor": "<opaque-cursor>"
+        }
+      }
+    },
+    "browse-children-next": {
+      "frame": "response",
+      "method": "backup.browse",
+      "reply": {
+        "result": {
+          "items": [
+            {
+              "kind": "folder",
+              "name": "notes",
+              "restoreOptions": [
+                {
+                  "kind": "to_folder",
+                  "operation": "restore.start",
+                  "overwrites": "nothing outside that folder",
+                  "params": {
+                    "device": "00000000000000000000000000000001",
+                    "entry": "configs/tree",
+                    "generation": 1,
+                    "manifestId": "11111111111111111111111111111111",
+                    "paths": [
+                      "configs/tree/notes"
+                    ],
+                    "targetRoot": "<chosen>"
+                  },
+                  "title": "Restore to a folder"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "browse-entries": {
+      "frame": "response",
+      "method": "backup.browse",
+      "reply": {
+        "result": {
+          "items": [
+            {
+              "entry": "configs/tree",
+              "items": 2,
+              "kind": "folder",
+              "restoreOptions": [
+                {
+                  "kind": "to_folder",
+                  "operation": "restore.start",
+                  "overwrites": "nothing outside that folder",
+                  "params": {
+                    "device": "00000000000000000000000000000001",
+                    "entry": "configs/tree",
+                    "generation": 1,
+                    "manifestId": "11111111111111111111111111111111",
+                    "paths": [
+                      "configs/tree"
+                    ],
+                    "targetRoot": "<chosen>"
+                  },
+                  "title": "Restore to a folder"
+                }
+              ],
+              "size": 96014
+            }
+          ]
+        }
+      }
+    },
+    "browse-missing-path": {
+      "frame": "error",
+      "method": "backup.browse",
+      "reply": {
+        "code": "browse_path_not_found",
+        "detail": {},
+        "message": "No backup directory matches this path."
+      }
+    },
+    "computer-removal": {
+      "frame": "response",
+      "method": "engram.revoke",
+      "reply": {
+        "result": {
+          "complete": true,
+          "keyEpoch": 1,
+          "revoked": true,
+          "rotation": "landed"
+        }
+      },
+      "request": {
+        "devicePseudonym": "33333333333333333333333333333333"
+      }
+    },
+    "computers": {
+      "frame": "response",
+      "method": "backup.computers",
+      "reply": {
+        "result": {
+          "items": [
+            {
+              "addedAt": 1799999940000,
+              "computer": "00000000000000000000000000000001",
+              "lastBackupAt": 1800000000000,
+              "lastGeneration": 1,
+              "machine": null,
+              "name": "Example computer",
+              "restorePoints": 1,
+              "state": "up_to_date",
+              "thisComputer": true
+            }
+          ]
+        }
+      }
+    },
+    "computers-key-change-needs-person": {
+      "frame": "response",
+      "method": "backup.computers",
+      "reply": {
+        "result": {
+          "items": [
+            {
+              "addedAt": 1799999940000,
+              "computer": "00000000000000000000000000000001",
+              "lastBackupAt": 1800000000000,
+              "lastGeneration": 2,
+              "machine": null,
+              "name": "Example computer",
+              "restorePoints": 1,
+              "state": "up_to_date",
+              "thisComputer": true
+            },
+            {
+              "addedAt": 1799999940000,
+              "computer": "22222222222222222222222222222222",
+              "leavesWithAccount": false,
+              "machine": "0123456789abcdef0123456789abcdef",
+              "name": "Example peer",
+              "restorePoints": 0,
+              "state": "behind",
+              "thisComputer": false
+            },
+            {
+              "computer": "66666666666666666666666666666666",
+              "keyChangeOwed": true,
+              "machine": null,
+              "removed": true,
+              "thisComputer": false
+            }
+          ]
+        }
+      }
+    },
+    "computers-own-old-entry": {
+      "frame": "response",
+      "method": "backup.computers",
+      "reply": {
+        "result": {
+          "items": [
+            {
+              "addedAt": 1799999940000,
+              "computer": "00000000000000000000000000000001",
+              "lastBackupAt": 1800000000000,
+              "lastGeneration": 2,
+              "machine": null,
+              "name": "Example computer",
+              "restorePoints": 1,
+              "state": "up_to_date",
+              "thisComputer": true
+            },
+            {
+              "addedAt": 1799999940000,
+              "computer": "22222222222222222222222222222222",
+              "leavesWithAccount": false,
+              "machine": "0123456789abcdef0123456789abcdef",
+              "name": "Example peer",
+              "replacedBy": "00000000000000000000000000000001",
+              "restorePoints": 0,
+              "state": "behind",
+              "thisComputer": false
+            }
+          ]
+        }
+      }
+    },
+    "computers-paired-with-account": {
+      "frame": "response",
+      "method": "backup.computers",
+      "reply": {
+        "result": {
+          "items": [
+            {
+              "addedAt": 1799999940000,
+              "computer": "00000000000000000000000000000001",
+              "machine": null,
+              "name": "Example computer",
+              "restorePoints": 0,
+              "state": "behind",
+              "thisComputer": true
+            },
+            {
+              "computer": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+              "fingerprint": "123456789012345678901234567890ab",
+              "lastBackupAt": 1800000000000,
+              "lastGeneration": 1,
+              "leavesWithAccount": true,
+              "machine": null,
+              "name": "Example peer",
+              "restorePoints": 1,
+              "state": "up_to_date",
+              "thisComputer": false
+            }
+          ]
+        }
+      }
+    },
+    "computers-removed-computer": {
+      "frame": "response",
+      "method": "backup.computers",
+      "reply": {
+        "result": {
+          "items": [
+            {
+              "addedAt": 1799999940000,
+              "computer": "00000000000000000000000000000001",
+              "lastBackupAt": 1800000000000,
+              "lastGeneration": 1,
+              "machine": null,
+              "name": "Example computer",
+              "restorePoints": 1,
+              "state": "up_to_date",
+              "thisComputer": true
+            },
+            {
+              "computer": "33333333333333333333333333333333",
+              "lastBackupAt": 1800000000000,
+              "lastGeneration": 1,
+              "machine": null,
+              "name": "Example peer",
+              "removed": true,
+              "restorePoints": 1,
+              "thisComputer": false
+            }
+          ]
+        }
+      },
+      "request": {
+        "includeRemoved": true
+      }
+    },
+    "computers-removed-from-account": {
+      "frame": "response",
+      "method": "backup.computers",
+      "reply": {
+        "result": {
+          "items": [
+            {
+              "addedAt": 1799999940000,
+              "computer": "00000000000000000000000000000001",
+              "machine": null,
+              "name": "Example computer",
+              "restorePoints": 0,
+              "state": "behind",
+              "thisComputer": true
+            },
+            {
+              "computer": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+              "lastBackupAt": 1800000000000,
+              "lastGeneration": 1,
+              "machine": null,
+              "name": "Example peer",
+              "removed": true,
+              "removedBecause": "account",
+              "restorePoints": 1,
+              "thisComputer": false
+            }
+          ]
+        }
+      }
+    },
+    "computers-with-names": {
+      "frame": "response",
+      "method": "backup.computers",
+      "reply": {
+        "result": {
+          "items": [
+            {
+              "addedAt": 1799999940000,
+              "computer": "00000000000000000000000000000001",
+              "lastBackupAt": 1800000000000,
+              "lastGeneration": 2,
+              "machine": null,
+              "name": "Example computer",
+              "restorePoints": 2,
+              "state": "up_to_date",
+              "thisComputer": true
+            },
+            {
+              "addedAt": 1799999940000,
+              "computer": "22222222222222222222222222222222",
+              "leavesWithAccount": false,
+              "machine": "0123456789abcdef0123456789abcdef",
+              "name": "Example peer",
+              "restorePoints": 0,
+              "state": "behind",
+              "thisComputer": false
+            }
+          ]
+        }
+      }
+    },
+    "delete-already-removing": {
+      "frame": "error",
+      "method": "backup.delete_restore_points",
+      "reply": {
+        "code": "restore_point_deleted",
+        "detail": {
+          "ranks": [
+            {
+              "generation": 1,
+              "reason": "removing"
+            }
+          ]
+        },
+        "message": "restore_point_deleted"
+      }
+    },
+    "delete-changed": {
+      "frame": "error",
+      "method": "backup.delete_restore_points",
+      "reply": {
+        "code": "restore_point_changed",
+        "detail": {
+          "ranks": [
+            {
+              "generation": 2,
+              "reason": "newest"
+            },
+            {
+              "generation": 3,
+              "reason": "changed"
+            }
+          ]
+        },
+        "message": "restore_point_changed"
+      }
+    },
+    "delete-committed": {
+      "frame": "response",
+      "method": "backup.delete_restore_points",
+      "reply": {
+        "result": {
+          "computer": "00000000000000000000000000000001",
+          "delete": [
+            {
+              "generation": 1,
+              "manifestId": "11111111111111111111111111111111",
+              "newBytes": 12417
+            }
+          ],
+          "deleted": true,
+          "freesAboutBytes": 12417,
+          "keep": [
+            {
+              "generation": 2,
+              "reason": "newest"
+            }
+          ],
+          "remaining": 0
+        }
+      }
+    },
+    "delete-in-use": {
+      "frame": "error",
+      "method": "backup.delete_restore_points",
+      "reply": {
+        "code": "restore_point_in_use",
+        "detail": {
+          "ranks": [
+            {
+              "generation": 1,
+              "reason": "in_use"
+            }
+          ]
+        },
+        "message": "restore_point_in_use"
+      }
+    },
+    "delete-last-copy": {
+      "frame": "error",
+      "method": "backup.delete_restore_points",
+      "reply": {
+        "code": "restore_point_holds_last_copy",
+        "detail": {
+          "ranks": [
+            {
+              "generation": 1,
+              "reason": "holds_last_copy"
+            }
+          ]
+        },
+        "message": "restore_point_holds_last_copy"
+      }
+    },
+    "delete-newest": {
+      "frame": "error",
+      "method": "backup.delete_restore_points",
+      "reply": {
+        "code": "restore_point_is_newest",
+        "detail": {
+          "ranks": [
+            {
+              "generation": 2,
+              "reason": "newest"
+            }
+          ]
+        },
+        "message": "restore_point_is_newest"
+      }
+    },
+    "delete-no-matches": {
+      "frame": "response",
+      "method": "backup.delete_restore_points",
+      "reply": {
+        "result": {
+          "computer": "00000000000000000000000000000001",
+          "delete": [],
+          "deleted": false,
+          "freesAboutBytes": 0,
+          "keep": [],
+          "remaining": 0
+        }
+      }
+    },
+    "delete-preview": {
+      "frame": "response",
+      "method": "backup.delete_restore_points",
+      "reply": {
+        "result": {
+          "computer": "00000000000000000000000000000001",
+          "delete": [
+            {
+              "generation": 1,
+              "manifestId": "11111111111111111111111111111111",
+              "newBytes": 12417
+            }
+          ],
+          "freesAboutBytes": 12417,
+          "keep": [
+            {
+              "generation": 2,
+              "reason": "newest"
+            }
+          ],
+          "remaining": 0,
+          "viewDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      }
+    },
+    "delete-preview-removed-computer": {
+      "frame": "response",
+      "method": "backup.delete_restore_points",
+      "reply": {
+        "result": {
+          "computer": "66666666666666666666666666666666",
+          "delete": [
+            {
+              "generation": 5,
+              "manifestId": "67676767676767676767676767676767"
+            }
+          ],
+          "keep": [],
+          "remaining": 0,
+          "removesLast": true,
+          "viewDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      }
+    },
+    "delete-preview-removed-computer-everything": {
+      "frame": "response",
+      "method": "backup.delete_restore_points",
+      "reply": {
+        "result": {
+          "computer": "66666666666666666666666666666666",
+          "delete": [
+            {
+              "generation": 4,
+              "manifestId": "6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a"
+            },
+            {
+              "generation": 5,
+              "manifestId": "67676767676767676767676767676767"
+            }
+          ],
+          "keep": [],
+          "remaining": 0,
+          "removesLast": true,
+          "viewDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      }
+    },
+    "delete-preview-removed-computer-keeps-last-copy": {
+      "frame": "response",
+      "method": "backup.delete_restore_points",
+      "reply": {
+        "result": {
+          "computer": "66666666666666666666666666666666",
+          "delete": [],
+          "freesAboutBytes": 0,
+          "keep": [
+            {
+              "generation": 4,
+              "reason": "holds_last_copy"
+            }
+          ],
+          "remaining": 0,
+          "viewDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      }
+    },
+    "delete-unsupported-computers": {
+      "frame": "error",
+      "method": "backup.delete_restore_points",
+      "reply": {
+        "code": "delete_not_supported_by_all_computers",
+        "detail": {
+          "computers": [
+            "22222222222222222222222222222222"
+          ]
+        },
+        "message": "delete_not_supported_by_all_computers"
+      }
+    },
+    "enable-never-funded": {
+      "frame": "error",
+      "method": "backup.run",
+      "reply": {
+        "code": "credit_exhausted",
+        "detail": {
+          "neverFunded": true
+        },
+        "message": "Your CortexKit account has no credit yet. Add credit to turn on cloud backup."
+      }
+    },
+    "enable-out-of-credit": {
+      "frame": "error",
+      "method": "backup.run",
+      "reply": {
+        "code": "credit_exhausted",
+        "detail": {},
+        "message": "Add credit to your CortexKit account to turn on cloud backup."
+      }
+    },
+    "export-cancel": {
+      "frame": "response",
+      "method": "export.cancel",
+      "reply": {
+        "result": {
+          "bytesDone": 0,
+          "objectsDone": 0,
+          "phase": "planning",
+          "startedAt": 1800000000000
+        }
+      }
+    },
+    "export-start": {
+      "frame": "response",
+      "method": "export.start",
+      "reply": {
+        "result": {
+          "jobId": "00000000000000000000000000000007"
+        }
+      }
+    },
+    "export-start-for-cancel": {
+      "frame": "response",
+      "method": "export.start",
+      "reply": {
+        "result": {
+          "jobId": "00000000000000000000000000000009"
+        }
+      }
+    },
+    "export-start-with-missing-copy": {
+      "frame": "response",
+      "method": "export.start",
+      "reply": {
+        "result": {
+          "jobId": "00000000000000000000000000000008"
+        }
+      }
+    },
+    "export-status": {
+      "frame": "response",
+      "method": "export.status",
+      "reply": {
+        "result": {
+          "bytesDone": 12417,
+          "bytesTotal": 12417,
+          "objectsDone": 3,
+          "objectsTotal": 3,
+          "phase": "done",
+          "result": {
+            "bytes": 12417,
+            "missing": [],
+            "objects": 3,
+            "wrapperEpoch": 0,
+            "wrapperSource": "cloud"
+          },
+          "startedAt": 1800000000000
+        }
+      }
+    },
+    "export-status-cancelled": {
+      "frame": "response",
+      "method": "export.status",
+      "reply": {
+        "result": {
+          "bytesDone": 0,
+          "detail": {
+            "message": "Export cancelled; no export was left behind."
+          },
+          "objectsDone": 0,
+          "phase": "cancelled",
+          "startedAt": 1800000000000
+        }
+      }
+    },
+    "export-status-failed": {
+      "frame": "response",
+      "method": "export.status",
+      "reply": {
+        "result": {
+          "bytesDone": 0,
+          "objectsDone": 0,
+          "phase": "failed",
+          "refusal": {
+            "code": "export_failed",
+            "detail": {
+              "message": "no recovery wrapper can open generation 1: the chain-named wrapper is not stored cloud-side"
+            }
+          },
+          "startedAt": 1800000000000
+        }
+      }
+    },
+    "export-status-interrupted-after-absence": {
+      "frame": "response",
+      "method": "export.status",
+      "reply": {
+        "result": {
+          "bytesDone": 0,
+          "objectsDone": 0,
+          "phase": "failed",
+          "refusal": {
+            "code": "interrupted_by_restart",
+            "detail": {
+              "message": "The job stopped when Backup and Restore restarted."
+            }
+          },
+          "startedAt": 1800000000000
+        }
+      }
+    },
+    "history": {
+      "frame": "response",
+      "method": "backup.history",
+      "reply": {
+        "result": {
+          "items": [
+            {
+              "bytesUploaded": 12417,
+              "endedAt": 1800000001000,
+              "generation": 1,
+              "objectsUploaded": 3,
+              "outcome": "published",
+              "startedAt": 1800000000000,
+              "trigger": "manual"
+            }
+          ]
+        }
+      }
+    },
+    "history-invalid-cursor": {
+      "frame": "error",
+      "method": "backup.history",
+      "reply": {
+        "code": "invalid_cursor",
+        "detail": {},
+        "message": "The cursor is not valid for this backup history query."
+      }
+    },
+    "history-not-enough-disk-space": {
+      "frame": "response",
+      "method": "backup.history",
+      "reply": {
+        "result": {
+          "items": [
+            {
+              "bytesUploaded": 0,
+              "code": "not_enough_disk_space",
+              "endedAt": 1800000001000,
+              "objectsUploaded": 0,
+              "outcome": "skipped",
+              "reason": "There wasn't enough free disk space for this backup.",
+              "startedAt": 1800000000000,
+              "trigger": "skipped"
+            }
+          ],
+          "nextCursor": "<opaque-cursor>"
+        }
+      }
+    },
+    "history-upload-paused": {
+      "frame": "response",
+      "method": "backup.history",
+      "reply": {
+        "result": {
+          "items": [
+            {
+              "bytesUploaded": 4194304,
+              "code": "upload_stepped_aside",
+              "endedAt": 1800000001000,
+              "generation": 3,
+              "objectsUploaded": 7,
+              "outcome": "staged",
+              "reason": "The upload stopped because you paused backups. It goes on when the pause ends.",
+              "startedAt": 1800000000000,
+              "trigger": "scheduled"
+            }
+          ]
+        }
+      }
+    },
+    "history-upload-stepped-aside": {
+      "frame": "response",
+      "method": "backup.history",
+      "reply": {
+        "result": {
+          "items": [
+            {
+              "bytesUploaded": 4194304,
+              "code": "upload_stepped_aside",
+              "endedAt": 1800000001000,
+              "generation": 3,
+              "objectsUploaded": 7,
+              "outcome": "staged",
+              "reason": "The upload paused for something you asked for. It continues by itself.",
+              "startedAt": 1800000000000,
+              "trigger": "scheduled"
+            }
+          ],
+          "nextCursor": "<opaque-cursor>"
+        }
+      }
+    },
+    "job-watch-end": {
+      "frame": "stream_end",
+      "method": "job.watch",
+      "reply": {}
+    },
+    "job-watch-terminal": {
+      "frame": "stream_data",
+      "method": "job.watch",
+      "reply": {
+        "bytesDone": 0,
+        "detail": {
+          "message": "Export cancelled; no export was left behind."
+        },
+        "objectsDone": 0,
+        "phase": "cancelled",
+        "startedAt": 1800000000000
+      }
+    },
+    "job-watch-unknown": {
+      "frame": "error",
+      "method": "job.watch",
+      "reply": {
+        "code": "unknown_job",
+        "detail": {
+          "message": "No unexpired job matches this id."
+        },
+        "message": "No unexpired job matches this id."
+      }
+    },
+    "overview": {
+      "frame": "response",
+      "method": "backup.overview",
+      "reply": {
+        "result": {
+          "lastBackupAt": 1800000000000,
+          "limitBytes": 1000000000,
+          "nextBackupAt": 1800086400000,
+          "recoveryKey": {
+            "id": "98eb754175c8f03265af4994858466a0",
+            "set": true
+          },
+          "state": "up_to_date",
+          "usedBytes": 12602
+        }
+      }
+    },
+    "overview-deleted-for-credit": {
+      "frame": "response",
+      "method": "backup.overview",
+      "reply": {
+        "result": {
+          "code": "out_of_credit",
+          "credit": {
+            "deleteAfterMs": 1897819200000,
+            "deletedForCreditAtMs": 1897819200000,
+            "mode": "prepaid",
+            "sinceMs": 1895227200000,
+            "state": "out_of_credit"
+          },
+          "lastBackupAt": 1800000000000,
+          "limitBytes": 1000000000,
+          "recoveryKey": {
+            "id": "98eb754175c8f03265af4994858466a0",
+            "set": true
+          },
+          "sentence": "Your cloud backups were deleted on 2030-02-20 because your account ran out of credit. Add credit to start backing up again.",
+          "state": "out_of_credit",
+          "usedBytes": 25019
+        }
+      }
+    },
+    "overview-key-change-needs-person": {
+      "frame": "response",
+      "method": "backup.overview",
+      "reply": {
+        "result": {
+          "code": "key_change_owed",
+          "lastBackupAt": 1800000000000,
+          "limitBytes": 1000000000,
+          "recoveryKey": {
+            "id": "98eb754175c8f03265af4994858466a0",
+            "set": true
+          },
+          "sentence": "A computer was removed from the backup, but the backup keys haven't changed yet. Remove that computer once more to finish it.",
+          "state": "failing",
+          "usedBytes": 25019
+        }
+      }
+    },
+    "overview-key-change-owed": {
+      "frame": "response",
+      "method": "backup.overview",
+      "reply": {
+        "result": {
+          "code": "key_change_owed",
+          "lastBackupAt": 1800000000000,
+          "limitBytes": 1000000000,
+          "recoveryKey": {
+            "id": "98eb754175c8f03265af4994858466a0",
+            "set": true
+          },
+          "sentence": "A computer was removed from the backup, but the backup keys haven't changed yet. This finishes by itself.",
+          "state": "failing",
+          "usedBytes": 25019
+        }
+      }
+    },
+    "overview-local-only": {
+      "frame": "response",
+      "method": "backup.overview",
+      "reply": {
+        "result": {
+          "code": "publish_cloud_not_configured",
+          "recoveryKey": {
+            "id": null,
+            "set": false
+          },
+          "sentence": "This computer isn't set up for cloud backup.",
+          "state": "failing"
+        }
+      }
+    },
+    "overview-module-left-out": {
+      "frame": "response",
+      "method": "backup.overview",
+      "reply": {
+        "result": {
+          "code": "backup_health_degraded",
+          "lastBackupAt": 1800000000000,
+          "limitBytes": 1000000000,
+          "recoveryKey": {
+            "id": "98eb754175c8f03265af4994858466a0",
+            "set": true
+          },
+          "sentence": "Left out of the backup: the data of Approvals couldn't be read; its last copy is kept.",
+          "state": "failing",
+          "usedBytes": 25019
+        }
+      }
+    },
+    "overview-module-never-backed-up": {
+      "frame": "response",
+      "method": "backup.overview",
+      "reply": {
+        "result": {
+          "code": "backup_health_degraded",
+          "lastBackupAt": 1800000000000,
+          "limitBytes": 1000000000,
+          "recoveryKey": {
+            "id": "98eb754175c8f03265af4994858466a0",
+            "set": true
+          },
+          "sentence": "Left out of the backup: the data of Approvals couldn't be read and has never been backed up yet.",
+          "state": "failing",
+          "usedBytes": 25019
+        }
+      }
+    },
+    "overview-never-funded": {
+      "frame": "response",
+      "method": "backup.overview",
+      "reply": {
+        "result": {
+          "code": "out_of_credit",
+          "credit": {
+            "deleteAfterMs": 1897819200000,
+            "mode": "prepaid",
+            "neverFunded": true,
+            "sinceMs": 1895227200000,
+            "state": "out_of_credit"
+          },
+          "lastBackupAt": 1800000000000,
+          "limitBytes": 1000000000,
+          "recoveryKey": {
+            "id": "98eb754175c8f03265af4994858466a0",
+            "set": true
+          },
+          "sentence": "Your CortexKit account has no credit yet. Add credit to start backing up.",
+          "state": "out_of_credit",
+          "usedBytes": 25019
+        }
+      }
+    },
+    "overview-not-billed": {
+      "frame": "response",
+      "method": "backup.overview",
+      "reply": {
+        "result": {
+          "credit": {
+            "deleteAfterMs": null,
+            "mode": "not_billed",
+            "sinceMs": null,
+            "state": "ok"
+          },
+          "lastBackupAt": 1800000000000,
+          "limitBytes": 1000000000,
+          "nextBackupAt": 1800086400000,
+          "recoveryKey": {
+            "id": "98eb754175c8f03265af4994858466a0",
+            "set": true
+          },
+          "state": "up_to_date",
+          "usedBytes": 25019
+        }
+      }
+    },
+    "overview-not-enough-disk-space": {
+      "frame": "response",
+      "method": "backup.overview",
+      "reply": {
+        "result": {
+          "code": "not_enough_disk_space",
+          "lastBackupAt": 1800000000000,
+          "limitBytes": 1000000000,
+          "recoveryKey": {
+            "id": "98eb754175c8f03265af4994858466a0",
+            "set": true
+          },
+          "sentence": "Not enough free disk space for the next backup: it needs about 3.4 GB, and 1.2 GB is free.",
+          "state": "failing",
+          "usedBytes": 25019
+        }
+      }
+    },
+    "overview-out-of-credit": {
+      "frame": "response",
+      "method": "backup.overview",
+      "reply": {
+        "result": {
+          "code": "out_of_credit",
+          "credit": {
+            "deleteAfterMs": 1897819200000,
+            "mode": "prepaid",
+            "sinceMs": 1895227200000,
+            "state": "out_of_credit"
+          },
+          "lastBackupAt": 1800000000000,
+          "limitBytes": 1000000000,
+          "recoveryKey": {
+            "id": "98eb754175c8f03265af4994858466a0",
+            "set": true
+          },
+          "sentence": "Cloud backup is paused: add credit to your CortexKit account. Your backups are deleted on 2030-02-20 unless credit is added.",
+          "state": "out_of_credit",
+          "usedBytes": 25019
+        }
+      }
+    },
+    "overview-paused-after-upload-lapses": {
+      "frame": "response",
+      "method": "backup.overview",
+      "reply": {
+        "result": {
+          "code": "paused",
+          "lastBackupAt": 1800000000000,
+          "paused": {},
+          "recoveryKey": {
+            "id": "98eb754175c8f03265af4994858466a0",
+            "set": true
+          },
+          "sentence": "Backups are paused until you resume them. The backup that was uploading goes on after that. Keep this computer on and online longer, until the backup finishes. The last upload sent 7 of 19 pieces before it had to start over.",
+          "state": "paused"
+        }
+      }
+    },
+    "overview-paused-upload-ending": {
+      "frame": "response",
+      "method": "backup.overview",
+      "reply": {
+        "result": {
+          "code": "paused",
+          "lastBackupAt": 1800000000000,
+          "paused": {},
+          "progress": {
+            "bytesToUpload": 4000000,
+            "bytesUploaded": 0,
+            "objectsToUpload": 2,
+            "objectsUploaded": 0,
+            "phase": "uploading",
+            "startedAt": 1800000000000
+          },
+          "recoveryKey": {
+            "id": "98eb754175c8f03265af4994858466a0",
+            "set": true
+          },
+          "sentence": "Backups are paused until you resume them. The backup that was uploading goes on after that.",
+          "state": "paused"
+        }
+      }
+    },
+    "overview-paused-upload-waits": {
+      "frame": "response",
+      "method": "backup.overview",
+      "reply": {
+        "result": {
+          "code": "paused",
+          "lastBackupAt": 1800000000000,
+          "paused": {},
+          "recoveryKey": {
+            "id": "98eb754175c8f03265af4994858466a0",
+            "set": true
+          },
+          "sentence": "Backups are paused until you resume them. The backup that was uploading goes on after that.",
+          "state": "paused"
+        }
+      }
+    },
+    "overview-project-folder-did-not-fit": {
+      "frame": "response",
+      "method": "backup.overview",
+      "reply": {
+        "result": {
+          "code": "backup_health_degraded",
+          "lastBackupAt": 1800000000000,
+          "lastSavedAt": 1799913600000,
+          "limitBytes": 1000000000,
+          "recoveryKey": {
+            "id": "98eb754175c8f03265af4994858466a0",
+            "set": true
+          },
+          "sentence": "The folder docs in shop wasn't in the last backup, because there is more data here than one backup can hold. Everything else was saved.",
+          "state": "failing",
+          "usedBytes": 25019
+        }
+      }
+    },
+    "overview-project-folder-never-saved": {
+      "frame": "response",
+      "method": "backup.overview",
+      "reply": {
+        "result": {
+          "code": "backup_health_degraded",
+          "lastBackupAt": 1800000000000,
+          "limitBytes": 1000000000,
+          "recoveryKey": {
+            "id": "98eb754175c8f03265af4994858466a0",
+            "set": true
+          },
+          "sentence": "The folder docs in shop wasn't in the last backup, because there is more data here than one backup can hold. Everything else was saved.",
+          "state": "failing",
+          "usedBytes": 25019
+        }
+      }
+    },
+    "overview-project-git-refused": {
+      "frame": "response",
+      "method": "backup.overview",
+      "reply": {
+        "result": {
+          "code": "backup_health_degraded",
+          "lastBackupAt": 1800000000000,
+          "limitBytes": 1000000000,
+          "recoveryKey": {
+            "id": "98eb754175c8f03265af4994858466a0",
+            "set": true
+          },
+          "sentence": "The project shop wasn't backed up: Git refuses the folder because another user owns it.",
+          "state": "failing",
+          "usedBytes": 25019
+        }
+      }
+    },
+    "overview-project-git-unavailable": {
+      "frame": "response",
+      "method": "backup.overview",
+      "reply": {
+        "result": {
+          "code": "backup_health_degraded",
+          "lastBackupAt": 1800000000000,
+          "limitBytes": 1000000000,
+          "recoveryKey": {
+            "id": "98eb754175c8f03265af4994858466a0",
+            "set": true
+          },
+          "sentence": "The project shop wasn't backed up: Git isn't installed, so its .engram file couldn't be checked.",
+          "state": "failing",
+          "usedBytes": 25019
+        }
+      }
+    },
+    "overview-project-untracked-list": {
+      "frame": "response",
+      "method": "backup.overview",
+      "reply": {
+        "result": {
+          "code": "backup_health_degraded",
+          "lastBackupAt": 1800000000000,
+          "limitBytes": 1000000000,
+          "recoveryKey": {
+            "id": "98eb754175c8f03265af4994858466a0",
+            "set": true
+          },
+          "sentence": "The project shop wasn't backed up: its .engram file isn't added to Git.",
+          "state": "failing",
+          "usedBytes": 25019
+        }
+      }
+    },
+    "overview-projects-not-listed": {
+      "frame": "response",
+      "method": "backup.overview",
+      "reply": {
+        "result": {
+          "code": "backup_health_degraded",
+          "lastBackupAt": 1800000000000,
+          "limitBytes": 1000000000,
+          "recoveryKey": {
+            "id": "98eb754175c8f03265af4994858466a0",
+            "set": true
+          },
+          "sentence": "Projects weren't backed up: Fonsos and Projects didn't answer, and their last copies are kept.",
+          "state": "failing",
+          "usedBytes": 25019
+        }
+      }
+    },
+    "overview-recovery-move-ready": {
+      "frame": "response",
+      "method": "backup.overview",
+      "reply": {
+        "result": {
+          "lastBackupAt": 1800000000000,
+          "limitBytes": 1000000000,
+          "nextBackupAt": 1800086400000,
+          "recoveryKey": {
+            "id": null,
+            "set": false
+          },
+          "recoveryMove": {
+            "state": "ready",
+            "waitingFor": []
+          },
+          "state": "up_to_date",
+          "usedBytes": 12615
+        }
+      }
+    },
+    "overview-watch": {
+      "frame": "stream_data",
+      "method": "backup.overview_watch",
+      "reply": {
+        "code": "paused",
+        "lastBackupAt": 1800000000000,
+        "limitBytes": 1000000000,
+        "paused": {},
+        "recoveryKey": {
+          "id": "98eb754175c8f03265af4994858466a0",
+          "set": true
+        },
+        "sentence": "Backups are paused until you resume them.",
+        "state": "paused",
+        "usedBytes": 12602
+      }
+    },
+    "pause": {
+      "frame": "response",
+      "method": "backup.pause",
+      "reply": {
+        "result": {
+          "paused": {}
+        }
+      }
+    },
+    "pause-key-reused": {
+      "frame": "error",
+      "method": "backup.pause",
+      "reply": {
+        "code": "request_key_reused",
+        "detail": {
+          "message": "requestKey was already used with different parameters"
+        },
+        "message": "requestKey was already used with different parameters"
+      }
+    },
+    "quota-above-account-limit": {
+      "frame": "error",
+      "method": "engram.quota_set",
+      "reply": {
+        "code": "quota_above_account_limit",
+        "detail": {
+          "maxQuotaBytes": 100000000000,
+          "quotaBytes": 100000000001
+        },
+        "message": "One account can store at most 100 GB for now. Write to help@cortexkit.io if you need more."
+      },
+      "request": {
+        "quotaBytes": 100000000001
+      }
+    },
+    "quota-below-used": {
+      "frame": "error",
+      "method": "engram.quota_set",
+      "reply": {
+        "code": "quota_below_used",
+        "detail": {
+          "quotaBytes": 0,
+          "usedBytes": 25019
+        },
+        "message": "The quota cannot be lowered below the bytes already stored."
+      },
+      "request": {
+        "quotaBytes": 0
+      }
+    },
+    "quota-lower": {
+      "frame": "response",
+      "method": "engram.quota_set",
+      "reply": {
+        "result": {
+          "detail": "account data quota updated",
+          "ok": true,
+          "quotaBytes": 1000000000
+        }
+      },
+      "request": {
+        "quotaBytes": 1000000000
+      }
+    },
+    "quota-raise": {
+      "frame": "response",
+      "method": "engram.quota_set",
+      "reply": {
+        "result": {
+          "detail": "account data quota updated",
+          "ok": true,
+          "quotaBytes": 2000000000
+        }
+      },
+      "request": {
+        "quotaBytes": 2000000000
+      }
+    },
+    "restore-busy": {
+      "frame": "error",
+      "method": "restore.start",
+      "reply": {
+        "code": "busy",
+        "detail": {
+          "jobId": "00000000000000000000000000000009",
+          "message": "another engram run is already active: restore"
+        },
+        "message": "another engram run is already active: restore"
+      }
+    },
+    "restore-cancel-after-finish": {
+      "frame": "response",
+      "method": "restore.cancel",
+      "reply": {
+        "result": {
+          "bytesDone": 12417,
+          "bytesTotal": 12417,
+          "objectsDone": 3,
+          "objectsTotal": 3,
+          "phase": "done",
+          "result": {
+            "detail": "restored; §9 journal in the module store",
+            "generation": 1,
+            "origin": {
+              "author": "00000000000000000000000000000001",
+              "thisMachine": true
+            },
+            "plan": [
+              {
+                "action": "add",
+                "bytes": 96000,
+                "entry": "configs/tree",
+                "path": "data.bin"
+              },
+              {
+                "action": "add",
+                "bytes": 4,
+                "entry": "configs/tree",
+                "path": "notes"
+              },
+              {
+                "action": "add",
+                "bytes": 14,
+                "entry": "configs/tree",
+                "path": "notes/notes.txt"
+              }
+            ],
+            "preRestoreBackup": "/example/restore-backups/00000000000000000000000000000001",
+            "preRestoreBackups": {
+              "configs/tree": "/example/restore-backups/00000000000000000000000000000001"
+            },
+            "report": [],
+            "restored": [
+              "configs/tree"
+            ],
+            "retainedUnconsentedData": [],
+            "warnings": []
+          },
+          "startedAt": 1800000000000
+        }
+      }
+    },
+    "restore-child-file-start": {
+      "frame": "response",
+      "method": "restore.start",
+      "reply": {
+        "result": {
+          "jobId": "00000000000000000000000000000003"
+        }
+      }
+    },
+    "restore-child-file-status": {
+      "frame": "response",
+      "method": "restore.status",
+      "reply": {
+        "result": {
+          "bytesDone": 12417,
+          "bytesTotal": 12417,
+          "objectsDone": 3,
+          "objectsTotal": 3,
+          "phase": "done",
+          "result": {
+            "detail": "restored; §9 journal in the module store",
+            "generation": 1,
+            "origin": {
+              "author": "00000000000000000000000000000001",
+              "thisMachine": true
+            },
+            "paths": [
+              "configs/tree/data.bin"
+            ],
+            "plan": [
+              {
+                "action": "add",
+                "bytes": 96000,
+                "entry": "configs/tree",
+                "path": "data.bin"
+              }
+            ],
+            "preRestoreBackup": "/example/restore-backups/00000000000000000000000000000001",
+            "preRestoreBackups": {
+              "configs/tree/data.bin": "/example/restore-backups/00000000000000000000000000000001"
+            },
+            "report": [],
+            "restored": [
+              "configs/tree/data.bin"
+            ],
+            "retainedUnconsentedData": [],
+            "warnings": []
+          },
+          "startedAt": 1800000000000
+        }
+      }
+    },
+    "restore-child-folder-start": {
+      "frame": "response",
+      "method": "restore.start",
+      "reply": {
+        "result": {
+          "jobId": "00000000000000000000000000000004"
+        }
+      }
+    },
+    "restore-child-folder-status": {
+      "frame": "response",
+      "method": "restore.status",
+      "reply": {
+        "result": {
+          "bytesDone": 12417,
+          "bytesTotal": 12417,
+          "objectsDone": 3,
+          "objectsTotal": 3,
+          "phase": "done",
+          "result": {
+            "detail": "restored; §9 journal in the module store",
+            "generation": 1,
+            "origin": {
+              "author": "00000000000000000000000000000001",
+              "thisMachine": true
+            },
+            "paths": [
+              "configs/tree/notes"
+            ],
+            "plan": [
+              {
+                "action": "add",
+                "bytes": 14,
+                "entry": "configs/tree",
+                "path": "notes/notes.txt"
+              }
+            ],
+            "preRestoreBackup": "/example/restore-backups/00000000000000000000000000000001",
+            "preRestoreBackups": {
+              "configs/tree/notes": "/example/restore-backups/00000000000000000000000000000001"
+            },
+            "report": [],
+            "restored": [
+              "configs/tree/notes"
+            ],
+            "retainedUnconsentedData": [],
+            "warnings": []
+          },
+          "startedAt": 1800000000000
+        }
+      }
+    },
+    "restore-child-hostile-start": {
+      "frame": "response",
+      "method": "restore.start",
+      "reply": {
+        "result": {
+          "jobId": "00000000000000000000000000000006"
+        }
+      }
+    },
+    "restore-child-hostile-status": {
+      "frame": "response",
+      "method": "restore.status",
+      "reply": {
+        "result": {
+          "bytesDone": 0,
+          "objectsDone": 0,
+          "phase": "failed",
+          "refusal": {
+            "code": "invalid_request",
+            "detail": {
+              "message": "unsafe restore child path: \"notes/../data.bin\""
+            }
+          },
+          "startedAt": 1800000000000
+        }
+      }
+    },
+    "restore-child-missing-start": {
+      "frame": "response",
+      "method": "restore.start",
+      "reply": {
+        "result": {
+          "jobId": "00000000000000000000000000000005"
+        }
+      }
+    },
+    "restore-child-missing-status": {
+      "frame": "response",
+      "method": "restore.status",
+      "reply": {
+        "result": {
+          "bytesDone": 0,
+          "objectsDone": 0,
+          "phase": "failed",
+          "refusal": {
+            "code": "restore_paths_unmatched",
+            "detail": {
+              "message": "requested paths matched no manifest entries or items: [\"configs/tree/missing\"]"
+            }
+          },
+          "startedAt": 1800000000000
+        }
+      }
+    },
+    "restore-points": {
+      "frame": "response",
+      "method": "backup.list",
+      "reply": {
+        "result": {
+          "items": [
+            {
+              "capturedAt": 1800000000000,
+              "computer": "00000000000000000000000000000001",
+              "covers": [
+                "configs/tree"
+              ],
+              "deletable": false,
+              "deletableReason": "newest",
+              "entries": 1,
+              "generation": 1,
+              "kind": "manual",
+              "manifestId": "11111111111111111111111111111111",
+              "newBytes": 12417,
+              "objects": 3,
+              "sizeBytes": 96014,
+              "stagedBytes": 12417,
+              "state": "kept",
+              "thisComputer": true,
+              "uploadedBytes": 12417
+            }
+          ]
+        }
+      }
+    },
+    "restore-points-after-deletion": {
+      "frame": "response",
+      "method": "backup.list",
+      "reply": {
+        "result": {
+          "items": [
+            {
+              "capturedAt": 1800000000000,
+              "computer": "00000000000000000000000000000001",
+              "covers": [
+                "configs/tree"
+              ],
+              "deletable": false,
+              "deletableReason": "removing",
+              "entries": 1,
+              "generation": 1,
+              "kind": "manual",
+              "manifestId": "11111111111111111111111111111111",
+              "newBytes": 12417,
+              "objects": 3,
+              "sizeBytes": 96014,
+              "stagedBytes": 12417,
+              "state": "removing",
+              "thisComputer": true,
+              "uploadedBytes": 12417
+            },
+            {
+              "capturedAt": 1800000000000,
+              "computer": "00000000000000000000000000000001",
+              "covers": [
+                "configs/tree"
+              ],
+              "deletable": false,
+              "deletableReason": "newest",
+              "entries": 1,
+              "generation": 2,
+              "kind": "manual",
+              "manifestId": "11111111111111111111111111111111",
+              "newBytes": 12417,
+              "objects": 4,
+              "sizeBytes": 96014,
+              "stagedBytes": 16556,
+              "state": "kept",
+              "thisComputer": true,
+              "uploadedBytes": 12417
+            }
+          ]
+        }
+      }
+    },
+    "restore-points-removed-computer": {
+      "frame": "response",
+      "method": "backup.list",
+      "reply": {
+        "result": {
+          "items": [
+            {
+              "capturedAt": 1800000000000,
+              "computer": "66666666666666666666666666666666",
+              "deletable": true,
+              "deletableReason": null,
+              "generation": 5,
+              "manifestId": "11111111111111111111111111111111",
+              "state": "kept",
+              "thisComputer": false
+            }
+          ]
+        }
+      }
+    },
+    "restore-points-removed-computer-last-copies": {
+      "frame": "response",
+      "method": "backup.list",
+      "reply": {
+        "result": {
+          "items": [
+            {
+              "capturedAt": 1800000000000,
+              "computer": "66666666666666666666666666666666",
+              "deletable": false,
+              "deletableReason": "holds_last_copy",
+              "generation": 4,
+              "manifestId": "11111111111111111111111111111111",
+              "state": "kept",
+              "thisComputer": false
+            },
+            {
+              "capturedAt": 1800000000000,
+              "computer": "66666666666666666666666666666666",
+              "deletable": false,
+              "deletableReason": "holds_last_copy",
+              "generation": 5,
+              "manifestId": "11111111111111111111111111111111",
+              "state": "kept",
+              "thisComputer": false
+            }
+          ]
+        }
+      }
+    },
+    "restore-points-with-deletion-status": {
+      "frame": "response",
+      "method": "backup.list",
+      "reply": {
+        "result": {
+          "items": [
+            {
+              "capturedAt": 1800000000000,
+              "computer": "00000000000000000000000000000001",
+              "covers": [
+                "configs/tree"
+              ],
+              "deletable": true,
+              "deletableReason": null,
+              "entries": 1,
+              "generation": 1,
+              "kind": "manual",
+              "manifestId": "11111111111111111111111111111111",
+              "newBytes": 12417,
+              "objects": 3,
+              "sizeBytes": 96014,
+              "stagedBytes": 12417,
+              "state": "kept",
+              "thisComputer": true,
+              "uploadedBytes": 12417
+            },
+            {
+              "capturedAt": 1800000000000,
+              "computer": "00000000000000000000000000000001",
+              "covers": [
+                "configs/tree"
+              ],
+              "deletable": false,
+              "deletableReason": "newest",
+              "entries": 1,
+              "generation": 2,
+              "kind": "manual",
+              "manifestId": "11111111111111111111111111111111",
+              "newBytes": 12417,
+              "objects": 4,
+              "sizeBytes": 96014,
+              "stagedBytes": 16556,
+              "state": "kept",
+              "thisComputer": true,
+              "uploadedBytes": 12417
+            }
+          ]
+        }
+      }
+    },
+    "restore-private-damaged-database": {
+      "frame": "error",
+      "method": "restore.run",
+      "reply": {
+        "code": "restored_database_damaged",
+        "detail": {
+          "damaged": [
+            {
+              "detail": "row 1 missing from index by_a",
+              "entryId": "cingulate/approvals",
+              "path": "cingulate/approvals",
+              "sentence": "The database of Approvals was already damaged when it was backed up. It was not restored."
+            }
+          ]
+        },
+        "message": "The database of Approvals was already damaged when it was backed up. It was not restored."
+      }
+    },
+    "restore-start": {
+      "frame": "response",
+      "method": "restore.start",
+      "reply": {
+        "result": {
+          "jobId": "00000000000000000000000000000002"
+        }
+      }
+    },
+    "restore-start-deleted-point": {
+      "frame": "error",
+      "method": "restore.start",
+      "reply": {
+        "code": "restore_point_deleted",
+        "detail": {
+          "message": "Restore point 1 was deleted."
+        },
+        "message": "Restore point 1 was deleted."
+      }
+    },
+    "restore-status": {
+      "frame": "response",
+      "method": "restore.status",
+      "reply": {
+        "result": {
+          "bytesDone": 12417,
+          "bytesTotal": 12417,
+          "objectsDone": 3,
+          "objectsTotal": 3,
+          "phase": "done",
+          "result": {
+            "detail": "restored; §9 journal in the module store",
+            "generation": 1,
+            "origin": {
+              "author": "00000000000000000000000000000001",
+              "thisMachine": true
+            },
+            "plan": [
+              {
+                "action": "add",
+                "bytes": 96000,
+                "entry": "configs/tree",
+                "path": "data.bin"
+              },
+              {
+                "action": "add",
+                "bytes": 4,
+                "entry": "configs/tree",
+                "path": "notes"
+              },
+              {
+                "action": "add",
+                "bytes": 14,
+                "entry": "configs/tree",
+                "path": "notes/notes.txt"
+              }
+            ],
+            "preRestoreBackup": "/example/restore-backups/00000000000000000000000000000001",
+            "preRestoreBackups": {
+              "configs/tree": "/example/restore-backups/00000000000000000000000000000001"
+            },
+            "report": [],
+            "restored": [
+              "configs/tree"
+            ],
+            "retainedUnconsentedData": [],
+            "warnings": []
+          },
+          "startedAt": 1800000000000
+        }
+      }
+    },
+    "restore-status-damaged-database": {
+      "frame": "response",
+      "method": "restore.status",
+      "reply": {
+        "result": {
+          "bytesDone": 24834,
+          "bytesTotal": 24834,
+          "damaged": [
+            {
+              "detail": "row 1 missing from index by_a",
+              "entryId": "cingulate/approvals",
+              "path": "approvals.db",
+              "sentence": "The database of Approvals was already damaged when it was backed up. It was restored as it is."
+            }
+          ],
+          "objectsDone": 6,
+          "objectsTotal": 6,
+          "phase": "done",
+          "result": {
+            "damaged": [
+              {
+                "detail": "row 1 missing from index by_a",
+                "entryId": "cingulate/approvals",
+                "path": "approvals.db",
+                "sentence": "The database of Approvals was already damaged when it was backed up. It was restored as it is."
+              }
+            ],
+            "detail": "restored; §9 journal in the module store",
+            "generation": 1,
+            "origin": {
+              "author": "00000000000000000000000000000001",
+              "thisMachine": true
+            },
+            "plan": [
+              {
+                "action": "add",
+                "bytes": 20480,
+                "entry": "cingulate/approvals",
+                "path": "approvals.db"
+              },
+              {
+                "action": "add",
+                "bytes": 96000,
+                "entry": "healthy/files",
+                "path": "data.bin"
+              }
+            ],
+            "preRestoreBackup": "/example/restore-backups/00000000000000000000000000000001",
+            "preRestoreBackups": {
+              "cingulate/approvals": "/example/restore-backups/00000000000000000000000000000001",
+              "healthy/files": "/example/restore-backups/00000000000000000000000000000001"
+            },
+            "report": [],
+            "restored": [
+              "cingulate/approvals/approvals.db",
+              "healthy/files"
+            ],
+            "retainedUnconsentedData": [],
+            "warnings": []
+          },
+          "startedAt": 1800000000000
+        }
+      }
+    },
+    "resume": {
+      "frame": "response",
+      "method": "backup.resume",
+      "reply": {
+        "result": {}
+      }
+    },
+    "usage": {
+      "frame": "response",
+      "method": "backup.usage",
+      "reply": {
+        "result": {
+          "abandonedKeptBytes": 0,
+          "claimedBytes": 0,
+          "deletingBytes": 0,
+          "forecastUnavailable": "too_few_samples",
+          "limitBytes": 1000000000,
+          "liveBytes": 12417,
+          "maxQuotaBytes": 100000000000,
+          "recoveryCopyBytes": 185,
+          "usedBytes": 12602
+        }
+      }
+    }
+  }
+}

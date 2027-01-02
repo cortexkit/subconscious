@@ -1,0 +1,34 @@
+{
+  "cancel_asked_too_often": {
+    "frame": "response",
+    "method": "engram.backup_enable_cancel",
+    "reply": {
+      "result": {
+        "setup": {
+          "reason": "cancelled",
+          "requestKey": "request",
+          "state": "removed"
+        }
+      }
+    },
+    "when": "Cancel works while it waits."
+  },
+  "overview_asked_too_often": {
+    "frame": "response",
+    "method": "backup.overview",
+    "reply": {
+      "result": {
+        "code": "publish_device_not_enrolled",
+        "sentence": "This computer was removed from your backups.",
+        "setup": {
+          "reason": "asked_too_often",
+          "requestKey": "request",
+          "retryAtMs": 1790003600000,
+          "state": "setting_up"
+        },
+        "state": "failing"
+      }
+    },
+    "when": "The other computer takes no request before retryAtMs, because three in the last hour weren't allowed. Then this one goes on by itself."
+  }
+}

@@ -64,6 +64,7 @@ pub(super) fn plain_output(command: &Command) -> PlainOutput {
         | Command::DaemonUpgradeInPlace
         | Command::Doctor(_)
         | Command::Machine(_)
+        | Command::Backup(_)
         | Command::Quota { .. }
         | Command::FleetLint { .. }
         | Command::Help(_) => PlainOutput::PipedText,

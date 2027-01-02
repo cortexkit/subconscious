@@ -82,6 +82,7 @@ fn may_ask(command: &Command) -> bool {
             app_cli::Action::Open(_) | app_cli::Action::Trust(_) | app_cli::Action::Untrust(_)
         ),
         Command::Machine(action) => action.may_ask(),
+        Command::Backup(action) => action.may_ask(),
         Command::Stack(action) => !matches!(action, stack_cli::Action::Status { .. }),
         Command::Hub(action) => !matches!(action, ck_hub::Action::Status),
         Command::DaemonUpgradeInPlace => true,
@@ -295,6 +296,7 @@ mod tests {
             "setup join",
             "upgrade",
             "hub move studio",
+            "backup on",
             "callosum pair --qr",
             "auth login",
             "packages install @cortexkit/persona-swe-head",
@@ -319,6 +321,9 @@ mod tests {
             "upgrade --check",
             "upgrade --dry-run",
             "hub status",
+            "backup",
+            "backup off",
+            "backup now",
             "quota",
             "health",
         ] {

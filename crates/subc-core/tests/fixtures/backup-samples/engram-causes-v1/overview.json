@@ -1,0 +1,34 @@
+{
+  "setup-update-reply": {
+    "frame": "response",
+    "method": "backup.overview",
+    "reply": {
+      "result": {
+        "sentence": "Backup is off on this computer.",
+        "setup": {
+          "causes": [{ "code": "update_required", "group": "update" }],
+          "quotaBytes": 50000000000,
+          "reason": "update_required",
+          "requestKey": "example-setup",
+          "state": "failed"
+        },
+        "state": "off"
+      }
+    }
+  },
+  "setup-update-watch": {
+    "frame": "stream_data",
+    "method": "backup.overview_watch",
+    "reply": {
+      "sentence": "Backup is off on this computer.",
+      "setup": {
+        "causes": [{ "code": "update_required", "group": "update" }],
+        "quotaBytes": 50000000000,
+        "reason": "update_required",
+        "requestKey": "example-setup",
+        "state": "failed"
+      },
+      "state": "off"
+    }
+  }
+}

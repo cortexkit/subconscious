@@ -1,0 +1,544 @@
+{
+  "cancel_after_attempt_ended": {
+    "frame": "response",
+    "method": "engram.backup_enable_cancel",
+    "reply": {
+      "result": {
+        "setup": {
+          "reason": "cancelled",
+          "requestKey": "request",
+          "state": "needs_approval"
+        }
+      }
+    }
+  },
+  "cancel_different_attempt": {
+    "frame": "response",
+    "method": "engram.backup_enable_cancel",
+    "reply": {
+      "result": {
+        "setup": {
+          "confirmByMs": 1790086400000,
+          "requestKey": "request",
+          "state": "waiting_for_person",
+          "waitingFor": {
+            "fingerprint": "28dd3344abcdef000000000000000000",
+            "name": "Home Desk"
+          }
+        }
+      }
+    }
+  },
+  "cancel_on": {
+    "frame": "response",
+    "method": "engram.backup_enable_cancel",
+    "reply": {
+      "result": {
+        "setup": {
+          "state": "on"
+        }
+      }
+    }
+  },
+  "cancel_too_late": {
+    "frame": "error",
+    "method": "engram.backup_enable_cancel",
+    "reply": {
+      "code": "too_late",
+      "detail": {
+        "message": "This computer has already started joining the backup",
+        "setup": {
+          "requestKey": "approved-request",
+          "state": "setting_up"
+        }
+      },
+      "message": "This computer has already started joining the backup"
+    }
+  },
+  "cancel_while_other_computer_is_away": {
+    "frame": "response",
+    "method": "engram.backup_enable_cancel",
+    "reply": {
+      "result": {
+        "setup": {
+          "reason": "cancelled",
+          "requestKey": "request",
+          "state": "needs_approval"
+        }
+      }
+    }
+  },
+  "join_already_on": {
+    "frame": "response",
+    "method": "engram.backup_join",
+    "reply": {
+      "result": {
+        "setup": {
+          "state": "on"
+        }
+      }
+    }
+  },
+  "join_another_attempt": {
+    "frame": "response",
+    "method": "engram.backup_join",
+    "reply": {
+      "result": {
+        "setup": {
+          "requestKey": "approved-request",
+          "state": "setting_up"
+        }
+      }
+    }
+  },
+  "join_different_attempt": {
+    "frame": "error",
+    "method": "engram.backup_join",
+    "reply": {
+      "code": "already_running",
+      "detail": {
+        "message": "Backup setup is already running",
+        "setup": {
+          "confirmByMs": 1790086400000,
+          "requestKey": "request",
+          "state": "waiting_for_person",
+          "waitingFor": {
+            "fingerprint": "28dd3344abcdef000000000000000000",
+            "name": "Home Desk"
+          }
+        }
+      },
+      "message": "Backup setup is already running"
+    }
+  },
+  "join_invalid": {
+    "frame": "error",
+    "method": "engram.backup_join",
+    "reply": {
+      "code": "invalid_request",
+      "detail": {
+        "message": "Backup join takes a requestKey and an optional computer id."
+      },
+      "message": "Backup join takes a requestKey and an optional computer id."
+    }
+  },
+  "join_key_reused": {
+    "frame": "error",
+    "method": "engram.backup_join",
+    "reply": {
+      "code": "request_key_reused",
+      "detail": {
+        "message": "requestKey was already used with different parameters"
+      },
+      "message": "requestKey was already used with different parameters"
+    }
+  },
+  "join_local_only": {
+    "frame": "error",
+    "method": "engram.backup_join",
+    "reply": {
+      "code": "local_only_enrollment",
+      "detail": {
+        "message": "This computer already holds backup keys"
+      },
+      "message": "This computer already holds backup keys"
+    }
+  },
+  "join_no_computer_ready": {
+    "frame": "error",
+    "method": "engram.backup_join",
+    "reply": {
+      "code": "computer_away",
+      "detail": {
+        "message": "None of your paired computers is ready to share its backup",
+        "setup": {
+          "state": "needs_approval"
+        }
+      },
+      "message": "None of your paired computers is ready to share its backup"
+    }
+  },
+  "join_no_identity": {
+    "frame": "error",
+    "method": "engram.backup_join",
+    "reply": {
+      "code": "internal",
+      "detail": {
+        "message": "This computer's identity is not available"
+      },
+      "message": "This computer's identity is not available"
+    }
+  },
+  "join_no_storage": {
+    "frame": "error",
+    "method": "engram.backup_join",
+    "reply": {
+      "code": "no_storage",
+      "detail": {
+        "message": "No managed storage"
+      },
+      "message": "No managed storage"
+    }
+  },
+  "join_not_ready": {
+    "frame": "error",
+    "method": "engram.backup_join",
+    "reply": {
+      "code": "not_ready",
+      "detail": {
+        "message": "Backup join is not available from this setup state",
+        "setup": {
+          "state": "needs_account"
+        }
+      },
+      "message": "Backup join is not available from this setup state"
+    }
+  },
+  "join_replay_after_cancel": {
+    "frame": "response",
+    "method": "engram.backup_join",
+    "reply": {
+      "result": {
+        "setup": {
+          "reason": "cancelled",
+          "requestKey": "request",
+          "state": "needs_approval"
+        }
+      }
+    }
+  },
+  "join_replay_waiting": {
+    "frame": "response",
+    "method": "engram.backup_join",
+    "reply": {
+      "result": {
+        "setup": {
+          "confirmByMs": 1790086400000,
+          "requestKey": "request",
+          "state": "waiting_for_person",
+          "waitingFor": {
+            "fingerprint": "28dd3344abcdef000000000000000000",
+            "name": "Home Desk"
+          }
+        }
+      }
+    }
+  },
+  "join_started": {
+    "frame": "response",
+    "method": "engram.backup_join",
+    "reply": {
+      "result": {
+        "setup": {
+          "requestKey": "request",
+          "state": "setting_up"
+        }
+      }
+    }
+  },
+  "join_untrusted": {
+    "frame": "error",
+    "method": "engram.backup_join",
+    "reply": {
+      "code": "operator_carrier_required",
+      "message": "This operation requires a trusted local or paired desktop app."
+    }
+  },
+  "overview_cancelled": {
+    "frame": "response",
+    "method": "backup.overview",
+    "reply": {
+      "result": {
+        "sentence": "Backup is off on this computer.",
+        "setup": {
+          "reason": "cancelled",
+          "requestKey": "approved-request",
+          "state": "needs_approval"
+        },
+        "state": "off"
+      }
+    }
+  },
+  "overview_cloud_unavailable": {
+    "frame": "response",
+    "method": "backup.overview",
+    "reply": {
+      "result": {
+        "sentence": "Backup is off on this computer.",
+        "setup": {
+          "reason": "cloud_unavailable",
+          "requestKey": "approved-request",
+          "state": "needs_approval"
+        },
+        "state": "off"
+      }
+    }
+  },
+  "overview_computers": {
+    "frame": "response",
+    "method": "backup.overview",
+    "reply": {
+      "result": {
+        "sentence": "Backup is off on this computer.",
+        "setup": {
+          "computers": [
+            {
+              "id": "11111111111111111111111111111111",
+              "name": "Home Desk",
+              "state": "ready"
+            },
+            {
+              "id": "33333333333333333333333333333333",
+              "lastSeenMs": 1790000000000,
+              "name": "Work Desk",
+              "state": "away"
+            },
+            {
+              "id": "44444444444444444444444444444444",
+              "name": "Study",
+              "state": "unavailable"
+            }
+          ],
+          "state": "needs_approval"
+        },
+        "state": "off"
+      }
+    }
+  },
+  "overview_declined": {
+    "frame": "response",
+    "method": "backup.overview",
+    "reply": {
+      "result": {
+        "sentence": "Backup is off on this computer.",
+        "setup": {
+          "reason": "declined",
+          "requestKey": "approved-request",
+          "state": "needs_approval"
+        },
+        "state": "off"
+      }
+    }
+  },
+  "overview_internal": {
+    "frame": "response",
+    "method": "backup.overview",
+    "reply": {
+      "result": {
+        "sentence": "Backup is off on this computer.",
+        "setup": {
+          "reason": "internal",
+          "requestKey": "approved-request",
+          "state": "needs_approval"
+        },
+        "state": "off"
+      }
+    }
+  },
+  "overview_interrupted": {
+    "frame": "response",
+    "method": "backup.overview",
+    "reply": {
+      "result": {
+        "sentence": "Backup is off on this computer.",
+        "setup": {
+          "reason": "interrupted",
+          "requestKey": "approved-request",
+          "state": "needs_approval"
+        },
+        "state": "off"
+      }
+    }
+  },
+  "overview_not_paired": {
+    "frame": "response",
+    "method": "backup.overview",
+    "reply": {
+      "result": {
+        "sentence": "Backup is off on this computer.",
+        "setup": {
+          "reason": "not_paired",
+          "requestKey": "approved-request",
+          "state": "needs_approval"
+        },
+        "state": "off"
+      }
+    }
+  },
+  "overview_on": {
+    "frame": "response",
+    "method": "backup.overview",
+    "reply": {
+      "result": {
+        "code": "publish_cloud_not_configured",
+        "recoveryKey": {
+          "id": null,
+          "set": false
+        },
+        "sentence": "This computer isn't set up for cloud backup.",
+        "setup": {
+          "state": "on"
+        },
+        "state": "failing"
+      }
+    }
+  },
+  "overview_setting_up_away": {
+    "frame": "response",
+    "method": "backup.overview",
+    "reply": {
+      "result": {
+        "sentence": "Backup is off on this computer.",
+        "setup": {
+          "reason": "computer_away",
+          "requestKey": "request",
+          "state": "setting_up"
+        },
+        "state": "off"
+      }
+    }
+  },
+  "overview_setting_up_cloud_proxy_refused": {
+    "frame": "response",
+    "method": "backup.overview",
+    "reply": {
+      "result": {
+        "sentence": "Backup is off on this computer.",
+        "setup": {
+          "reason": "cloud_proxy_refused",
+          "requestKey": "approved-request",
+          "state": "setting_up"
+        },
+        "state": "off"
+      }
+    }
+  },
+  "overview_setting_up_cloud_proxy_sign_in": {
+    "frame": "response",
+    "method": "backup.overview",
+    "reply": {
+      "result": {
+        "sentence": "Backup is off on this computer.",
+        "setup": {
+          "reason": "cloud_proxy_sign_in",
+          "requestKey": "approved-request",
+          "state": "setting_up"
+        },
+        "state": "off"
+      }
+    }
+  },
+  "overview_setting_up_cloud_proxy_unreachable": {
+    "frame": "response",
+    "method": "backup.overview",
+    "reply": {
+      "result": {
+        "sentence": "Backup is off on this computer.",
+        "setup": {
+          "reason": "cloud_proxy_unreachable",
+          "requestKey": "approved-request",
+          "state": "setting_up"
+        },
+        "state": "off"
+      }
+    }
+  },
+  "overview_setting_up_vault_unavailable": {
+    "frame": "response",
+    "method": "backup.overview",
+    "reply": {
+      "result": {
+        "sentence": "Backup is off on this computer.",
+        "setup": {
+          "reason": "vault_unavailable",
+          "requestKey": "approved-request",
+          "state": "setting_up"
+        },
+        "state": "off"
+      }
+    }
+  },
+  "overview_timed_out": {
+    "frame": "response",
+    "method": "backup.overview",
+    "reply": {
+      "result": {
+        "sentence": "Backup is off on this computer.",
+        "setup": {
+          "reason": "timed_out",
+          "requestKey": "approved-request",
+          "state": "needs_approval"
+        },
+        "state": "off"
+      }
+    }
+  },
+  "overview_update_required": {
+    "frame": "response",
+    "method": "backup.overview",
+    "reply": {
+      "result": {
+        "sentence": "Backup is off on this computer.",
+        "setup": {
+          "reason": "update_required",
+          "requestKey": "approved-request",
+          "state": "needs_approval"
+        },
+        "state": "off"
+      }
+    }
+  },
+  "overview_vault_unavailable": {
+    "frame": "response",
+    "method": "backup.overview",
+    "reply": {
+      "result": {
+        "sentence": "Backup is off on this computer.",
+        "setup": {
+          "reason": "vault_unavailable",
+          "requestKey": "approved-request",
+          "state": "needs_approval"
+        },
+        "state": "off"
+      }
+    }
+  },
+  "overview_waiting": {
+    "frame": "response",
+    "method": "backup.overview",
+    "reply": {
+      "result": {
+        "sentence": "Backup is off on this computer.",
+        "setup": {
+          "confirmByMs": 1790086400000,
+          "requestKey": "request",
+          "state": "waiting_for_person",
+          "waitingFor": {
+            "fingerprint": "28dd3344abcdef000000000000000000",
+            "name": "Home Desk"
+          }
+        },
+        "state": "off"
+      }
+    }
+  },
+  "overview_waiting_with_fingerprint": {
+    "frame": "response",
+    "method": "backup.overview",
+    "reply": {
+      "result": {
+        "sentence": "Backup is off on this computer.",
+        "setup": {
+          "confirmByMs": 1790086400000,
+          "requestKey": "request",
+          "state": "waiting_for_person",
+          "waitingFor": {
+            "fingerprint": "28dd3344abcdef000000000000000000",
+            "name": "Studio"
+          }
+        },
+        "state": "off"
+      }
+    }
+  }
+}

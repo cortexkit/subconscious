@@ -24,6 +24,7 @@ macro_rules! println {
 #[path = "activity/mod.rs"]
 mod activity;
 mod app_cli;
+mod backup_cli;
 mod ck_dashboard_alerts;
 mod ck_external;
 mod ck_help;
@@ -371,6 +372,9 @@ async fn run_command(args: CkArgs, ckni: bool) -> Result<(), CkError> {
     if let Command::Machine(action) = args.command {
         return machine_cli::run(action, args.subc.as_deref(), json_output, ckni).await;
     }
+    if let Command::Backup(action) = args.command {
+        return backup_cli::run(action, args.subc.as_deref(), json_output, ckni).await;
+    }
     if let Command::Stack(action) = args.command {
         ck_startup::require_installation(args.json, args.subc.as_deref())?;
         return stack_cli::run(action, args.subc, json_output).await;
@@ -577,6 +581,7 @@ async fn run_command(args: CkArgs, ckni: bool) -> Result<(), CkError> {
         | Command::Setup(..)
         | Command::Safety(_)
         | Command::SetupExtra(_)
+        | Command::Backup(_)
         | Command::Hub(_)
         | Command::Upgrade { .. }
         | Command::UpgradeRecord(_)
@@ -1123,6 +1128,7 @@ enum Command {
     DaemonTriage,
     Doctor(doctor_cli::Options),
     Machine(machine_cli::Action),
+    Backup(backup_cli::Action),
     Quota {
         provider_id: Option<String>,
         verbose: bool,
@@ -4794,6 +4800,7 @@ fn parse_command(domain: &str, tail: &[OsString]) -> Result<Command, CkError> {
         },
         "daemon" => ck_upgrade_in_place::parse_daemon(tail),
         "machine" => machine_cli::parse(tail),
+        "backup" => backup_cli::parse(tail),
         "quota" => quota_cli::parse(tail),
         _ => unreachable!("every built-in domain has a parse_command arm"),
     }

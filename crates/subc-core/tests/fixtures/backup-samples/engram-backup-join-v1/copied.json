@@ -1,0 +1,194 @@
+{
+  "cancel_copied": {
+    "frame": "response",
+    "method": "engram.backup_enable_cancel",
+    "reply": {
+      "result": {
+        "setup": {
+          "reason": "cancelled",
+          "requestKey": "request",
+          "state": "copied"
+        }
+      }
+    },
+    "when": "The question was withdrawn."
+  },
+  "join_copied": {
+    "frame": "response",
+    "method": "engram.backup_join",
+    "reply": {
+      "result": {
+        "setup": {
+          "requestKey": "request",
+          "state": "setting_up"
+        }
+      }
+    },
+    "when": "The person agreed. The rest goes on in the background, with or without the app."
+  },
+  "join_copied_other_key": {
+    "frame": "error",
+    "method": "engram.backup_join",
+    "reply": {
+      "code": "already_running",
+      "detail": {
+        "message": "Backup setup is already running",
+        "setup": {
+          "onlyHere": true,
+          "requestKey": "request",
+          "state": "waiting_for_person"
+        }
+      },
+      "message": "Backup setup is already running"
+    },
+    "when": "Another press while the question is open."
+  },
+  "join_copied_twice": {
+    "frame": "response",
+    "method": "engram.backup_join",
+    "reply": {
+      "result": {
+        "setup": {
+          "onlyHere": true,
+          "requestKey": "request",
+          "state": "waiting_for_person"
+        }
+      }
+    },
+    "when": "The app repeats its call while the question is open."
+  },
+  "overview_copied": {
+    "frame": "response",
+    "method": "backup.overview",
+    "reply": {
+      "result": {
+        "code": "publish_cloud_equivocation_detected",
+        "sentence": "Another computer is backing up as this one. This happens after moving to a new computer or restoring a copy of the disk.",
+        "setup": {
+          "state": "copied"
+        },
+        "state": "failing"
+      }
+    },
+    "when": "Another computer backs up under this one's entry, so this one stopped. The button can be offered."
+  },
+  "overview_copied_cancelled": {
+    "frame": "response",
+    "method": "backup.overview",
+    "reply": {
+      "result": {
+        "code": "publish_cloud_equivocation_detected",
+        "sentence": "Another computer is backing up as this one. This happens after moving to a new computer or restoring a copy of the disk.",
+        "setup": {
+          "reason": "cancelled",
+          "requestKey": "request",
+          "state": "copied"
+        },
+        "state": "failing"
+      }
+    },
+    "when": "The question was withdrawn."
+  },
+  "overview_copied_declined": {
+    "frame": "response",
+    "method": "backup.overview",
+    "reply": {
+      "result": {
+        "code": "publish_cloud_equivocation_detected",
+        "sentence": "Another computer is backing up as this one. This happens after moving to a new computer or restoring a copy of the disk.",
+        "setup": {
+          "reason": "declined",
+          "requestKey": "request",
+          "state": "copied"
+        },
+        "state": "failing"
+      }
+    },
+    "when": "The person said no."
+  },
+  "overview_copied_internal": {
+    "frame": "response",
+    "method": "backup.overview",
+    "reply": {
+      "result": {
+        "code": "publish_cloud_equivocation_detected",
+        "sentence": "Another computer is backing up as this one. This happens after moving to a new computer or restoring a copy of the disk.",
+        "setup": {
+          "reason": "internal",
+          "requestKey": "request",
+          "state": "copied"
+        },
+        "state": "failing"
+      }
+    },
+    "when": "Something else failed. The log says what."
+  },
+  "overview_copied_interrupted": {
+    "frame": "response",
+    "method": "backup.overview",
+    "reply": {
+      "result": {
+        "code": "publish_cloud_equivocation_detected",
+        "sentence": "Another computer is backing up as this one. This happens after moving to a new computer or restoring a copy of the disk.",
+        "setup": {
+          "reason": "interrupted",
+          "requestKey": "request",
+          "state": "copied"
+        },
+        "state": "failing"
+      }
+    },
+    "when": "The app closed while the question was open."
+  },
+  "overview_copied_nobody_can_confirm": {
+    "frame": "response",
+    "method": "backup.overview",
+    "reply": {
+      "result": {
+        "code": "publish_cloud_equivocation_detected",
+        "sentence": "Another computer is backing up as this one. This happens after moving to a new computer or restoring a copy of the disk.",
+        "setup": {
+          "reason": "nobody_can_confirm",
+          "requestKey": "request",
+          "state": "copied"
+        },
+        "state": "failing"
+      }
+    },
+    "when": "This computer can't check that it's the person."
+  },
+  "overview_copied_question": {
+    "frame": "response",
+    "method": "backup.overview",
+    "reply": {
+      "result": {
+        "code": "publish_cloud_equivocation_detected",
+        "sentence": "Another computer is backing up as this one. This happens after moving to a new computer or restoring a copy of the disk.",
+        "setup": {
+          "onlyHere": true,
+          "requestKey": "request",
+          "state": "waiting_for_person"
+        },
+        "state": "failing"
+      }
+    },
+    "when": "The button was pressed, and this computer asks the person. The call is still open."
+  },
+  "overview_copied_timed_out": {
+    "frame": "response",
+    "method": "backup.overview",
+    "reply": {
+      "result": {
+        "code": "publish_cloud_equivocation_detected",
+        "sentence": "Another computer is backing up as this one. This happens after moving to a new computer or restoring a copy of the disk.",
+        "setup": {
+          "reason": "timed_out",
+          "requestKey": "request",
+          "state": "copied"
+        },
+        "state": "failing"
+      }
+    },
+    "when": "Nobody answered in time."
+  }
+}

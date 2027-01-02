@@ -1,0 +1,172 @@
+{
+  "contract": "engram-backup-enable-v1",
+  "replies": {
+    "backup_exists": {
+      "frame": "response",
+      "method": "backup.overview",
+      "reply": {
+        "result": {
+          "sentence": "Backup is off on this computer.",
+          "setup": {
+            "state": "needs_approval"
+          },
+          "state": "off"
+        }
+      }
+    },
+    "invited": {
+      "frame": "response",
+      "method": "backup.overview",
+      "reply": {
+        "result": {
+          "sentence": "Backup is off on this computer.",
+          "setup": {
+            "invitation": "invited",
+            "state": "off"
+          },
+          "state": "off"
+        }
+      }
+    },
+    "malformed": {
+      "frame": "response",
+      "method": "backup.overview",
+      "reply": {
+        "result": {
+          "sentence": "Backup is off on this computer.",
+          "setup": {
+            "invitation": "unknown",
+            "state": "off"
+          },
+          "state": "off"
+        }
+      }
+    },
+    "missing_refusal": {
+      "frame": "response",
+      "method": "backup.overview",
+      "reply": {
+        "result": {
+          "sentence": "Backup is off on this computer.",
+          "setup": {
+            "invitation": "unknown",
+            "state": "off"
+          },
+          "state": "off"
+        }
+      }
+    },
+    "not_invited": {
+      "frame": "response",
+      "method": "backup.overview",
+      "reply": {
+        "result": {
+          "sentence": "Backup is off on this computer.",
+          "setup": {
+            "invitation": "not_invited",
+            "state": "off"
+          },
+          "state": "off"
+        }
+      }
+    },
+    "old_unknown": {
+      "frame": "response",
+      "method": "backup.overview",
+      "reply": {
+        "result": {
+          "sentence": "Backup is off on this computer.",
+          "setup": {
+            "invitation": "unknown",
+            "state": "off"
+          },
+          "state": "off"
+        }
+      }
+    },
+    "out_of_credit": {
+      "frame": "response",
+      "method": "backup.overview",
+      "reply": {
+        "result": {
+          "sentence": "Backup is off on this computer.",
+          "setup": {
+            "invitation": "invited",
+            "state": "needs_credit"
+          },
+          "state": "off"
+        }
+      }
+    },
+    "pending": {
+      "frame": "response",
+      "method": "backup.overview",
+      "reply": {
+        "result": {
+          "sentence": "Backup is off on this computer.",
+          "setup": {
+            "checking": true,
+            "invitation": "unknown",
+            "state": "off"
+          },
+          "state": "off"
+        }
+      }
+    },
+    "post_not_invited": {
+      "frame": "response",
+      "method": "backup.overview",
+      "reply": {
+        "result": {
+          "sentence": "Backup is off on this computer.",
+          "setup": {
+            "invitation": "unknown",
+            "quotaBytes": 1000000000,
+            "reason": "not_invited",
+            "requestKey": "example",
+            "state": "failed"
+          },
+          "state": "off"
+        }
+      }
+    },
+    "unavailable": {
+      "frame": "response",
+      "method": "backup.overview",
+      "reply": {
+        "result": {
+          "sentence": "Backup is off on this computer.",
+          "setup": {
+            "invitation": "unknown",
+            "state": "off"
+          },
+          "state": "off"
+        }
+      }
+    },
+    "watch_invited": {
+      "frame": "stream_data",
+      "method": "backup.overview_watch",
+      "reply": {
+        "sentence": "Backup is off on this computer.",
+        "setup": {
+          "invitation": "invited",
+          "state": "off"
+        },
+        "state": "off"
+      }
+    },
+    "watch_unknown": {
+      "frame": "stream_data",
+      "method": "backup.overview_watch",
+      "reply": {
+        "sentence": "Backup is off on this computer.",
+        "setup": {
+          "invitation": "unknown",
+          "state": "off"
+        },
+        "state": "off"
+      }
+    }
+  }
+}

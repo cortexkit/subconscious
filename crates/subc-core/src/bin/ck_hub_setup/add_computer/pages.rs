@@ -169,12 +169,12 @@ pub(super) fn last(added: &Added, connect_only: bool) -> Page {
     let mut page = Page::new(
         title(connect_only),
         &[],
-        &["Go on", "That's wrong: undo it"],
+        &["Continue", "That's wrong: undo it"],
     );
     page.lead = Some(added_sentence(added));
     if !added.accepted {
         page.lines
-            .push("Go on only if this is your account. Until then nothing is shared.".into());
+            .push("Continue only if this is your account. Until then nothing is shared.".into());
     }
     let waits = waits_sentence(added);
     let only_names = waits.is_some() || !added.accepted;

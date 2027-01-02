@@ -1036,7 +1036,7 @@ async fn run_setup(
                 && !ck_hub_setup::has_joined_others(connection).await
             {
                 // The person said that this computer joins others, and it hasn't. It
-                // can even be in their account already, waiting for their "Go on".
+                // can even be in their account already, waiting for their "Continue".
                 let begun = ck_hub_setup::Adding::begin(program, connection).await;
                 if !matches!(begun, ck_hub_setup::AddCode::Unavailable) {
                     adding = Some(begun);

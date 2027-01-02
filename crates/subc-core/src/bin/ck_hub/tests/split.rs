@@ -602,6 +602,8 @@ async fn join_split_says_nothing_about_paused_permissions_that_count_again() {
     let released = json!({"phase":"complete"});
     for next in [
         done(),
+        // What the service says once it has forgotten the finished recovery.
+        with(done(), "permission_recovery", Value::Null),
         with(waits_for(&[]), "permission_recovery", released.clone()),
     ] {
         let mut calls = joined(waits_for(&[OWN, WORK]), Some(Ok(computers())));

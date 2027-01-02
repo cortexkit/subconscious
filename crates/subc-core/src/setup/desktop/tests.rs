@@ -830,7 +830,7 @@ fn desktop_transactions_keep_signed_bytes_and_never_probe_the_app() {
         launcher.lines().find(|line| line.starts_with("Exec=")),
         Some(
             format!(
-                "Exec=\"{}\" app open alfonso-desktop",
+                "Exec=\"{}\" app open alfonso-desktop %u",
                 paths.ck_path().display()
             )
             .as_str()

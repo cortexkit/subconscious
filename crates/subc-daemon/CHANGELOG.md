@@ -2,6 +2,7 @@
 
 ## 0.84.18
 
+- On Windows, an update that you started from another computer no longer ends with "Start the update again to finish it" after all parts were updated.
 - A module can pass a confirmation back to the terminal of the command that called its opener module. This changes where the question appears, not who may ask or which actions can skip it. Closing either route withdraws the question.
 
 ## 0.84.17

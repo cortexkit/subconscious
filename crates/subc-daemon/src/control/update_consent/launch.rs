@@ -42,56 +42,68 @@ pub(super) fn installed_ck(root: &Path) -> io::Result<PathBuf> {
 
 fn environment() -> Vec<(OsString, OsString)> {
     std::env::vars_os()
-        .filter(|(name, _)| {
-            let name = name.to_string_lossy();
-            let name = name.to_ascii_uppercase();
-            #[cfg(feature = "test-support")]
-            if matches!(
-                name.as_str(),
-                "CK_TEST_RELEASE_INDEX_PUBKEY"
-                    | "CK_UPDATE_CACHE_PATH"
-                    | "SUBC_TEST_CONFIG_GATE"
-                    | "SUBC_PORT"
-                    | "SUBC_CGROUP_PLACEMENT"
-                    | "SUBC_TEST_OPERATOR_SCRIPT"
-                    | "SUBC_TEST_OPERATOR_EVENTS"
-                    | "CK_TEST_OPERATOR_PROMPT"
-            ) {
-                return true;
-            }
-            name.starts_with("LC_")
-                || matches!(
-                    name.as_str(),
-                    "HOME"
-                        | "USER"
-                        | "LOGNAME"
-                        | "USERPROFILE"
-                        | "APPDATA"
-                        | "LOCALAPPDATA"
-                        | "SYSTEMROOT"
-                        | "WINDIR"
-                        | "PROGRAMDATA"
-                        | "LANG"
-                        | "LANGUAGE"
-                        | "TZ"
-                        | "TEMP"
-                        | "TMP"
-                        | "TMPDIR"
-                        | "XDG_RUNTIME_DIR"
-                        | "XDG_DATA_HOME"
-                        | "XDG_CONFIG_HOME"
-                        | "XDG_STATE_HOME"
-                        | "XDG_CACHE_HOME"
-                        | "DBUS_SESSION_BUS_ADDRESS"
-                        | "CK_RELEASE_INDEX_URL"
-                        | "HTTP_PROXY"
-                        | "HTTPS_PROXY"
-                        | "ALL_PROXY"
-                        | "NO_PROXY"
-                )
-        })
+        .filter(|(name, _)| passes_to_update(&name.to_string_lossy()))
         .chain(system_path())
         .collect()
+}
+
+fn passes_to_update(name: &str) -> bool {
+    let name = name.to_ascii_uppercase();
+    #[cfg(feature = "test-support")]
+    if matches!(
+        name.as_str(),
+        "CK_TEST_RELEASE_INDEX_PUBKEY"
+            | "CK_UPDATE_CACHE_PATH"
+            | "SUBC_TEST_CONFIG_GATE"
+            | "SUBC_PORT"
+            | "SUBC_CGROUP_PLACEMENT"
+            | "SUBC_TEST_OPERATOR_SCRIPT"
+            | "SUBC_TEST_OPERATOR_EVENTS"
+            | "CK_TEST_OPERATOR_PROMPT"
+    ) {
+        return true;
+    }
+    name.starts_with("LC_")
+        || matches!(
+            name.as_str(),
+            "HOME"
+                | "USER"
+                | "LOGNAME"
+                // On Windows, the name of our connection file is made from it. Without it, the
+                // vault's command-line program doesn't find the service.
+                | "USERNAME"
+                | "USERDOMAIN"
+                | "COMPUTERNAME"
+                | "USERPROFILE"
+                | "HOMEDRIVE"
+                | "HOMEPATH"
+                | "APPDATA"
+                | "LOCALAPPDATA"
+                | "SYSTEMROOT"
+                | "WINDIR"
+                | "PROGRAMDATA"
+                | "PATHEXT"
+                | "PROCESSOR_ARCHITECTURE"
+                | "NUMBER_OF_PROCESSORS"
+                | "OS"
+                | "LANG"
+                | "LANGUAGE"
+                | "TZ"
+                | "TEMP"
+                | "TMP"
+                | "TMPDIR"
+                | "XDG_RUNTIME_DIR"
+                | "XDG_DATA_HOME"
+                | "XDG_CONFIG_HOME"
+                | "XDG_STATE_HOME"
+                | "XDG_CACHE_HOME"
+                | "DBUS_SESSION_BUS_ADDRESS"
+                | "CK_RELEASE_INDEX_URL"
+                | "HTTP_PROXY"
+                | "HTTPS_PROXY"
+                | "ALL_PROXY"
+                | "NO_PROXY"
+        )
 }
 
 fn system_path() -> Option<(OsString, OsString)> {
@@ -214,4 +226,17 @@ pub(super) async fn detached(_program: PathBuf, _args: Vec<OsString>) -> io::Res
         io::ErrorKind::Unsupported,
         "detached update",
     ))
+}
+
+/// An update that lacks one of these finishes its parts and then fails at a vault step,
+/// because `ck auth` can't work out the connection file's name.
+#[cfg(test)]
+#[test]
+fn an_update_knows_whose_computer_it_runs_on() {
+    for name in ["USER", "USERNAME", "UserDomain", "HOME", "USERPROFILE"] {
+        assert!(passes_to_update(name), "{name}");
+    }
+    for name in ["SUBC_CONNECTION_FILE", "PATH", "GITHUB_TOKEN"] {
+        assert!(!passes_to_update(name), "{name}");
+    }
 }

@@ -36,8 +36,13 @@ export default defineConfig({
     remarkPlugins: (defaults) => [remarkCommandHelp, ...defaults.flatMap((entry) =>
       Array.isArray(entry) && entry[0] === remarkHeading ? [entry, remarkSettingsAnchors] : [entry])],
     rehypeCodeOptions: {
-      themes: { light: 'github-light' },
-      defaultColor: 'light',
+      themes: { light: 'github-light', dark: 'github-dark' },
+      // GitHub's colours are made for white and for near black. Our code blocks are a warm gray, where these would have
+      // less contrast than 4.5 to 1.
+      colorReplacements: {
+        'github-light': { '#6a737d': '#5f5957', '#d73a49': '#b3293a', '#22863a': '#1c6e30', '#e36209': '#a04000' },
+        'github-dark': { '#6a737d': '#aaa29b' },
+      },
       fallbackLanguage: 'plaintext',
     },
   },

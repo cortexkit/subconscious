@@ -41,6 +41,12 @@ CI sets `DOCS_SITE_OFFLINE=1` to deny network access to `next build` using
 `unshare -rn`. Run `scripts/build.sh --replay` to export again using the existing
 `content/docs/` tree and installed dependencies, without retrieving any inputs.
 
+`app/look.css` holds the look that CortexKit's websites share: colours, shadows and shapes, in light and
+dark. It depends on nothing else, so another site can take the file as it is. `app/global.css` maps
+Fumadocs' names onto it. The page follows the system's look until a reader picks one with the switch; the
+browser keeps that choice under `theme` in its local storage, and nothing else is stored. Fonts and icons
+come from this repository or the locked packages, never from another host.
+
 To run the export tests, build `ck` as above, then run `npm ci`,
 `./node_modules/.bin/playwright install chromium`, and `npm run test:export` in
 this directory. The tests replace the generated `content/docs/` and `out/`

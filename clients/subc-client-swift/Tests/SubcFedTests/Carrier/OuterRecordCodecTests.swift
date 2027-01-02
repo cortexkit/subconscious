@@ -21,6 +21,36 @@ final class OuterRecordCodecTests: XCTestCase {
         try decoder.finish()
     }
 
+    /// A connection can stay open for days. What has been handed on must not stay in memory.
+    func testTCPDecoderGivesBackWhatItHandedOn() throws {
+        let record = try FedOuterRecordCodec.encode(Data(repeating: 7, count: 60_000))
+        var decoder = FedTCPRecordDecoder()
+        var received = 0
+        let before = Self.footprint()
+        // Reads that end in the middle of a record, as they come from a socket.
+        var rest = Data()
+        for _ in 0..<2_000 {
+            let bytes = rest + record
+            received += try decoder.append(Data(bytes.prefix(bytes.count - 1_000))).count
+            rest = Data(bytes.suffix(1_000))
+        }
+        XCTAssertEqual(received, 1_999)
+        XCTAssertLessThan(Self.footprint() - before, 40_000_000, "120 MB went through it")
+        XCTAssertEqual(try decoder.append(rest), [Data(repeating: 7, count: 60_000)])
+        try decoder.finish()
+    }
+
+    private static func footprint() -> Int {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
+        let result = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+            }
+        }
+        return result == KERN_SUCCESS ? Int(info.phys_footprint) : 0
+    }
+
     func testWebSocketRequiresOneCompleteBinaryRecord() throws {
         let payload = Data([0xaa, 0xbb])
         let record = try FedOuterRecordCodec.encode(payload)

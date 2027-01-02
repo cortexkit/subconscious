@@ -125,6 +125,9 @@ public struct FedTCPRecordDecoder: Sendable {
             }
         }
         buffer.append(bytes)
+        // `removeFirst` only moves the start of a Data, and the next append grows the memory behind it. Without a copy of what is left, a connection
+        // would keep every byte that it has ever received.
+        defer { if buffer.startIndex > 0 { buffer = Data(buffer) } }
         var records: [Data] = []
 
         while true {

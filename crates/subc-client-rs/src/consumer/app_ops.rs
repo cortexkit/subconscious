@@ -348,7 +348,30 @@ impl SubcConsumer {
     /// This waits up to 295 seconds, independent of `call_timeout`: a new version
     /// that waits is put in place first, and a test build asks a person.
     pub async fn app_open(&self, app: &str) -> Result<subc_control::AppOpenReply, AppOpenError> {
-        let body = serde_json::to_vec(&subc_control::AppOpenRequest::new(app))
+        self.app_open_request(subc_control::AppOpenRequest::new(app))
+            .await
+    }
+
+    /// Open an installed app, deferring the open if this process is the copy the
+    /// daemon launched and is still running. In that case
+    /// [`subc_control::AppOpenReply::opens_after_exit`] identifies the immediate
+    /// acknowledgement, not a promise that the next launch succeeds. The daemon
+    /// waits at most 20 seconds for this copy to exit.
+    ///
+    /// An older daemon ignores the request member and answers as for [`Self::app_open`].
+    pub async fn app_open_after_exit(
+        &self,
+        app: &str,
+    ) -> Result<subc_control::AppOpenReply, AppOpenError> {
+        self.app_open_request(subc_control::AppOpenRequest::new(app).with_after_exit())
+            .await
+    }
+
+    async fn app_open_request(
+        &self,
+        request: subc_control::AppOpenRequest,
+    ) -> Result<subc_control::AppOpenReply, AppOpenError> {
+        let body = serde_json::to_vec(&request)
             .map_err(|err| CallError::not_sent(format!("failed to encode app.open: {err}")))?;
         let deadline = Instant::now() + crate::OPERATOR_CONFIRM_TIMEOUT;
         match self.shared.control_call(body, deadline).await? {

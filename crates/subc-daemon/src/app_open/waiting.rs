@@ -50,7 +50,7 @@ impl ControlHandler {
     /// still being updated and must not be opened now.
     pub(super) async fn place_waiting_app(&self) -> bool {
         #[cfg(test)]
-        if let Some(answer) = self.app_open_test_place {
+        if let Some(answer) = &self.app_open_test_place {
             return blocks(answer().as_bytes());
         }
         let Some(install) = self.install_root() else {

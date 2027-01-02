@@ -3251,11 +3251,28 @@ that has the module lists it.
 `{"op":"app.open","app":"<id>"}` replies with
 `{"op":"app.open","status":"launched","pid":4242}` or
 `{"op":"app.open","status":"already_running","pid":4242}`.
-The refusal checks are, in order: `app_open_not_used` (macOS),
-`app_open_disabled` (release launch off and no applicable test approval), `app_unknown`, `app_not_installed`,
-`app_updating` (a new version is being put in place; the same call works a moment later), and
-`app_verification_failed`. The already-running success check precedes the
-installation check.
+The refusal checks are, in order: `app_open_not_used` (macOS or no launcher),
+`app_open_disabled` (release launch off and no applicable test approval),
+`app_unknown`, `app_updating` (a new version is being put in place; the same call
+works a moment later), `app_not_installed`, and `app_verification_failed`. The
+already-running success check comes between the unknown-app and updating checks.
+
+On Windows and Linux, the running copy can send
+`{"op":"app.open","app":"<id>","after_exit":true}` before it exits. At the
+already-running check, the daemon checks that the connection belongs to the
+copy it launched and that the launch is still live. It immediately replies
+`{"op":"app.open","status":"after_exit","pid":4242}`, naming the old copy.
+Only one wait runs per app; repeats from the running copy get the same reply.
+The wait survives the connection but not the service. If the copy exits within
+20 seconds, the daemon tries an ordinary open: it places any waiting version,
+checks the resulting installation, asks the person for approval if it is a
+trusted test build, and starts nothing if a copy is already running. A timeout
+starts nothing. The daemon logs how the background open ended.
+
+Leave `after_exit` out when false. It changes no other answer: a different
+caller still gets `already_running`, an app that is not running opens as usual,
+and refusals stay refusals (including `app_open_not_used` on platforms without a
+launcher). Older services ignore the member.
 
 On Linux two refusals follow. `app_no_desktop`: this account has no desktop open on
 the computer, and nothing was started. At each start the service asks the person's
@@ -3266,9 +3283,10 @@ the app ended with an error within a second after its start. When a package is
 missing (exit code 78 from Alfonso 0.2.1 on), the message says so and names the
 command that tells which one.
 
-The Rust client's `SubcConsumer::app_open` returns the open
-`AppOpenReply` status, or `AppOpenError::Refused { code, message }` for any
-daemon error frame; other failures are `AppOpenError::Call`. Future status
+The Rust client's `SubcConsumer::app_open` and `SubcConsumer::app_open_after_exit`
+return `AppOpenReply` or `AppOpenError::Refused { code, message }` for any daemon
+error frame; other failures are `AppOpenError::Call`. Use
+`AppOpenReply::opens_after_exit()` to recognize the deferred reply. Future status
 strings and refusal codes are preserved. Handler-produced examples and the
 regeneration command are in [`app-open-v1`](../vectors/app-open-v1/README.md).
 Test: `app_open_vectors_match_real_handler_bytes` (`crates/subc-daemon/src/app_open/tests.rs`).

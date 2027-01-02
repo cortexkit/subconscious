@@ -366,6 +366,8 @@ pub struct ControlHandler {
     /// process. Presence prompts run after the lock is released so a pending
     /// answer cannot delay untrust.
     pub(crate) app_open_launch_lock: std::sync::Arc<tokio::sync::Mutex<()>>,
+    #[cfg(any(windows, target_os = "linux", test))]
+    pub(crate) app_open_after_exit: crate::app_open::AfterExitOpens,
     // Portable wire samples exercise dispatch without starting an OS process.
     #[cfg(test)]
     pub(crate) app_open_test_platform: Option<crate::operator_apps::AppOpenPlatform>,
@@ -374,7 +376,7 @@ pub struct ControlHandler {
     /// What the installed `ck` answers when `app.open` lets it place a waiting
     /// version.
     #[cfg(test)]
-    pub(crate) app_open_test_place: Option<fn() -> String>,
+    pub(crate) app_open_test_place: Option<Arc<dyn Fn() -> String + Send + Sync>>,
     #[cfg(test)]
     pub(crate) config_review_test_reply: Option<subc_protocol::config::ConfigReviewReply>,
     #[cfg(test)]
@@ -442,7 +444,7 @@ pub struct ControlHandler {
     /// changes are logged at INFO with `cause=daemon_shutdown` instead of at
     /// their usual severity (see [`log_requirement_events`]). A handler built
     /// without one has a flag that is never set.
-    daemon_shutdown: DaemonShutdownFlag,
+    pub(crate) daemon_shutdown: DaemonShutdownFlag,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(crate) upgrade: Option<Arc<upgrade_in_place::Runtime>>,
     daemon_provenance: DaemonProvenanceFacts,
@@ -622,6 +624,8 @@ impl ControlHandler {
             setup: permission_setup::Service::native(),
             launch_table: std::sync::Arc::new(crate::app_open::LaunchTable::new()),
             app_open_launch_lock: std::sync::Arc::new(tokio::sync::Mutex::new(())),
+            #[cfg(any(windows, target_os = "linux", test))]
+            app_open_after_exit: crate::app_open::AfterExitOpens::default(),
             #[cfg(test)]
             app_open_test_platform: None,
             #[cfg(test)]

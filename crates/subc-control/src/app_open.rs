@@ -6,7 +6,7 @@
 //! of the codes below. It checks, in order: whether the platform uses
 //! `app.open` at all ([`APP_OPEN_NOT_USED`]), whether it is switched on
 //! ([`APP_OPEN_DISABLED`]), whether the app is known ([`APP_UNKNOWN`]),
-//! whether the app is already running (an `already_running` reply), whether a
+//! whether the app is already running (an `already_running` or `after_exit` reply), whether a
 //! new version is being put in place ([`APP_UPDATING`]), whether the app is
 //! installed ([`APP_NOT_INSTALLED`]), and whether the installed binary passes
 //! verification ([`APP_VERIFICATION_FAILED`]). On Linux it then looks for a
@@ -38,6 +38,10 @@ pub const APP_NO_DESKTOP: &str = "app_no_desktop";
 /// after its start.
 pub const APP_ENDED_AT_START: &str = "app_ended_at_start";
 
+/// Wire status for an open deferred until the running copy exits. It uses
+/// `AppOpenStatus::Unknown` so matches on the public enum stay exhaustive.
+pub const APP_OPEN_AFTER_EXIT: &str = "after_exit";
+
 /// Every `app.open` refusal code, in the order the daemon checks them.
 pub const APP_OPEN_ERROR_CODES: [&str; 8] = [
     APP_OPEN_NOT_USED,
@@ -59,6 +63,10 @@ pub struct AppOpenRequest {
     op: AppOpenOp,
     /// The app's identifier in the daemon's compiled app table.
     pub app: String,
+    /// Ask to open the app again after this process exits, if this process is
+    /// the running copy that the daemon launched.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub after_exit: bool,
 }
 
 impl AppOpenRequest {
@@ -66,7 +74,14 @@ impl AppOpenRequest {
         Self {
             op: AppOpenOp::Open,
             app: app.into(),
+            after_exit: false,
         }
+    }
+
+    /// Ask the daemon to wait for this running copy to exit before opening it again.
+    pub fn with_after_exit(mut self) -> Self {
+        self.after_exit = true;
+        self
     }
 }
 
@@ -109,6 +124,22 @@ impl AppOpenReply {
             pid,
         }
     }
+
+    /// The daemon will wait for this pid to exit before trying to open the app.
+    /// The status uses `Unknown` to keep existing exhaustive matches valid.
+    pub fn after_exit(pid: u32) -> Self {
+        Self {
+            op: AppOpenOp::Open,
+            status: AppOpenStatus::Unknown(APP_OPEN_AFTER_EXIT.into()),
+            pid,
+        }
+    }
+
+    /// Whether this reply acknowledges a deferred open. Check this rather than
+    /// a dedicated status variant, which would break existing exhaustive matches.
+    pub fn opens_after_exit(&self) -> bool {
+        matches!(&self.status, AppOpenStatus::Unknown(status) if status == APP_OPEN_AFTER_EXIT)
+    }
 }
 
 // A required, single-valued field both emits the op and refuses a missing or
@@ -134,6 +165,33 @@ mod tests {
             serde_json::json!({"status": "launched", "pid": 1})
         )
         .is_err());
+    }
+
+    #[test]
+    fn app_open_request_omits_after_exit_unless_requested() {
+        let legacy = r#"{"op":"app.open","app":"a"}"#;
+        let current = r#"{"op":"app.open","app":"a","after_exit":true}"#;
+        let decoded: AppOpenRequest = serde_json::from_str(legacy).unwrap();
+        assert_eq!(decoded, AppOpenRequest::new("a"));
+        assert!(!decoded.after_exit);
+        assert_eq!(
+            serde_json::to_string(&AppOpenRequest::new("a")).unwrap(),
+            legacy
+        );
+        let decoded: AppOpenRequest = serde_json::from_str(current).unwrap();
+        assert!(decoded.after_exit);
+        assert_eq!(decoded, AppOpenRequest::new("a").with_after_exit());
+        assert_eq!(serde_json::to_string(&decoded).unwrap(), current);
+    }
+
+    #[test]
+    fn app_open_after_exit_reply_round_trips() {
+        let wire = r#"{"op":"app.open","status":"after_exit","pid":7}"#;
+        let reply: AppOpenReply = serde_json::from_str(wire).unwrap();
+        assert!(reply.opens_after_exit());
+        assert_eq!(reply, AppOpenReply::after_exit(7));
+        assert_eq!(serde_json::to_string(&reply).unwrap(), wire);
+        assert!(!AppOpenReply::already_running(7).opens_after_exit());
     }
 
     #[test]

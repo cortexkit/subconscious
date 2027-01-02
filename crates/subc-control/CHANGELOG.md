@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.52.46
+
+- `app.open` can request `after_exit` and report that the running copy will be reopened after it exits.
+
 ## 0.52.45
 
 - `computer.read` no longer sends the legacy `accepted` member. The public Rust field is unchanged; read `approvals` from the JSON for current services.

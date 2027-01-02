@@ -1,0 +1,12 @@
+{
+  "reply": {
+    "op": "app.open",
+    "pid": 4242,
+    "status": "already_running"
+  },
+  "request": {
+    "after_exit": true,
+    "app": "test-app",
+    "op": "app.open"
+  }
+}

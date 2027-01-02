@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.52.56
+
+- `SubcConsumer::app_open_after_exit` lets the running app ask the service to open it again after it exits.
+
 ## 0.52.55
 
 - Add `supports_update_consent` and `updates_withdraw_at`. Update approval operations require the connected service to advertise `update-consent/v1`.

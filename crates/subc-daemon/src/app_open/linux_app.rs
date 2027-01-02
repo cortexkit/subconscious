@@ -2,6 +2,10 @@
 //! program that the service opened itself, that hides its memory from other
 //! programs, and that connects to a local socket.
 
+use super::{
+    after_exit_frame, app_open_frame, assert_app_open_status, assert_worker_event,
+    attach_app_open_handler,
+};
 use super::{call_app_open, linux_tests::*, response_body, route_ctx};
 use crate::{
     control::ControlHandler,
@@ -254,4 +258,167 @@ impl LinuxApp {
         let reply = request(handler, &ctx, ask).await;
         assert_eq!(reply["removed"], true);
     }
+}
+
+#[tokio::test]
+async fn linux_app_open_after_exit_relaunches_once_without_the_connection() {
+    let mut handler = ControlHandler::default();
+    let app = LinuxApp::open(&mut handler, Build::Release).await;
+    let (events_tx, mut events) = tokio::sync::mpsc::unbounded_channel();
+    handler.app_open_after_exit.test_events = Some(events_tx);
+    let handler = attach_app_open_handler(handler);
+    let old = handler.launch_table.live_entry(ALFONSO).unwrap();
+    let (ctx, _rx) = route_ctx(7);
+    app.connect(&handler, ctx.connection_id);
+    for corr in [1, 2] {
+        assert_app_open_status(
+            &handler,
+            &ctx,
+            after_exit_frame(corr, ALFONSO),
+            "after_exit",
+            old.pid,
+        )
+        .await;
+    }
+    assert_worker_event(&mut events, "started").await;
+    assert_eq!(handler.launch_table.live_entry(ALFONSO), Some(old));
+    handler.cleanup_connection(ctx.connection_id).unwrap();
+    drop(ctx);
+    kill(old.pid);
+    assert_worker_event(&mut events, "launched").await;
+    let new = handler.launch_table.live_entry(ALFONSO).unwrap();
+    assert_ne!(new.pid, old.pid);
+    assert_ne!(new.incarnation, old.incarnation);
+    assert!(
+        events.try_recv().is_err(),
+        "one wait and one background open"
+    );
+    kill(new.pid);
+}
+
+#[tokio::test]
+async fn linux_app_open_after_exit_ignores_other_callers_and_requires_the_flag() {
+    let mut handler = ControlHandler::default();
+    let app = LinuxApp::open(&mut handler, Build::Release).await;
+    let (events_tx, mut events) = tokio::sync::mpsc::unbounded_channel();
+    handler.app_open_after_exit.test_events = Some(events_tx);
+    let handler = attach_app_open_handler(handler);
+    let (other, _other_rx) = route_ctx(8);
+    let _other_app = app
+        .connect_other_program(&handler, other.connection_id)
+        .await;
+    assert_app_open_status(
+        &handler,
+        &other,
+        after_exit_frame(1, ALFONSO),
+        "already_running",
+        app.pid,
+    )
+    .await;
+    let (own, _own_rx) = route_ctx(7);
+    app.connect(&handler, own.connection_id);
+    assert_app_open_status(
+        &handler,
+        &own,
+        app_open_frame(1, ALFONSO),
+        "already_running",
+        app.pid,
+    )
+    .await;
+    app.end(&handler).await;
+    assert!(events.try_recv().is_err(), "neither caller starts a wait");
+    assert!(handler.launch_table.live_entry(ALFONSO).is_none());
+}
+
+#[tokio::test]
+async fn linux_app_open_after_exit_times_out_without_relaunching() {
+    let mut handler = ControlHandler::default();
+    let app = LinuxApp::open(&mut handler, Build::Release).await;
+    let (events_tx, mut events) = tokio::sync::mpsc::unbounded_channel();
+    handler.app_open_after_exit.test_events = Some(events_tx);
+    handler.app_open_after_exit.test_limit = Some(Duration::from_millis(100));
+    let handler = attach_app_open_handler(handler);
+    let old = handler.launch_table.live_entry(ALFONSO).unwrap();
+    let (ctx, _rx) = route_ctx(7);
+    app.connect(&handler, ctx.connection_id);
+    assert_app_open_status(
+        &handler,
+        &ctx,
+        after_exit_frame(1, ALFONSO),
+        "after_exit",
+        old.pid,
+    )
+    .await;
+    assert_worker_event(&mut events, "started").await;
+    assert_worker_event(&mut events, "still_running").await;
+    assert_eq!(handler.launch_table.live_entry(ALFONSO), Some(old));
+    app.end(&handler).await;
+    assert!(handler.launch_table.live_entry(ALFONSO).is_none());
+    assert!(events.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn linux_app_open_after_exit_places_the_waiting_version_before_verification() {
+    let mut handler = ControlHandler::default();
+    let app = LinuxApp::open(&mut handler, Build::Release).await;
+    // The new release index names only the waiting image. Launch cannot succeed
+    // until the placement operation replaces the old installed bytes with it.
+    let installed = app.program.clone();
+    let old_bytes = std::fs::read(&installed).unwrap();
+    let release = ScratchDir::new("app-open-waiting-release");
+    let waiting = sleeper(&release);
+    let new_bytes = std::fs::read(&waiting).unwrap();
+    assert_ne!(old_bytes, new_bytes);
+    let signed = signed_handler(&release, waiting.clone()).operator_app_policy;
+    handler.operator_app_policy.linux_release_index_dir = signed.linux_release_index_dir;
+    handler.operator_app_policy.release_index_test_key = signed.release_index_test_key;
+    handler.app_open_test_place = Some(Arc::new(move || {
+        std::fs::rename(&waiting, &installed).unwrap();
+        r#"{"schema":"ck.app.place/v1","state":"placed","version":"1.2.10","reopened":false,"reason":null,"sentence":""}"#.into()
+    }));
+    let (events_tx, mut events) = tokio::sync::mpsc::unbounded_channel();
+    handler.app_open_after_exit.test_events = Some(events_tx);
+    let handler = attach_app_open_handler(handler);
+    let (ctx, _rx) = route_ctx(7);
+    app.connect(&handler, ctx.connection_id);
+    assert_app_open_status(
+        &handler,
+        &ctx,
+        after_exit_frame(1, ALFONSO),
+        "after_exit",
+        app.pid,
+    )
+    .await;
+    assert_worker_event(&mut events, "started").await;
+    assert_eq!(std::fs::read(&app.program).unwrap(), old_bytes);
+    kill(app.pid);
+    assert_worker_event(&mut events, "launched").await;
+    let new = handler.launch_table.live_entry(ALFONSO).unwrap();
+    assert_ne!(new.pid, app.pid);
+    assert_eq!(std::fs::read(&app.program).unwrap(), new_bytes);
+    kill(new.pid);
+}
+
+#[tokio::test]
+async fn linux_app_open_after_exit_stops_waiting_on_daemon_shutdown() {
+    let mut handler = ControlHandler::default();
+    let app = LinuxApp::open(&mut handler, Build::Release).await;
+    let (events_tx, mut events) = tokio::sync::mpsc::unbounded_channel();
+    handler.app_open_after_exit.test_events = Some(events_tx);
+    let handler = attach_app_open_handler(handler);
+    let (ctx, _rx) = route_ctx(7);
+    app.connect(&handler, ctx.connection_id);
+    assert_app_open_status(
+        &handler,
+        &ctx,
+        after_exit_frame(1, ALFONSO),
+        "after_exit",
+        app.pid,
+    )
+    .await;
+    assert_worker_event(&mut events, "started").await;
+    handler.daemon_shutdown.set_for_test();
+    app.end(&handler).await;
+    assert_worker_event(&mut events, "refused").await;
+    assert!(handler.launch_table.live_entry(ALFONSO).is_none());
 }

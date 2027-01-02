@@ -1,0 +1,7 @@
+{
+  "approver_list": "place_adder",
+  "op": "operator.confirm",
+  "route_channel": 4,
+  "route_epoch": 2,
+  "summary": "Show a code to add this computer?"
+}

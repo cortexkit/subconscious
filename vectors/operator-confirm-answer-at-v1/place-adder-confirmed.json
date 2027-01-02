@@ -1,0 +1,19 @@
+{
+  "question": "approve a request from Connected Devices: Show a code to add this computer? Whoever adds it with this code can then also approve what this computer asks for. (requested by a local program)",
+  "reply": {
+    "body": {
+      "answered_at": "this_computer",
+      "interactive": true,
+      "op": "operator.confirm",
+      "outcome": "confirmed"
+    },
+    "type": "RESPONSE"
+  },
+  "request": {
+    "approver_list": "place_adder",
+    "op": "operator.confirm",
+    "route_channel": 3,
+    "route_epoch": 1,
+    "summary": "Show a code to add this computer?"
+  }
+}

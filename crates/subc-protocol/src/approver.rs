@@ -16,6 +16,8 @@ use serde::{Deserialize, Serialize};
 pub const KEYS_V1: &str = "approver.keys/v1";
 pub const TAKE_OVER_OP: &str = "approver.take_over";
 pub const OFFER_OP: &str = "approver.offer";
+/// Listed in the hello answer like the others. An older service doesn't have it.
+pub const PLACE_OP: &str = "approver.place";
 pub const END_OP: &str = "approver.end";
 pub const READ_OP: &str = "approver.read";
 pub const ANNOUNCED_OP: &str = "approver.announced";
@@ -27,6 +29,9 @@ pub const CHANGED_V1: &str = "approver.changed/v1";
 /// [`ApproverListChange`] as `approver_list`. Send the member only on such a connection. An
 /// older service ignores it, asks without its own sentence, and later asks a second time.
 pub const LIST_START_ANEW_V1: &str = "approver-list-start-anew/v1";
+/// In the service's `HELLO_ACK.subc_capabilities`: `approver_list` can also be
+/// [`ApproverListChange::PlaceAdder`]. A service without it refuses that value.
+pub const LIST_PLACE_ADDER_V1: &str = "approver-list-place-adder/v1";
 
 /// The connection isn't the Connected Devices that the service started.
 pub const SENDER_NOT_ALLOWED: &str = "approver_sender_not_allowed";
@@ -38,8 +43,14 @@ pub const COMPUTER_CHANGED: &str = "approver_computer_changed";
 pub const STORE_UNAVAILABLE: &str = "approver_store_unavailable";
 /// An offer, end or read before a successful [`TakeOverRequest`] on this registration.
 pub const TAKE_OVER_FIRST: &str = "approver_take_over_first";
+/// A [`PlaceRequest`] on a computer that isn't new, without a person's remembered yes.
+/// Nothing changed.
+pub const NOT_CONFIRMED: &str = "approver_not_confirmed";
 /// The list holds as many keys as it can. End one first.
 pub const LIST_FULL: &str = "approver_list_full";
+
+/// The entry of `may_add` with which a device may bring one computer app to the list.
+pub const MAY_ADD_APP: &str = "app";
 
 /// How many keys one list holds, waiting ones included.
 pub const KEYS_MAX: usize = 64;
@@ -59,6 +70,7 @@ macro_rules! op {
 }
 op!(TakeOverOp, "approver.take_over");
 op!(OfferOp, "approver.offer");
+op!(PlaceOp, "approver.place");
 op!(EndOp, "approver.end");
 op!(ReadOp, "approver.read");
 op!(AnnouncedOp, "approver.announced");
@@ -277,6 +289,12 @@ impl TakeOverReply {
 pub struct OfferRequest {
     op: OfferOp,
     pub device: ApproverKey,
+    /// The static public key of the computer that vouches for the app whose key this is, 64
+    /// lowercase hex digits. If a person confirmed that computer with [`MAY_ADD_APP`] in the
+    /// last 24 hours, the service takes one key of an app this way. Counts only for
+    /// [`ApproverKind::PairedDesktop`]. An older service ignores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub added_by: Option<String>,
 }
 
 impl OfferRequest {
@@ -284,7 +302,14 @@ impl OfferRequest {
         Self {
             op: OfferOp::Op,
             device,
+            added_by: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_added_by(mut self, device_key: String) -> Self {
+        self.added_by = Some(device_key);
+        self
     }
 }
 
@@ -305,6 +330,35 @@ impl OfferReply {
     }
 }
 
+/// Opens the place for the first key of the device that adds this computer with a code, as a
+/// confirmed [`ApproverPairing`] does: for one key and for 24 hours. If the device's only key
+/// waits already, that key is taken instead.
+///
+/// The service does it only in two cases: on a new computer, whose list began without any key
+/// at most 24 hours ago and never had a place or a key that could approve, or after a
+/// person's yes to [`ApproverListChange::PlaceAdder`]. Otherwise it answers
+/// [`NOT_CONFIRMED`]. The answer is the same request again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct PlaceRequest {
+    op: PlaceOp,
+    /// The device's static public key, 64 lowercase hex digits.
+    pub device_key: String,
+    /// Which kinds of devices this one may add later, as in [`ApproverPairing::may_add`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub may_add: Vec<String>,
+}
+
+impl PlaceRequest {
+    pub fn new(device_key: String, may_add: Vec<String>) -> Self {
+        Self {
+            op: PlaceOp::Op,
+            device_key,
+            may_add,
+        }
+    }
+}
+
 /// Takes keys away. It needs no question, because it only takes authority away.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -317,7 +371,8 @@ pub struct EndRequest {
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum EndWhat {
-    /// A device that isn't paired any more: all its keys, and the open place for its first one.
+    /// A device that isn't paired any more: all its keys, and the open places for its first
+    /// one and for an app that it adds.
     DeviceKey(String),
     /// One key, by its fingerprint.
     Key(String),
@@ -430,7 +485,9 @@ impl AnnouncedRequest {
 pub struct ApproverPairing {
     /// The device's static public key, 64 lowercase hex digits.
     pub device_key: String,
-    /// Which kinds of devices this one may add later. Part of what the person confirms.
+    /// Which kinds of devices this one may add later. Part of what the person confirms. With
+    /// [`MAY_ADD_APP`], the yes also opens a place for the key of one app that this device
+    /// vouches for within the same 24 hours. See [`OfferRequest::added_by`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub may_add: Vec<String>,
 }
@@ -456,6 +513,11 @@ pub enum ApproverListChange {
     /// minutes. The next [`TakeOverRequest`] with another `computer` then starts the list
     /// anew and is answered with the empty list, without a second question.
     StartAnew,
+    /// A person here lets another computer add this one with a code. The service adds a
+    /// sentence of its own, asks only at this computer, and remembers an interactive yes for
+    /// 30 minutes. It allows one [`PlaceRequest`], as long as the list belongs to the same
+    /// `computer`. Only for a service with [`LIST_PLACE_ADDER_V1`].
+    PlaceAdder,
     Unknown(String),
 }
 
@@ -463,6 +525,7 @@ impl Serialize for ApproverListChange {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.serialize_str(match self {
             Self::StartAnew => "start_anew",
+            Self::PlaceAdder => "place_adder",
             Self::Unknown(value) => value,
         })
     }
@@ -472,6 +535,7 @@ impl<'de> Deserialize<'de> for ApproverListChange {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         Ok(match String::deserialize(deserializer)?.as_str() {
             "start_anew" => Self::StartAnew,
+            "place_adder" => Self::PlaceAdder,
             value => Self::Unknown(value.to_owned()),
         })
     }

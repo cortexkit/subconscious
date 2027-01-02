@@ -1,0 +1,12 @@
+{
+  "added_by": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+  "device": {
+    "alg": "p256",
+    "device_key": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+    "kind": "paired_desktop",
+    "name": "Example laptop",
+    "pairing_id": "7f3a9c01:9",
+    "public_key": "BBERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERE"
+  },
+  "op": "approver.offer"
+}

@@ -1170,6 +1170,80 @@ async fn a_question_starts_the_list_anew_only_with_a_service_that_can() {
     }
 }
 
+/// A service that can only start the list anew would refuse the other value.
+#[tokio::test]
+async fn a_question_places_the_adder_only_with_a_service_that_can() {
+    use subc_protocol::approver::{LIST_PLACE_ADDER_V1, LIST_START_ANEW_V1};
+    for capability in [LIST_PLACE_ADDER_V1, LIST_START_ANEW_V1] {
+        let can = capability == LIST_PLACE_ADDER_V1;
+        let (handle, mut rx) = handle_with(
+            tokio::runtime::Handle::current(),
+            &[OPERATOR_CONFIRM_OP],
+            &[capability],
+        );
+        assert_eq!(handle.supports_approver_list_place_adder(), can);
+        let route = handle.route_handle(7, 3);
+        let question = OperatorQuestion::new("Show a code?").place_adder();
+        let mut call = Box::pin(handle.ask_operator(question, &route));
+        still_pending(call.as_mut()).await;
+        let request = rx.recv().await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+        assert_eq!(
+            body.get("approver_list"),
+            can.then(|| serde_json::json!("place_adder")).as_ref()
+        );
+    }
+}
+
+#[tokio::test]
+async fn approver_place_requires_its_own_advertisement_and_an_offer_names_the_adder() {
+    use subc_protocol::approver::{
+        ApproverAlg, ApproverKey, ApproverKind, ListedState, PLACE_OP, TAKE_OVER_OP,
+    };
+    let adder = "a1".repeat(32);
+    let (old, mut rx) = handle_on(tokio::runtime::Handle::current(), &[TAKE_OVER_OP]);
+    assert!(!old.supports_approver_place());
+    assert!(matches!(
+        old.approver_place(adder.clone(), vec![]).await,
+        Err(ScopeCallError::NotSupported { op: PLACE_OP })
+    ));
+    assert!(rx.try_recv().is_err());
+
+    let (handle, mut rx) = handle_on(tokio::runtime::Handle::current(), &[TAKE_OVER_OP, PLACE_OP]);
+    assert!(handle.supports_approver_place());
+    let mut call = Box::pin(handle.approver_place(adder.clone(), vec!["app".into()]));
+    still_pending(call.as_mut()).await;
+    let request = rx.recv().await.unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+    assert_eq!(
+        body,
+        serde_json::json!({"op":"approver.place", "device_key":adder, "may_add":["app"]})
+    );
+    assert!(handle.handle_control_reply(reply(FrameType::Response, request.header.corr, body)));
+    call.await.unwrap();
+
+    let app = ApproverKey::paired(
+        ApproverKind::PairedDesktop,
+        ApproverAlg::P256,
+        "BA".into(),
+        "b2".repeat(32),
+        "7f3a9c01:9".into(),
+        None,
+    );
+    let mut call = Box::pin(handle.approver_offer_added_by(app, adder.clone()));
+    still_pending(call.as_mut()).await;
+    let request = rx.recv().await.unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+    assert_eq!(body["added_by"], adder.as_str());
+    assert_eq!(body["device"]["device_key"], "b2".repeat(32));
+    assert!(handle.handle_control_reply(reply(
+        FrameType::Response,
+        request.header.corr,
+        serde_json::json!({"op":"approver.offer", "result":"taken"}),
+    )));
+    assert_eq!(call.await.unwrap(), ListedState::Taken);
+}
+
 #[tokio::test]
 async fn keys_go_only_to_a_service_that_keeps_them() {
     use subc_protocol::approver::{EndWhat, TAKE_OVER_OP};

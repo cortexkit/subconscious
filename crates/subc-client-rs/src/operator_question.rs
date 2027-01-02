@@ -2,7 +2,7 @@
 
 use super::*;
 
-use subc_protocol::session::OPERATOR_CONFIRM_WORDS_CAPABILITY;
+use subc_protocol::{approver::ApproverListChange, session::OPERATOR_CONFIRM_WORDS_CAPABILITY};
 
 /// What [`ModuleHandle::ask_operator`] asks.
 #[derive(Debug, Clone)]
@@ -14,7 +14,7 @@ pub struct OperatorQuestion {
     pub(super) at_this_computer: bool,
     pairing: Option<subc_protocol::approver::ApproverPairing>,
     key: Option<String>,
-    start_list_anew: bool,
+    list_change: Option<ApproverListChange>,
 }
 
 impl OperatorQuestion {
@@ -28,7 +28,7 @@ impl OperatorQuestion {
             at_this_computer: false,
             pairing: None,
             key: None,
-            start_list_anew: false,
+            list_change: None,
         }
     }
 
@@ -93,7 +93,23 @@ impl OperatorQuestion {
     /// sent this. It asks the question as it stands, and asks again after the take-over.
     #[must_use]
     pub fn start_approver_list_anew(mut self) -> Self {
-        self.start_list_anew = true;
+        self.list_change = Some(ApproverListChange::StartAnew);
+        self
+    }
+
+    /// The yes lets another computer or a phone add this computer with a code, and the device
+    /// that does may then approve what this computer asks for: within 30 minutes, the service
+    /// accepts one [`ModuleHandle::approver_place`]. The service adds a sentence about that to
+    /// the summary, and both together have at most 200 characters. Only a person at this
+    /// computer can answer. Not together with [`Self::approver_pairing`],
+    /// [`Self::approver_key`] or [`Self::start_approver_list_anew`]; the last of these two
+    /// changes of the list counts.
+    ///
+    /// A service for which [`ModuleHandle::supports_approver_list_place_adder`] is false isn't
+    /// sent this. It asks the question as it stands.
+    #[must_use]
+    pub fn place_adder(mut self) -> Self {
+        self.list_change = Some(ApproverListChange::PlaceAdder);
         self
     }
 
@@ -104,9 +120,7 @@ impl OperatorQuestion {
         request.words = self.words;
         request.approver_pairing = self.pairing;
         request.approver_key = self.key;
-        request.approver_list = self
-            .start_list_anew
-            .then_some(subc_protocol::approver::ApproverListChange::StartAnew);
+        request.approver_list = self.list_change;
         if self.at_this_computer {
             request = request.with_answer_at_this_computer();
         }
@@ -147,7 +161,9 @@ impl ModuleHandle {
         if !shared.supports_approver_keys {
             (question.pairing, question.key) = (None, None);
         }
-        question.start_list_anew &= shared.supports_approver_list_start_anew();
+        question
+            .list_change
+            .take_if(|change| !shared.understands_list_change(change));
         let request = question.request(caller_route);
         let reply = self
             .send_confirm(&shared, request, caller_route, duration)

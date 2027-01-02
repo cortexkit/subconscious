@@ -795,6 +795,7 @@ struct ModuleHandleShared {
     supports_approver_keys: bool,
     supports_update_consent: bool,
     supports_approver_read: bool,
+    supports_approver_place: bool,
     supports_fleet_deliver: bool,
     supports_edit_note: bool,
     supports_activity: bool,
@@ -967,6 +968,10 @@ impl ModuleHandleShared {
                 .subc_ops
                 .iter()
                 .any(|op| op == subc_protocol::approver::READ_OP),
+            supports_approver_place: ack
+                .subc_ops
+                .iter()
+                .any(|op| op == subc_protocol::approver::PLACE_OP),
             supports_fleet_deliver: ack
                 .subc_ops
                 .iter()

@@ -1519,7 +1519,7 @@ impl ControlHandler {
             audit, AnyDeviceContext, Outcome, PhoneContext, PromptNames, ShortcutContext,
         };
         use crate::{
-            config_store::approvers::{valid_fingerprint, valid_label},
+            config_store::approvers::{valid_fingerprint, valid_pairing},
             control::approver_ops,
         };
         use subc_protocol::{approver::ApproverListChange, session::OperatorConfirmAnswerAt};
@@ -1710,10 +1710,7 @@ impl ControlHandler {
             request.approver_list.take(),
         ) {
             (None, None, None) => None,
-            (Some(pairing), None, None)
-                if valid_fingerprint(&pairing.device_key)
-                    && pairing.may_add.iter().all(|kind| valid_label(kind)) =>
-            {
+            (Some(pairing), None, None) if valid_pairing(&pairing.device_key, &pairing.may_add) => {
                 Some(approver_ops::Question::Pairing(pairing))
             }
             (None, Some(key), None) if valid_fingerprint(&key) => {
@@ -1724,6 +1721,11 @@ impl ControlHandler {
                 // give it: no paired device is asked and no shortcut applies.
                 request.answer_at = Some(OperatorConfirmAnswerAt::ThisComputer);
                 Some(approver_ops::Question::StartAnew)
+            }
+            (None, None, Some(ApproverListChange::PlaceAdder)) => {
+                // The same holds for a yes that lets another computer answer for this one.
+                request.answer_at = Some(OperatorConfirmAnswerAt::ThisComputer);
+                Some(approver_ops::Question::PlaceAdder)
             }
             _ => return malformed(&frame),
         };

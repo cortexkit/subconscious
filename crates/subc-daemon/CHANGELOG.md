@@ -6,6 +6,9 @@
 - Local MCP Servers is shown as part of CortexKit, which brings its updates, and no longer as part of Service Connections.
 - The questions and the status of a restore speak of parts, not of modules, and name the lost computer if the account confirms its name.
 - A restore waits for Credential Vault to open, even after a power cut, and goes on by itself when the vault is ready.
+- The computer or phone with which you add a new computer by code may then also approve what the new computer asks for, as the page on which you confirm it says. Until now its key only waited, and nobody was told. On a computer that isn't new, the question before the code is shown says so.
+- An app on that device can approve, too, if it's offered by the device within 24 hours and the pairing allows apps.
+- If a device that isn't allowed to approve yet asks this computer for an update, this computer asks whether to allow the device. Until now the device only heard that it can't approve.
 
 ## 0.84.15
 

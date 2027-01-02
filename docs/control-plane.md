@@ -496,7 +496,12 @@ names without providing the same approval guarantees.
 
 Replies carry the request's `op`. A refusal is a channel-0 error with a code
 and a sentence. An invalid signer or proof is `not_an_approver` or
-`bad_approval`; an expired approval is `approval_expired`, and one from more than five
+`bad_approval`. `approver_waiting` means that the approval fits in every way, but
+the device's key still [waits](#keys-that-may-approve) for a person's yes at the
+computer. The service asks for it there at that moment; a repeat while the
+question is open starts no second one. It keeps nothing of the approval, so the
+device can send the same one again after the yes, as long as it is fresh.
+Nothing starts by itself. An expired approval is `approval_expired`, and one from more than five
 minutes in the future is `clocks_differ`. An app can notice the difference
 before it asks: `read_at_ms` of `computer.read` is the computer's clock.
 `not_accepted`
@@ -5533,23 +5538,25 @@ The bodies are `subc_protocol::approver`; samples are in [`vectors/approver-v1`]
 - Both answers name the keys of the service's list with their state, `removed: true` beside `waits` for a key that a person [took off the list](#approval-list-for-the-owner) (since 0.25.66), and in `open_devices` the devices whose first key the service still awaits. Connected Devices sends an `approver.end` for each key or device in them that no longer exists there.
 - `notice {id, names}` stands in every answer until `approver.announced {id}`. Connected Devices shows it once: "Phone and Studio can approve settings on this computer."
 
-**`approver.offer {device}`** comes while a device registers its key: over its own link, over the link of the computer that vouches for it, or when the Alfonso app on this computer registers its own key. It never comes for a key that was only read from a file. The answer is `taken`, or `waits`: the key is noted, and it can't approve until a person has said yes to it. The service saves its name for that question, without control characters and up to 128 bytes. A `vault` key stays waiting, never starts a question and never counts as a verified approval. Any other key is `taken` at once in these cases:
+**`approver.offer {device, added_by?}`** comes while a device registers its key: over its own link, over the link of the computer that vouches for it, or when the Alfonso app on this computer registers its own key. It never comes for a key that was only read from a file. The answer is `taken`, or `waits`: the key is noted, and it can't approve until a person has said yes to it. The service saves its name for that question, without control characters and up to 128 bytes. A `vault` key stays waiting, never starts a question and never counts as a verified approval. Any other key is `taken` at once in these cases:
 
 - The person confirmed this device's pairing within the last 24 hours, and it is the device's first key. `operator.confirm` names the device in `approver_pairing {device_key, may_add?}`; the yes opens a place for one key, and the key closes it.
 - The person confirmed exactly this key of Alfonso on this computer within the last ten minutes. `operator.confirm` names its fingerprint in `approver_key`.
+- The device that adds this computer with a code got a place for its first key ([`approver.place`](#a-place-for-the-device-that-adds-this-computer)). The place is the same as after a confirmed pairing.
+- `added_by` names a computer whose place lets it bring an app, and the key has the kind `paired_desktop` ([below](#a-place-for-the-device-that-adds-this-computer)). A key that waits already is taken, too, when it is offered this way.
 - The list has the key already as taken. The offer changes nothing then, with one exception below.
 
 A key can only lose by a change of its kind. If the list has it as `local` and it is offered as `vault`, it becomes a `vault` key and waits, without a question. If the list has it as `vault` and it is offered as `local`, it stays a `vault` key. A take-over can name a key `local` that the vault holds, because an older Connected Devices didn't record the difference; its next registration corrects that.
 
 Only Connected Devices can include `approver_pairing`, `approver_key` or [`approver_list`](#one-yes-for-a-new-identity-and-its-list) in `operator.confirm`, only one of them, and only on an ordinary question, not together with `review`. An invalid combination is refused as `invalid_control_body` before anybody is asked.
 
-**`approver.end {what}`** with `{"device_key": …}` removes all keys of a device and its open place, with `{"key": …}` one key. The answer says how many keys went. It needs no question, because it only takes authority away.
+**`approver.end {what}`** with `{"device_key": …}` removes all keys of a device and its open places, with `{"key": …}` one key. The answer says how many keys went. It needs no question, because it only takes authority away.
 
 **`approver.read {}`** returns `{revision, keys, open_devices}` after the service has answered a take-over on this registration. The two lists have the same types and order as in that reply. The read changes nothing and starts no question. Compare the opaque `revision` only for equality: it differs when either list differs and can be equal after a restart. This operation is available when it appears in the service's hello answer.
 
-**`approver.changed {revision}`** is a best-effort channel-0 PUSH to Connected Devices if it names `approver.changed/v1` in its hello's `control_ops`, as with `approver.keys/v1`. It is no manifest capability: `capabilities.provides` refuses a name with a dot. The service sends it when an answer to a waiting key's question, a confirmed pairing or starting the list anew changes either list. Approver requests from that connection get their own replies instead. The push contains only the revision, and is not retried. An open pairing place that expires sends no notice. Read after take-over at the next registration, or at any time after take-over, to recover from a missed notice or see expired places.
+**`approver.changed {revision}`** is a best-effort channel-0 PUSH to Connected Devices if it names `approver.changed/v1` in its hello's `control_ops`, as with `approver.keys/v1`. It is no manifest capability: `capabilities.provides` refuses a name with a dot. The service sends it when an answer to a waiting key's question, a confirmed pairing, `approver.place` or starting the list anew changes either list. Other approver requests from that connection get their own replies instead. The push contains only the revision, and is not retried. An open pairing place that expires sends no notice. Read after take-over at the next registration, or at any time after take-over, to recover from a missed notice or see expired places.
 
-Errors: `approver_key_invalid` (the bytes don't fit `alg`, or a member is missing or has another form), `approver_computer_changed` (the list belongs to another static key; nothing changed), `approver_take_over_first` (an offer, end or read before a take-over was answered on this registration), `approver_list_full` (64 keys), and `approver_store_unavailable` (the settings record can't be read or written now; retry the request at the next registration).
+Errors: `approver_key_invalid` (the bytes don't fit `alg`, or a member is missing or has another form), `approver_computer_changed` (the list belongs to another static key; nothing changed), `approver_not_confirmed` (an `approver.place` that no new computer and no person allows), `approver_take_over_first` (an offer, place, end or read before a take-over was answered on this registration), `approver_list_full` (64 keys), and `approver_store_unavailable` (the settings record can't be read or written now; retry the request at the next registration).
 
 **A new computer identity.** Connected Devices creates a new identity when it starts without one, for example on a fresh setup or after a restore without its secrets. A trust import or exact copy keeps the identity. After `approver_computer_changed` the service asks once per registration, only on this computer, whether to start the list anew. Only an interactive yes changes it. The service then saves an empty list for the new identity and restarts Connected Devices so it registers again. Its next `approver.take_over` gets `already_taken` with the empty list; it doesn't take over the keys in that request. The devices must offer their keys as they register, and the keys wait. A no or no answer leaves the old list as it is. There are two ways around that question of the service: the person has said yes already, in Connected Devices' own question ([below](#one-yes-for-a-new-identity-and-its-list)), or says it in a terminal, for example on a server without a screen ([`approver.start_anew`](#approval-list-for-the-owner)).
 
@@ -5557,11 +5564,11 @@ Errors: `approver_key_invalid` (the bytes don't fit `alg`, or a member is missin
 
 From core 0.25.61, if Connected Devices names `approver.keys/v1`, a device's yes counts only if its proof fits, including for a `local` key. For an older Connected Devices the service keeps the old behavior and logs that it did not require a fitting proof. A no needs no proof. A refused yes is not a no. The service logs its judgement and reports a cause where the asker gets one: `approval_key_unknown`, `approval_key_waits`, or `approval_proof_invalid`. On a presence request, `any_device`, or a review, a refused yes is as if the device did not answer; this computer's question goes on. The service does not send another paired request for that question.
 
-**A waiting key.** When a proof fits in every other way for an open card or request, the service asks whether that device may approve on this computer. It asks on this computer and sends the question only to paired devices with a taken key, never to the waiting device. Only an interactive yes here or a yes with a fitting proof from one of those devices counts. There is one question per key and at most one of these questions open at a time. A yes saves the key as taken. A no takes it off the list; the same key cannot lead to another question until its device offers it again or the owner wants to allow it. Either change sends `approver.changed` to Connected Devices if it opted in. Without an answer the key keeps waiting. A service restart discards open questions and held answers, not the saved list.
+**A waiting key.** When a proof fits in every other way for an open card or request, the service asks whether that device may approve on this computer. It asks on this computer and sends the question only to paired devices with a taken key, never to the waiting device. Only an interactive yes here or a yes with a fitting proof from one of those devices counts. There is one question per key and at most one of these questions open at a time. A yes saves the key as taken. A no takes it off the list, also if a place has taken the key while the question was open; the same key cannot lead to another question until its device offers it again or the owner wants to allow it. Either change sends `approver.changed` to Connected Devices if it opted in. Without an answer the key keeps waiting. A service restart discards open questions and held answers, not the saved list.
 
 The service holds a settings card's yes while it asks about the key. Several open cards that receive a yes from the same waiting key share the question. After the person allows the key, the service checks the original yes again. It counts only if the card is still open and unexpired and the same key entry and pairing are still in the list. If the person does not allow the key, the still-current card can be filed again for the other devices. Presence and review answers from waiting keys are not held. The key question waits for its turn, and after the key is taken the device's next fitting yes counts.
 
-When a list exists, `config.status` (also `ck config status --json`) includes `"approvers": {"taken": 2, "waiting": 1}` in `status`. An empty list reports both counts as zero. `ck config status` points to `ck config approvers` when devices are waiting. The service records changes to the list in its confirmation audit, with the change, kind and first eight fingerprint characters, never key bytes or device names. After undoing an update to a service that doesn't know the list, that service drops the list on its next settings-store write; updating again then takes the keys over and shows a new notice.
+When a list exists, `config.status` (also `ck config status --json`) includes `"approvers": {"taken": 2, "waiting": 1}` in `status`. An empty list reports both counts as zero. `ck config status` points to `ck config approvers` when devices are waiting. The service records changes to the list in its confirmation audit, with the change, kind and first eight fingerprint characters, never key bytes or device names. An opened place is recorded with the first eight characters of the device's static key. After undoing an update to a service that doesn't know the list, that service drops the list on its next settings-store write; updating again then takes the keys over and shows a new notice.
 
 #### One yes for a new identity and its list
 
@@ -5571,7 +5578,7 @@ When a person gives this computer a new identity in Connected Devices, one quest
 {"op":"operator.confirm","summary":"Give this computer a new identity in Connected Devices? Every pairing on it ends.","route_channel":4,"route_epoch":2,"approver_list":"start_anew"}
 ```
 
-`"start_anew"` is the only value. Send it only when the current connection's `HELLO_ACK.subc_capabilities` lists `approver-list-start-anew/v1`; an older service ignores the member and asks its own question later. Any other value, `null` included, another sender, or the member together with `review`, `approver_pairing` or `approver_key` is refused as `invalid_control_body` before anybody is asked.
+The other value, `"place_adder"`, is for [adding this computer with a code](#a-place-for-the-device-that-adds-this-computer). Send `"start_anew"` only when the current connection's `HELLO_ACK.subc_capabilities` lists `approver-list-start-anew/v1`; an older service ignores the member and asks its own question later. Any other value, `null` included, another sender, or the member together with `review`, `approver_pairing` or `approver_key` is refused as `invalid_control_body` before anybody is asked.
 
 - The service adds a sentence of its own to the question: "Your devices can't approve here until you allow them again." The summary's limit of 200 characters holds for both together, with a space and, if the summary ends without one, a full stop between them. If they don't fit, the refusal is `operator_summary_invalid`. The audit records both. With [`words`](#words-for-the-system-window), the sentence follows the module's phrase and has the code `note_approvers_start_anew` in the service's list; `words` and `summary` must agree without it.
 - The question is asked and answered as with [`answer_at: "this_computer"`](#asking-only-at-this-computer), also when the member `answer_at` is missing. No paired device is asked, no shortcut applies, and the reply has `answered_at` and `interactive`. A yes that no person gave in a prompt is refused as `operator_presence_unavailable` with the reason `no_presence`.
@@ -5580,6 +5587,37 @@ When a person gives this computer a new identity in Connected Devices, one quest
 - Without such a yes, the request is refused with `approver_computer_changed`, and the service asks [by itself](#keys-that-may-approve).
 
 The request is in [`vectors/approver-v1`](../vectors/approver-v1/README.md). The exchange, the refusals and the words of the question are in [`vectors/operator-confirm-answer-at-v1`](../vectors/operator-confirm-answer-at-v1/README.md).
+
+#### A place for the device that adds this computer
+
+A person adds a computer with a code from a computer or phone that they already use. That device may afterwards also approve what the new computer asks for. When the code is shown, nobody knows yet which device will use it, so no question can name it. `approver.place` names it afterwards.
+
+**`approver.place {device_key, may_add?}`** opens the same place as a confirmed `approver_pairing`: for the first key of this device, for 24 hours. The answer is the same request again. Connected Devices sends it only to a service that lists it in its hello answer. The sender rules are those of `approver.offer`. Connected Devices can't give a device authority by itself, so the service opens a place only in one of two cases:
+
+- **A new computer.** The list began without any key in the first `approver.take_over`, at most 24 hours ago. No key in it could ever approve, no person took one away, and no place was ever opened. A key that only waits changes nothing about that. The first of these ends the case for good, also if `approver.end` removes the key again. A list that was started anew is never a new computer's: the person was told that nobody can approve until they allow it again.
+- **A person's yes at this computer,** described below. It is used up by the first place, whichever device gets it.
+
+Otherwise the refusal is `approver_not_confirmed` and nothing changes. A `device_key` or `may_add` of another form is `approver_key_invalid`.
+
+The key can come before the place. If the device's only key waits, it is taken at once. If the device has a key that is taken or that a person took off the list, or if several of its keys wait, nothing changes and the yes stays usable. The place, the key and the audit belong to one change of the settings record: if it can't be saved, the refusal is `approver_store_unavailable`, and the yes stays usable, too. A place sends `approver.changed`.
+
+The record remembers a new computer with a mark that only a first take-over without keys sets. A service that doesn't know the mark drops it when it writes the record. The computer then no longer counts as new, and a place needs a person's yes.
+
+**The question** before Connected Devices shows a code carries `approver_list: "place_adder"`:
+
+```json
+{"op":"operator.confirm","summary":"Show a code to add this computer?","route_channel":4,"route_epoch":2,"approver_list":"place_adder"}
+```
+
+Send it only when the current connection's `HELLO_ACK.subc_capabilities` lists `approver-list-place-adder/v1`. An older service refuses the value or ignores the member. The rules are those of [`"start_anew"`](#one-yes-for-a-new-identity-and-its-list): who may send it, what it can't be combined with, that it is asked and answered only at this computer, that only a yes from a person in a prompt counts, and that the service remembers it in memory only, for one use and for the identity that the list belongs to at that moment. There are three differences:
+
+- The service adds the sentence "Whoever adds it with this code can then also approve what this computer asks for." Its code is `note_approvers_place_adder`.
+- The yes counts for 30 minutes. Starting the list anew ends it earlier.
+- It allows one `approver.place`.
+
+**An app on the device that adds.** If `may_add` of a place or of a confirmed pairing has `"app"`, that computer can also bring one app: within 24 hours of the confirmation, the service takes one key of the kind `paired_desktop` whose offer names the computer's static key in `added_by`. The app has a static key and a pairing of its own. It doesn't matter whether the computer's own key has come. Ending the computer with `approver.end {"device_key": …}` or taking its key off the list closes this place. The app's key stays, because it belongs to the app's pairing. An app that a person took off the list can't come back this way: its key waits. An older service ignores `added_by`, and the key waits there. For a pairing that an older service confirmed, this place isn't open.
+
+The bodies are in [`vectors/approver-v1`](../vectors/approver-v1/README.md), the question in [`vectors/operator-confirm-answer-at-v1`](../vectors/operator-confirm-answer-at-v1/README.md).
 
 #### Approval list for the owner
 
@@ -5625,6 +5663,7 @@ only in `server.describe`.
 | `fleet-setting-list/v1` | Beside `config.settings/v1`. The daemon reads a shared setting whose signature covers a list of digests ([section 5.2](#52-configfleet_deliver)), so a person can confirm several settings at once. It speaks for this computer only: an app signs a list only when it knows this of every computer of the person, because a daemon without it refuses each of those settings. Since 0.75.2. |
 | `operator-confirm-answer-at/v1` | `HELLO_ACK` only, never `server.describe`, because only modules send `operator.confirm`. The request accepts `answer_at`, and the reply then has `answered_at` and `interactive`. See [asking only at this computer](#asking-only-at-this-computer). |
 | `approver-list-start-anew/v1` | `HELLO_ACK` only, together with the `approver.*` operations. `operator.confirm` of Connected Devices accepts `approver_list`, so that [one yes](#one-yes-for-a-new-identity-and-its-list) also starts the list of approval keys anew. |
+| `approver-list-place-adder/v1` | `HELLO_ACK` only, beside `approver-list-start-anew/v1`. `approver_list` can be `"place_adder"`, so that the [device that adds this computer](#a-place-for-the-device-that-adds-this-computer) with a code can approve what it asks for. |
 | `operator-confirm-words/v1` | `HELLO_ACK` only. `operator.confirm` accepts [optional facts for the system window](#words-for-the-system-window). |
 | `presence-request-words/v1` | Relay manifest capability. `presence.request` may carry `words` beside `summary` when the relay lists it in `capabilities.provides`. |
 | `hub-commands/v1` | `server.describe` only, never `HELLO_ACK`. The `ck` installed with this daemon has `ck hub status`, `ck hub move` and `ck hub join`; `ck` and the daemon ship and are placed together. An app checks it before telling the person to run one of them. |

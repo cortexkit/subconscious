@@ -11,7 +11,10 @@ use subc_control::UpdatesStatus;
 use subc_protocol::{approver::ListedState, update_consent::*};
 
 use crate::{
-    config_store::{approvers::device_fingerprint, disk, Approvers},
+    config_store::{
+        approvers::{device_fingerprint, Key, WaitingKey},
+        disk, Approvers,
+    },
     update_runs,
 };
 
@@ -34,6 +37,11 @@ const SENDER: (&str, &str) = (
 const NOT_APPROVER: (&str, &str) = (
     "not_an_approver",
     "That device can't approve updates on the computer for this pairing.",
+);
+/// The signature fits, and the service asks about the key at the same time.
+const WAITING: (&str, &str) = (
+    "approver_waiting",
+    "Allow this device on the computer first. It asks there now.",
 );
 const BAD_APPROVAL: (&str, &str) = (
     "bad_approval",
@@ -81,14 +89,16 @@ fn unavailable(error: &impl std::fmt::Display) -> ErrorBody {
     refusal(UNAVAILABLE)
 }
 
+/// The keys of one pairing in this state. A key that a person took off the list is in none.
 fn approver_keys<'a>(
     list: &'a Approvers,
     device: &'a str,
     pairing: &'a str,
-) -> impl Iterator<Item = (&'a String, &'a crate::config_store::approvers::Key)> {
+    state: ListedState,
+) -> impl Iterator<Item = (&'a String, &'a Key)> {
     list.keys.iter().filter(move |(_, key)| {
         key.kind.is_paired_device()
-            && key.state == ListedState::Taken
+            && key.state == state
             && key.removed_ms.is_none()
             && key.pairing_id.as_deref() == Some(pairing)
             && device_fingerprint(key.device_key.as_deref()).as_deref() == Some(device)
@@ -114,8 +124,17 @@ fn is_device_fingerprint(text: &str) -> bool {
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
+/// The key that signed the approval and may approve here, and when it did.
 fn signed(request: &AcceptRequest, list: &Approvers) -> Result<(Signer, Issued), ErrorBody> {
-    let mut keys = approver_keys(list, &request.device, &request.pairing_id).peekable();
+    signed_by(request, list, ListedState::Taken)
+}
+
+fn signed_by(
+    request: &AcceptRequest,
+    list: &Approvers,
+    state: ListedState,
+) -> Result<(Signer, Issued), ErrorBody> {
+    let mut keys = approver_keys(list, &request.device, &request.pairing_id, state).peekable();
     if keys.peek().is_none() {
         return Err(refusal(NOT_APPROVER));
     }
@@ -338,7 +357,21 @@ impl ControlHandler {
             ACCEPT_OP => {
                 let request: AcceptRequest = decode(frame)?;
                 let list = list.ok_or_else(|| refusal(NOT_APPROVER))?;
-                let (signer, issued) = signed(&request, &list)?;
+                // A key that only waits goes through the same checks, so that a bad or an old
+                // signature can't make this computer ask anything.
+                let (signer, issued, waiting) = match signed(&request, &list) {
+                    Ok((signer, issued)) => (signer, issued, None),
+                    Err(refused) => match signed_by(&request, &list, ListedState::Waits) {
+                        Ok((signer, issued)) => {
+                            let waiting = WaitingKey::new(&list, &signer.key)
+                                .ok_or_else(|| refusal(NOT_APPROVER))?;
+                            (signer, issued, Some(waiting))
+                        }
+                        // The device has no waiting key, so the first refusal says it all.
+                        Err(none) if none.code == NOT_APPROVER.0 => return Err(refused),
+                        Err(bad) => return Err(bad),
+                    },
+                };
                 if issued.ms > now.saturating_add(SKEW_MS) {
                     return Err(refusal(CLOCKS));
                 }
@@ -384,6 +417,16 @@ impl ControlHandler {
                 record.make_room_for(&request.device)?;
                 if record.predates_record(issued.ms) {
                     return Err(refusal(EXPIRED));
+                }
+                if let Some(waiting) = waiting {
+                    // Nothing about this approval is saved, so the device can send the same
+                    // one again after the person has allowed its key.
+                    self.forwarding.operator_confirms().ask_about_waiting_key(
+                        waiting,
+                        &self.forwarding,
+                        &self.registry,
+                    );
+                    return Err(refusal(WAITING));
                 }
                 let device = record.device_mut(&request.device)?;
                 let reply = AcceptReply::new(

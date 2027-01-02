@@ -268,6 +268,12 @@ fn approver_read_is_advertised_only_with_a_settings_store() {
                 .any(|cap| cap == LIST_START_ANEW_V1),
             ack.subc_ops.iter().any(|op| op == TAKE_OVER_OP)
         );
+        assert_eq!(
+            ack.subc_capabilities
+                .iter()
+                .any(|cap| cap == LIST_PLACE_ADDER_V1),
+            ack.subc_ops.iter().any(|op| op == PLACE_OP)
+        );
         ack.subc_ops
             .into_iter()
             .filter(|op| op.starts_with("approver."))
@@ -637,6 +643,206 @@ async fn approver_start_anew_yes_survives_a_list_that_cannot_be_saved() {
     assert!(fixture.handler.approver_start_anew.computer().is_none());
     let logs = crate::router::test_log::captured_logs(&logs);
     assert!(logs.contains("change=\"started_anew\""), "{logs}");
+}
+
+#[cfg(feature = "test-support")]
+impl ReadFixture {
+    /// A computer that isn't new: its list began with a key that may approve.
+    async fn with_a_key(notices: bool) -> Self {
+        let fixture = Self::new(notices);
+        let request = TakeOverRequest::new("01".repeat(32), vec![key(11).0]);
+        fixture.call(json!(request)).await.unwrap();
+        fixture
+    }
+
+    /// The person has said yes before this computer shows a code.
+    async fn say_yes_to_place_adder(&self) {
+        self.handler
+            .approver_confirmation(Question::PlaceAdder)
+            .record(self.connection)
+            .await
+            .unwrap();
+    }
+
+    async fn place(&self, device: u8) -> Result<Value, String> {
+        self.call(place(device)).await
+    }
+}
+
+#[cfg(feature = "test-support")]
+fn place(device: u8) -> Value {
+    let device = format!("{device:02x}").repeat(32);
+    json!(PlaceRequest::new(device, vec![MAY_ADD_APP.into()]))
+}
+
+#[cfg(feature = "test-support")]
+fn paired(kind: ApproverKind, seed: u8) -> ApproverKey {
+    let device = format!("{seed:02x}").repeat(32);
+    ApproverKey::paired(
+        kind,
+        ApproverAlg::P256,
+        key(seed).0.public_key,
+        device,
+        "example-pairing".into(),
+        None,
+    )
+}
+
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn approver_place_yes_counts_once_for_half_an_hour_and_only_for_its_list() {
+    let refused = Err(NOT_CONFIRMED.to_owned());
+
+    let fixture = ReadFixture::with_a_key(false).await;
+    assert_eq!(fixture.place(2).await, refused);
+    fixture.say_yes_to_place_adder().await;
+    let now = crate::clock::monotonic_now();
+    let yes = &fixture.handler.approver_place_adder;
+    let left = yes.lock().as_ref().unwrap().1 - now;
+    assert!(left <= Duration::from_secs(1800) && left > Duration::from_secs(1700));
+    yes.lock().as_mut().unwrap().1 = now;
+    assert_eq!(fixture.place(2).await, refused);
+
+    // One yes opens one place, whichever device comes first.
+    fixture.say_yes_to_place_adder().await;
+    assert_eq!(fixture.place(2).await, Ok(place(2)));
+    assert_eq!(fixture.place(3).await, refused);
+    assert_eq!(fixture.place(2).await, refused);
+    let first = OfferRequest::new(paired(ApproverKind::Phone, 2));
+    assert_eq!(fixture.call(json!(first)).await.unwrap()["result"], "taken");
+    let app = OfferRequest::new(paired(ApproverKind::PairedDesktop, 4));
+    let app = app.with_added_by("02".repeat(32));
+    assert_eq!(fixture.call(json!(app)).await.unwrap()["result"], "taken");
+    // A place for a device that can approve already leaves the yes for the next one.
+    fixture.say_yes_to_place_adder().await;
+    assert_eq!(fixture.place(2).await, Ok(place(2)));
+    assert_eq!(fixture.place(3).await, Ok(place(3)));
+
+    // The list changed its owner after the yes, in some other way.
+    let fixture = ReadFixture::with_a_key(false).await;
+    fixture.say_yes_to_place_adder().await;
+    fixture
+        .owner
+        .update_approvers(|store| {
+            store.reset_approvers(&"01".repeat(32), "02".repeat(32), wall_time_ms())
+        })
+        .unwrap();
+    assert_eq!(fixture.place(2).await, refused);
+
+    // Starting the list anew ends the yes, and the empty list isn't a new computer's.
+    let fixture = ReadFixture::with_a_key(false).await;
+    fixture.say_yes_to_place_adder().await;
+    fixture.say_yes_to_start_anew().await;
+    fixture.take_over_as(&"02".repeat(32)).await.unwrap();
+    assert!(fixture.handler.approver_place_adder.computer().is_none());
+    assert_eq!(fixture.place(2).await, refused);
+
+    // Without a list, the yes stands for nothing.
+    let fixture = ReadFixture::new(false);
+    fixture.say_yes_to_place_adder().await;
+    assert!(fixture.handler.approver_place_adder.computer().is_none());
+}
+
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn approver_place_serves_only_the_genuine_connected_devices_after_a_take_over() {
+    let fixture = ReadFixture::new(false);
+    assert_eq!(fixture.place(2).await, Err(TAKE_OVER_FIRST.into()));
+    fixture.take_over().await;
+    fixture.say_yes_to_place_adder().await;
+    let another = ConnectionId::new(2);
+    register(&fixture.handler, "another-module", another);
+    for connection in [another, ConnectionId::new(3)] {
+        assert_eq!(
+            call(&fixture.handler, connection, place(2)).await,
+            Err(SENDER_NOT_ALLOWED.into())
+        );
+    }
+    assert!(fixture.read().await.open_devices.is_empty());
+    assert!(fixture.handler.approver_place_adder.computer().is_some());
+    // Connected Devices starts again, and the connection of its earlier start remains.
+    fixture
+        .handler
+        .supervisor
+        .set_spawn_nonce(ACCOUNT_BRIDGE, "replacement".into());
+    assert_eq!(fixture.place(2).await, Err(SENDER_NOT_ALLOWED.into()));
+}
+
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn approver_place_takes_a_waiting_key_with_the_yes_or_changes_neither() {
+    use crate::config_store::testing::PausePoint;
+
+    let mut fixture = ReadFixture::with_a_key(true).await;
+    let offer = OfferRequest::new(paired(ApproverKind::Phone, 2));
+    assert_eq!(fixture.call(json!(offer)).await.unwrap()["result"], "waits");
+    let before = fixture.read().await;
+    fixture.say_yes_to_place_adder().await;
+    fixture
+        .owner
+        .update_approvers(|store| {
+            store.set_test_publication_failure(PausePoint::BeforeRename);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(fixture.place(2).await, Err(STORE_UNAVAILABLE.into()));
+    fixture
+        .owner
+        .update_approvers(|store| {
+            store.clear_test_publication_failure();
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(fixture.read().await, before);
+    fixture.quiet();
+    assert!(fixture.handler.approver_place_adder.computer().is_some());
+
+    assert_eq!(fixture.place(2).await, Ok(place(2)));
+    let taken = fixture.read_after(&before).await;
+    assert!(taken.keys.iter().all(|key| key.state == ListedState::Taken));
+    fixture.notice(&taken).await;
+    assert!(fixture.handler.approver_place_adder.computer().is_none());
+}
+
+/// Nobody is asked on a new computer, so the log has to tell who got the place.
+#[cfg(feature = "test-support")]
+#[test]
+fn approver_place_is_in_the_audit() {
+    let fixture = ReadFixture::new(false);
+    let (logs, _guard) = crate::router::test_log::log_capture(tracing::Level::INFO);
+    fixture
+        .owner
+        .update_approvers(|store| {
+            let request = TakeOverRequest::new("01".repeat(32), vec![]);
+            store.take_over_approvers(&serde_json::to_vec(&request).unwrap(), 7)?;
+            let request = PlaceRequest::new("a1".repeat(32), vec![]);
+            store.place_approver(request, None, 8)
+        })
+        .unwrap();
+    let logs = crate::router::test_log::captured_logs(&logs);
+    assert!(
+        logs.contains("change=\"place_opened\"") && logs.contains("a1a1a1a1"),
+        "{logs}"
+    );
+}
+
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn approver_place_refusals_are_the_recorded_ones() {
+    let fixture = ReadFixture::with_a_key(false).await;
+    let recorded = |name: &str| -> Value {
+        let directory = concat!(env!("CARGO_MANIFEST_DIR"), "/../../vectors/approver-v1/");
+        serde_json::from_slice(&std::fs::read(format!("{directory}{name}")).unwrap()).unwrap()
+    };
+    let bad = json!({"op": PLACE_OP, "device_key": "a phone"});
+    for (name, request) in [
+        ("place-refused-not-confirmed.json", recorded("place.json")),
+        ("place-refused-key-invalid.json", bad),
+    ] {
+        let reply = call_frame(&fixture.handler, fixture.connection, 0, request).await;
+        let body: Value = serde_json::from_slice(&reply.body).unwrap();
+        assert_eq!(body, recorded(name));
+    }
 }
 
 #[test]

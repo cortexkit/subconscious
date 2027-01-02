@@ -11,6 +11,7 @@
 - `ck hub move` and `ck hub join` no longer say that the other computer can't be reached when a part of CortexKit on this computer didn't answer. They show what Connected Devices says about it.
 - When the service refuses a restore plan, `ck restore` names the part that doesn't fit, is missing or is too old, and says what to do.
 - At the end of an update, `ck upgrade` gives a part that is only still waiting for another one up to a minute before it counts as worse. Model Catalog was reported after nearly every update, because it had just started again.
+- The computer or phone with which you add a new computer by code may then also approve what the new computer asks for. If a device that isn't allowed to approve yet wants to update this computer, CortexKit asks here whether to allow the device.
 
 ## 0.25.83
 

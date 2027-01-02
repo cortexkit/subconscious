@@ -204,7 +204,12 @@ test('fixture builds serve searchable docs in two looks and remove stale module 
     await page.setViewportSize({ width: 360, height: 800 });
     for (const route of ['/', moduleRoute, '/using-ck/reference/alpha', '/using-ck/connect-computers']) {
       await open(page, origin, route);
-      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 360, route);
+      // Some systems' scroll bar takes room from the page, so its own width counts.
+      const { scrollWidth, clientWidth } = await page.evaluate(() => {
+        const { scrollWidth, clientWidth } = document.documentElement;
+        return { scrollWidth, clientWidth };
+      });
+      assert.equal(scrollWidth, clientWidth, route);
     }
     await page.setViewportSize({ width: 1440, height: 900 });
   });

@@ -39,11 +39,12 @@ pub enum Component {
     Colliculus,
     Engram,
     Motor,
+    Wernicke,
     AlfonsoDesktop,
 }
 
 impl Component {
-    pub const ALL: [Self; 24] = [
+    pub const ALL: [Self; 25] = [
         Self::Core,
         Self::Aft,
         Self::Mc,
@@ -67,12 +68,13 @@ impl Component {
         Self::Colliculus,
         Self::Engram,
         Self::Motor,
+        Self::Wernicke,
         Self::AlfonsoDesktop,
     ];
 
     /// An optional part is installed only when the person chooses it.
     pub(super) const fn is_optional(self) -> bool {
-        matches!(self, Self::Motor)
+        matches!(self, Self::Motor | Self::Wernicke)
     }
 
     pub(super) fn default_components() -> impl Iterator<Item = Self> {
@@ -82,6 +84,7 @@ impl Component {
     pub(super) const fn checklist_description(self) -> Option<&'static str> {
         match self {
             Self::Motor => Some(crate::causes::setup::REMOTE_BUILDS_DESCRIPTION),
+            Self::Wernicke => Some(crate::causes::setup::CHAT_BOTS_DESCRIPTION),
             _ => None,
         }
     }
@@ -111,6 +114,7 @@ impl Component {
             Self::Colliculus => "colliculus",
             Self::Engram => "engram",
             Self::Motor => "motor",
+            Self::Wernicke => "wernicke",
             Self::AlfonsoDesktop => "alfonso-desktop",
         }
     }
@@ -152,7 +156,8 @@ impl Component {
             | Self::Occipital
             | Self::Colliculus
             | Self::Engram
-            | Self::Motor => true,
+            | Self::Motor
+            | Self::Wernicke => true,
         }
     }
 

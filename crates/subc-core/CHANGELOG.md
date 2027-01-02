@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.25.83
+
+- When Chat Bots is available, add it with `ck setup wernicke` or choose it in Setup so your Fonsos can answer in Slack, Discord and Telegram. It stays off unless you choose it.
+
 ## 0.25.82
 
 - On Windows, `ck app trust` and `ck app trusted` show a program's path as it is, without doubled backslashes.

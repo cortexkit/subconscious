@@ -1489,10 +1489,11 @@ installed parts and every offered dependency they need, directly or indirectly.
 `selected` is where the cursor starts: the first unlocked row, or 0 when all
 rows are locked. It does not indicate which rows are ticked.
 
-Remote Builds (`motor`) is optional. It starts unticked unless installed. Its
-checklist row describes what it does in `detail`. The `plan.parts` array doesn't
-list an optional part merely because it is available. If an optional part is
-in the plan, its row includes `optional: true`. Other rows omit the field.
+Remote Builds (`motor`) and Chat Bots (`wernicke`) are optional. Both start
+unticked unless installed. Their checklist rows describe what they do in
+`detail`. The `plan.parts` array doesn't list an optional part merely because
+it is available. If an optional part is in the plan, its row includes
+`optional: true`. Other rows omit the field.
 
 Adding a removed part back installs and starts it again.
 

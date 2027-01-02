@@ -616,6 +616,39 @@ fn remote_builds_is_standard_with_a_listed_program_or_when_absent() {
     assert_eq!(view.standard, Some(true), "{:?}", reasons(&view));
 }
 
+#[test]
+fn chat_bots_is_standard_with_its_program_from_a_signed_release() {
+    let computer = computer!(chat_bots_is_standard_with_its_program_from_a_signed_release);
+    let name = if cfg!(windows) {
+        "ck-wernicke.exe"
+    } else {
+        "ck-wernicke"
+    };
+    let program = computer.installation.data_dir.join("bin").join(name);
+    let bytes = b"\x7fELF Chat Bots release 1.0.0";
+    std::fs::write(&program, bytes).unwrap();
+    computer.edit(|service| {
+        service["modules"]["wernicke"] = json!({
+            "program": program, "reserved": true, "registration_channel": true,
+        });
+    });
+    let view = plan(&computer.owner(), PlanKind::Stamp);
+    assert_eq!(view.standard, Some(false));
+
+    let digest = format!("{:x}", sha2::Sha256::digest(bytes));
+    computer.keep_list_with(2, |components| {
+        components["wernicke"] = json!({
+            "repository": "cortexkit/wernicke", "release": "v1.0.0", "version": "1.0.0",
+            "assets": {current_target().unwrap(): {"ck-wernicke": {
+                "url": "https://example.invalid/ck-wernicke.zip",
+                "sha256": digest, "executable_sha256": digest,
+            }}},
+        });
+    });
+    let view = plan(&computer.owner(), PlanKind::Stamp);
+    assert_eq!(view.standard, Some(true), "{:?}", reasons(&view));
+}
+
 /// Without this, a program could change a setting while protection is on and
 /// have it approved by turning on what is on already.
 /// Setup writes the chosen safety level into the settings files, the service's own

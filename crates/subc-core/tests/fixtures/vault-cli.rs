@@ -87,6 +87,12 @@ pub fn main() {
                 .map(|id| json!({"id": id, "state": "active"}));
             println!("{}", json!({"v":1, "credentials": credentials}));
         }
+        Some("mint-kem-key") => {
+            println!("created {}", flag("--id").expect("key id"));
+        }
+        Some("mint-signing-key") if flag("--id") == Some("signing:agent-assertion:1") => {
+            println!("created signing:agent-assertion:1");
+        }
         Some("mint-signing-key" | "public-key") => {
             let id = flag("--id").expect("key id");
             if args[0] == "mint-signing-key" {

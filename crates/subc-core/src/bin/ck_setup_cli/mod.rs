@@ -52,13 +52,14 @@ usage:
 
   Components: aft, mc, insula, claustrum, account, synapse, fusiform, cingulate,
   entorhinal, astrocyte, striatum, broca, cerebellum, plexus, basal,
-  callosum, thalamus, prefrontal, occipital, colliculus, engram, motor, alfonso-desktop.
+  callosum, thalamus, prefrontal, occipital, colliculus, engram, motor, wernicke, alfonso-desktop.
 
   Bare setup installs CortexKit and the available standard components. The plan with
   --verbose says why a component was left out. Explicit picks also install their
   needs: for example, ck setup --with basal adds cingulate and entorhinal (and
   their needs).
-  Add Remote Builds with ck setup motor or select it in ck setup --choose.
+  Add Remote Builds with ck setup motor or Chat Bots with ck setup wernicke.
+  You can also select them in ck setup --choose.
   Setup always includes Credential Vault and CortexKit account.
   On a computer with a desktop, bare setup also asks whether to install the
   Alfonso app. --yes includes it; without a terminal it's left out. After a No,
@@ -1338,6 +1339,7 @@ async fn run_setup(
         && !backend.part_install_failed(setup::Component::Synapse)
         && !backend.part_has_health_problem(setup::Component::Synapse))
     .then(|| backend.synapse_backend_check());
+    let chat_bots = chat_bots_summary(&backend, &plan);
     let mut well = backend.finished_everything();
     let release_recheck =
         if !request.uninstall && !json && (stdout_terminal || stream.is_some()) && well {
@@ -1465,6 +1467,9 @@ async fn run_setup(
     }
     if !request.uninstall {
         newer_parts::note_service_update(&observed);
+    }
+    if let Some(note) = chat_bots {
+        presentation::emit(note);
     }
     presentation::emit(SetupEvent::Summary { settings_path });
     session
@@ -1737,6 +1742,7 @@ async fn run_choice_setup(
             .contains(&setup::Component::Colliculus))
         && !backend.part_has_health_problem(setup::Component::Synapse))
     .then(|| backend.synapse_backend_check());
+    let chat_bots = chat_bots_summary(&backend, &plan);
     let well = backend.finished_everything();
     let release_recheck = if well {
         backend.release_recheck(&plan, &observed)
@@ -1774,9 +1780,23 @@ async fn run_choice_setup(
     )
     .await;
     newer_parts::say_if_newer(release_recheck, alfonso).await;
+    if let Some(note) = chat_bots {
+        presentation::emit(note);
+    }
     presentation::emit(SetupEvent::Summary { settings_path });
     session.check().map_err(CkError::Message)?;
     Ok((None, SetupCompletion::Completed))
+}
+
+fn chat_bots_summary(
+    backend: &setup::SetupBackend,
+    plan: &setup::SetupPlan,
+) -> Option<setup::presentation::SetupEvent> {
+    backend
+        .newly_added_module_is_ready(setup::Component::Wernicke, plan)
+        .then(|| setup::presentation::SetupEvent::SummaryNote {
+            line: "Chat Bots is ready. To connect a bot, open a Fonso's details in Alfonso and choose Bot links.".into(),
+        })
 }
 
 fn installs_engine(plan: &setup::SetupPlan, observed: &setup::SetupObserved) -> bool {

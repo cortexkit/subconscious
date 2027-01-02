@@ -25,6 +25,7 @@ export type ComponentId =
   | "colliculus"
   | "engram"
   | "motor"
+  | "wernicke"
   | "alfonso-desktop";
 
 export type ResolveRule = "latest-non-draft" | "newest-ck-mc";
@@ -81,6 +82,7 @@ export const COMPONENTS: readonly ComponentSpec[] = [
   { id: "colliculus", repository: "cortexkit/colliculus", resolve: "latest-non-draft" },
   { id: "engram", repository: "cortexkit/engram", resolve: "latest-non-draft" },
   { id: "motor", repository: "cortexkit/motor", resolve: "latest-non-draft" },
+  { id: "wernicke", repository: "cortexkit/wernicke", resolve: "latest-non-draft" },
   ...(ALFONSO_DESKTOP_RELEASE_PUBLISHED ? [ALFONSO_DESKTOP_RELEASE] : []),
 ];
 
@@ -174,7 +176,8 @@ export function parseTag(component: ComponentId, tag: string): TagFields | null 
     case "occipital":
     case "colliculus":
     case "engram":
-    case "motor": {
+    case "motor":
+    case "wernicke": {
       const m = /^v(.+)$/.exec(tag);
       if (!m || m[1].length === 0) return null;
       return { version: m[1], train: null };

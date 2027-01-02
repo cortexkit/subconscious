@@ -1247,6 +1247,17 @@ impl SetupBackend {
             .is_some_and(|steps| steps.health_problem.is_some() || steps.start_failed)
     }
 
+    /// Adding a module places its program and writes a new entry in `subc.jsonc`.
+    /// Repairing either half of an existing installation is not an addition.
+    #[doc(hidden)]
+    pub fn newly_added_module_is_ready(&self, component: Component, plan: &SetupPlan) -> bool {
+        plan.validation.contains(&component)
+            && self.component_steps.get(&component).is_some_and(|steps| {
+                steps.added_module && steps.installed_programs.is_some() && !steps.install_failed
+            })
+            && !self.part_has_health_problem(component)
+    }
+
     #[doc(hidden)]
     pub fn add_computer_parts_installed(&self) -> bool {
         [

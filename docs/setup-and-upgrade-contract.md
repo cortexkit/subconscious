@@ -523,6 +523,11 @@ The command surface is:
   bus. Remote Builds starts without an account that can reach the build servers;
   its health line says what's missing. Once installed, it gets updates and can
   be removed like any other module.
+- Chat Bots (`wernicke`) is optional. When a signed release is available, add
+  it with `ck setup wernicke` or tick it in `ck setup --choose`. It lets your
+  Fonsos answer in Slack, Discord and Telegram, and needs Agent Coordination
+  (`prefrontal`) and the Credential Vault (`claustrum`). Bare setup and upgrades
+  never add it; once installed, it gets updates like any other module.
 - `ck setup broca` selects one component. `ck setup --with cerebellum,cingulate`
   selects several. Explicit picks include their needs, transitively, and the
   plan names any missing ones added implicitly. A required component that cannot

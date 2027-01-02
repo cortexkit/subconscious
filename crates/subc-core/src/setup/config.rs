@@ -1955,6 +1955,12 @@ mod tests {
                 },
             ),
             (Component::Motor, "motor", "ck-motor", serde_json::json!({})),
+            (
+                Component::Wernicke,
+                "wernicke",
+                "ck-wernicke",
+                serde_json::json!({}),
+            ),
         ] {
             let mut expected = serde_json::json!({
                 "program": bin.join(platform_binary(program)),

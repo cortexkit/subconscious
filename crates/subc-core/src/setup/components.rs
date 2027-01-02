@@ -982,6 +982,7 @@ pub fn module_program(component: Component) -> Option<&'static str> {
         Component::Colliculus => Some("ck-colliculus"),
         Component::Engram => Some("ck-engram"),
         Component::Motor => Some("ck-motor"),
+        Component::Wernicke => Some("ck-wernicke"),
     }
 }
 
@@ -1011,6 +1012,7 @@ const SUPERVISED_MODULE_IDS: &[(&str, &str)] = &[
     ("ck-colliculus", "colliculus"),
     ("ck-engram", "engram"),
     ("ck-motor", "motor"),
+    ("ck-wernicke", "wernicke"),
 ];
 
 /// Returns the managed program names and their corresponding daemon supervisor IDs.
@@ -1042,6 +1044,7 @@ pub(super) fn component_needs(component: Component) -> &'static [Component] {
         Callosum | Thalamus => &[Core, Claustrum],
         Colliculus => &[Core, Striatum, Claustrum, Fusiform],
         Motor => &[Core, Account],
+        Wernicke => &[Prefrontal, Claustrum],
         Prefrontal | Occipital | Engram | AlfonsoDesktop => &[Core],
     }
 }
@@ -1246,6 +1249,7 @@ pub fn component_binaries_for_target(
         (Component::Colliculus, _) => &["ck-colliculus"],
         (Component::Engram, _) => &["ck-engram"],
         (Component::Motor, _) => &["ck-motor"],
+        (Component::Wernicke, _) => &["ck-wernicke"],
         (Component::AlfonsoDesktop, _) => DESKTOP_BINARIES,
     }
 }
@@ -3645,6 +3649,7 @@ mod tests {
             (Component::Colliculus, "colliculus", &["ck-colliculus"][..]),
             (Component::Engram, "engram", &["ck-engram"][..]),
             (Component::Motor, "motor", &["ck-motor"][..]),
+            (Component::Wernicke, "wernicke", &["ck-wernicke"][..]),
         ] {
             for target in AlphaTarget::ALL {
                 assert_eq!(

@@ -84,6 +84,7 @@ as the small downloader.
 | `choose-remove-all.jsonl` | Untick every unlocked part; list each removal in its own confirmation sentence. |
 | `choose-mixed.jsonl` | Install Magic Context and remove AFT in the same run. |
 | `choose-motor-declined.jsonl` | Remote Builds starts unticked. Tick it to see its optional row in the plan, then cancel. |
+| `choose-chat-bots-needs.jsonl` | Chat Bots starts unticked. Selecting it without Agent Coordination is refused; Setup asks again. |
 | `choose-needs-missing.jsonl` | Show an installed part with a missing dependency; the missing dependency starts ticked. |
 | `choose-leave.jsonl` | Leave the checklist with `choices:null` without planning. |
 | `choose-leave-choice-null.jsonl` | Leave the checklist the same way using the single-choice `choice:null` form. |

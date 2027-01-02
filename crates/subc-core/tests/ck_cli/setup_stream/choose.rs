@@ -345,6 +345,196 @@ fn motor_is_offered_unticked_and_marked_optional_in_the_chosen_plan() {
     assert!(!bin(&fixture, "ck-motor").exists());
 }
 
+#[test]
+fn chat_bots_is_offered_unticked_only_when_listed() {
+    let fixture = installed("choose-chat-bots");
+    for offered in [false, true] {
+        let index = serve_signed_index(|base| {
+            let (mut index, blobs) = setup_index(base, None);
+            let target = host_target();
+            let asset = fixture_asset(format!("{base}/unused.zip"), "00".repeat(32), 100, None);
+            index["components"]["prefrontal"] = index_component(
+                "v0.1.0",
+                Some("0.1.0"),
+                &target,
+                [("ck-prefrontal", asset.clone())],
+            );
+            if offered {
+                index["components"]["wernicke"] =
+                    index_component("v0.1.0", Some("0.1.0"), &target, [("ck-wernicke", asset)]);
+            }
+            (index, blobs)
+        });
+        let mut run = SetupRun::new(&mut choose(&fixture, &index));
+        let question = run.question("components");
+        let row = rows(&question)
+            .iter()
+            .find(|row| row["component"] == "wernicke");
+        if !offered {
+            assert!(row.is_none(), "{question}");
+            answer(&mut run, &question, None);
+            run.finish(0, None);
+            continue;
+        }
+
+        let row = row.expect("Chat Bots is in the signed list");
+        assert_eq!(row["label"], "Chat Bots (wernicke)");
+        assert_eq!(row["ticked"], false);
+        assert_eq!(row["locked"], false);
+        assert_eq!(row["installed"], false);
+        assert_eq!(
+            row["detail"],
+            json!(["Lets your Fonsos answer in Slack, Discord and Telegram."])
+        );
+        let requires = row["requires"].as_array().unwrap();
+        assert_eq!(requires.len(), 2);
+        for need in ["claustrum", "prefrontal"] {
+            assert!(requires.contains(&json!(row_index(&question, need))));
+        }
+        answer(
+            &mut run,
+            &question,
+            Some(chosen(&question, &["wernicke"], &[])),
+        );
+        assert_eq!(run.next()["code"], "choice_refused");
+        let retry = run.question("components");
+        answer(&mut run, &retry, None);
+        finish_unchanged(run, "choose-chat-bots-needs");
+    }
+}
+
+#[cfg(unix)]
+const CHAT_BOTS_READY: &str =
+    "Chat Bots is ready. To connect a bot, open a Fonso's details in Alfonso and choose Bot links.";
+
+#[cfg(unix)]
+fn chat_bots_index(fixture: &SetupFixture) -> SignedIndex {
+    serve_signed_index(|base| {
+        let (mut index, mut archives) = setup_index(base, None);
+        for (id, program) in [("prefrontal", "ck-prefrontal"), ("wernicke", "ck-wernicke")] {
+            let archive = fixture_archive(
+                fixture._root.path(),
+                program,
+                &format!("{program} 0.1.0"),
+                0,
+            );
+            let path = format!("/{program}.zip");
+            let asset = fixture_asset(
+                format!("{base}{path}"),
+                sha256_hex(&archive),
+                archive.len() as u64,
+                Some("0.1.0"),
+            );
+            index["components"][id] =
+                index_component("v0.1.0", Some("0.1.0"), &host_target(), [(program, asset)]);
+            archives.insert(path, archive);
+        }
+        (index, archives)
+    })
+}
+
+#[cfg(unix)]
+#[test]
+fn setup_wernicke_installs_chat_bots_and_its_missing_requirement() {
+    let fixture = SetupFixture::installed("setup-chat-bots");
+    let index = chat_bots_index(&fixture);
+    let output = fixture
+        .command(&index, &["setup", "wernicke"])
+        .output()
+        .unwrap();
+    assert_exit(&output, 0);
+    assert_eq!(text(&output.stdout).matches(CHAT_BOTS_READY).count(), 1);
+    let program = bin(&fixture, "ck-wernicke");
+    assert_eq!(
+        fs::read(&program).unwrap(),
+        b"#!/bin/sh\necho 'ck-wernicke 0.1.0'\n"
+    );
+    assert!(
+        bin(&fixture, "ck-prefrontal").is_file(),
+        "{}",
+        text(&output.stdout)
+    );
+    let (_, config) = subc_jsonc::read_document(&settings(&fixture)).unwrap();
+    assert_eq!(
+        config["modules"]["wernicke"],
+        json!({"program": program, "reserved": true, "registration_channel": true})
+    );
+    assert!(!fixture
+        .config_home
+        .join("cortexkit/wernicke.jsonc")
+        .exists());
+
+    let output = fixture
+        .command(&index, &["setup", "wernicke"])
+        .env(
+            "CK_TEST_SETUP_MODULES",
+            "aft,claustrum,insula,prefrontal,wernicke",
+        )
+        .output()
+        .unwrap();
+    assert_exit(&output, 0);
+    assert!(!text(&output.stdout).contains(CHAT_BOTS_READY));
+}
+
+#[cfg(unix)]
+#[test]
+fn setup_stream_only_announces_chat_bots_when_new_and_running() {
+    for running in [true, false] {
+        let fixture = installed("choose-chat-bots-ready");
+        let index = chat_bots_index(&fixture);
+        let mut command = choose(&fixture, &index);
+        if !running {
+            command.env("CK_TEST_SETUP_DOWN_PART", "wernicke");
+        }
+        let mut run = SetupRun::new(&mut command);
+        let question = run.question("components");
+        answer(
+            &mut run,
+            &question,
+            Some(chosen(&question, &["prefrontal", "wernicke"], &[])),
+        );
+        assert_eq!(
+            plan_changes(&run.event("plan")),
+            [("prefrontal", "install"), ("wernicke", "install")]
+        );
+        confirm(&mut run, false);
+        let events = run.finish(0, None);
+        let note = events.iter().find(|event| event["text"] == CHAT_BOTS_READY);
+        assert!(part_done(&events, "wernicke"), "{events:?}");
+        assert_eq!(
+            events.iter().any(|event| event["type"] == "part"
+                && event["component"] == "wernicke"
+                && event["running"] == false),
+            !running,
+            "{events:?}"
+        );
+        if running {
+            let note = note.expect("a newly installed, running module gets a closing note");
+            assert_eq!(note["type"], "summary_note");
+            assert_eq!(note["kind"], "text");
+            assert_eq!(
+                events[note["seq"].as_u64().unwrap() as usize]["type"],
+                "summary"
+            );
+
+            let mut run = SetupRun::new(&mut choose(&fixture, &index));
+            let question = run.question("components");
+            assert_eq!(
+                rows(&question)[row_index(&question, "wernicke")]["installed"],
+                true
+            );
+            answer(&mut run, &question, Some(chosen(&question, &[], &[])));
+            let events = run.finish(0, None);
+            assert!(events
+                .iter()
+                .any(|event| event["type"] == "nothing_changed"));
+            assert!(!events.iter().any(|event| event["text"] == CHAT_BOTS_READY));
+        } else {
+            assert!(note.is_none(), "{events:?}");
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn removes_one_part_or_every_unlocked_part() {
     let index = magic_context_index();

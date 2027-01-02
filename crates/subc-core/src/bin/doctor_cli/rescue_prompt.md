@@ -20,7 +20,8 @@ Modules talk to the daemon and own their own durable data.
 The `subc-mcp` module (`ck-subc-mcp`) presents the fleet to an MCP host.
 The `mcp-stdio-adapter` module (`ck-mcp-stdio-adapter`) runs local MCP servers and
 comes with `plexus`, and `ckbus` (`ck-bus`) owns the local NATS message plane. `ck` also installs these modules, each from
-its own repository: `aft`, `magic-context`, `insula`, `claustrum`, `synapse`, `motor` (remote builds, optional),
+its own repository: `aft`, `magic-context`, `insula`, `claustrum`, `synapse`,
+`motor` (remote builds, optional), `wernicke` (chat bots, optional),
 `fusiform`, `cingulate`, `entorhinal`, `astrocyte`, `striatum`, `broca`,
 `cerebellum`, `plexus` (GitHub and web search connectors), `basal`
 (scheduled and event-driven automations), `callosum` (links to other computers

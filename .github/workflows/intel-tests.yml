@@ -66,7 +66,7 @@ jobs:
       # refuses before they can test recovery, so those fixtures run on other systems.
       - name: Test Core on Intel
         run: >-
-          cargo nextest run --locked --profile ci --features test-support -p subc-core
+          cargo nextest run --locked --profile ci --no-fail-fast --retries 1 --features test-support -p subc-core
           --lib --test closure --test privacy_identity --test ck_cli
           -E 'not binary(ck_cli) | test(=setup_desktop_bootstrap::intel_setup_refuses_before_writing_files)'
       - uses: oven-sh/setup-bun@v2

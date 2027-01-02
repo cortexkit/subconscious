@@ -144,8 +144,8 @@ impl ExecutableIdentityProbe {
     }
 
     /// Like [`Self::observe`], for a process this daemon started.
-    /// `seen_at_start` is the file the daemon recorded for exactly this process
-    /// at its start. It counts only while the process hides its file.
+    /// `seen_at_start` is the file that exactly this process started from, as
+    /// the daemon knows it. It counts only while the process hides its file.
     ///
     /// That comparison hashes nothing, so it neither waits for the hashes of
     /// other programs nor gives up when they used the time of a module list:
@@ -326,13 +326,13 @@ async fn hidden_image_agreement(
     // At most two threads wait for a disk that doesn't answer.
     static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 
-    let (pid, start_time, spawned) = (pid?, start_time?, spawned?);
+    let (pid, start_time, running, spawned) = (pid?, start_time?, seen_at_start?, spawned?);
     let spawned_from = spawned_from?.to_path_buf();
     let read = async {
         let permit = SLOTS.acquire().await.ok()?;
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            compare_hidden_image(pid, start_time, seen_at_start, &spawned, &spawned_from)
+            compare_hidden_image(pid, start_time, running, &spawned, &spawned_from)
         })
         .await
         .ok()?
@@ -355,13 +355,6 @@ async fn hidden_image_agreement(
 /// that nobody wrote into that same file since. A byte-identical copy put in
 /// place counts as another file, as on macOS.
 ///
-/// A program can hide its file before the daemon sees it. Only a start by an
-/// open file still tells then which one ran, and the daemon starts programs
-/// that way only with Settings protection on. Otherwise `seen_at_start` is
-/// `None`, and the file that the path named right after the start counts, as
-/// on macOS. That is enough to show which version runs; nothing that decides
-/// about rights uses this answer.
-///
 /// `None` if the process doesn't hide its file. The same goes for a program
 /// that started as another file than `spawned_from`, such as a script and its
 /// interpreter: comparing those two would always report a replaced file.
@@ -369,14 +362,10 @@ async fn hidden_image_agreement(
 pub(crate) fn compare_hidden_image(
     pid: u32,
     start_time: u64,
-    seen_at_start: Option<subc_os::FileIdentity>,
+    running: subc_os::FileIdentity,
     spawned: &SpawnedFileIdentity,
     spawned_from: &Path,
 ) -> Option<RunningImageAgreement> {
-    let running = seen_at_start.unwrap_or(subc_os::FileIdentity {
-        device: spawned.device,
-        inode: spawned.inode,
-    });
     if (spawned.device, spawned.inode) != (running.device, running.inode)
         || !crate::supervise::hides_image(pid, start_time)
     {

@@ -1082,8 +1082,26 @@ fn upgrade_run_that_stopped_halfway_can_still_be_undone_on_its_own() {
     assert!(install.companion().exists(), "both were undone at once");
     at(4, undo());
     assert!(!install.companion().exists());
-    let end = installed(&install);
+    let mut end = installed(&install);
+    without_kept_menu_entry(&manifest, &mut end);
     upgrade_undo::assert_same_install(&start, &end);
+}
+
+/// An undo doesn't touch Alfonso, so the menu entry that the update refreshed
+/// stays, together with its line in the install record. Check that they belong
+/// together, and take the line out of `end`.
+fn without_kept_menu_entry(manifest: &Path, end: &mut BTreeMap<PathBuf, upgrade_undo::Artifact>) {
+    let mut record: Value = serde_json::from_slice(&fs::read(manifest).unwrap()).unwrap();
+    record["mutations"].as_array_mut().unwrap().retain(|row| {
+        if row["kind"] != "desktop-launcher" {
+            return true;
+        }
+        let entry = fs::read(row["path"].as_str().unwrap()).unwrap();
+        assert_eq!(row["sha256"], sha256_hex(&entry), "{row}");
+        false
+    });
+    let record = format!("{}\n", subc_jsonc::to_string_pretty_sorted(&record));
+    *end.get_mut(manifest).unwrap() = upgrade_undo::Artifact::Bytes(record.into_bytes());
 }
 
 #[test]

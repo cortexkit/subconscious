@@ -18,8 +18,8 @@ const BACKUP: &str = "engram";
 /// as well. Leaving it out would bring the person's computer back without its chats, for
 /// example.
 const MINIMUM: [(&str, &str); 14] = [
-    ("entorhinal", "0.1.192"),
-    ("thalamus-harness", "0.1.4"),
+    ("entorhinal", "0.1.193"),
+    ("thalamus-harness", "0.1.14"),
     ("magic-context", "1.0.0-beta.3"),
     (BACKUP, "0.1.12"),
     ("cingulate", "0.92.0"),
@@ -118,8 +118,8 @@ mod tests {
     #[test]
     fn restore_minimum_versions_follow_semver_including_prereleases() {
         for (part, version, expected) in [
-            ("entorhinal", Some("0.1.191"), false),
-            ("entorhinal", Some("0.1.192"), true),
+            ("entorhinal", Some("0.1.192"), false),
+            ("entorhinal", Some("0.1.193"), true),
             ("magic-context", Some("1.0.0-alpha10"), false),
             ("magic-context", Some("1.0.0-beta.3"), true),
             ("magic-context", Some("1.0.0-beta.2"), false),

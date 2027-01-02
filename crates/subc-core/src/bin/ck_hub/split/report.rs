@@ -29,9 +29,9 @@ impl Cause {
         match self {
             Self::HubLogGap => "Your main computer lost its last changes, probably in a power cut.",
             Self::ListsParted => {
-                "Your main computer and this one changed their shared lists separately."
+                "This computer is out of sync with your main computer, because both were changed separately."
             }
-            Self::Other => "Your shared lists need to be reviewed before they can be joined.",
+            Self::Other => "This computer is out of sync with your main computer. Look at the differences before syncing.",
         }
     }
 }
@@ -131,7 +131,7 @@ impl Item {
             "agent.merge" => format!(
                 "Merge {subject} on all your computers? Its chats are deleted for good. [yes/no]"
             ),
-            _ => format!("Remove {subject} from the shared list on all your computers? [yes/no]"),
+            _ => format!("Remove {subject} on all your computers? [yes/no]"),
         }
     }
 

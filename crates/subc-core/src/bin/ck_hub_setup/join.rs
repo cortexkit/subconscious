@@ -27,14 +27,15 @@ const ADD_LATER: &str = "Add this computer to your others: run `ck setup join`."
 /// The computer is in an account that nobody at it has confirmed.
 const NOT_CONFIRMED: &str =
     "Run `ck setup join` and press Go on, so that this computer works with your others.";
-const SETTING_UP_HUB: &str = "Setting up the message hub. This can take some minutes…";
+const SETTING_UP_HUB: &str = "Setting up your main computer. This can take some minutes…";
 const DONE: &str = "Joined your other computers.";
 const NO_BUS: &str =
-    "The message bus is not set up on this computer. Run `ck setup` before joining a message hub.";
-const JOINS_LATER: &str = "This computer starts using your other computers' message hub by itself once one of them can be reached.";
+    "The message bus is not set up on this computer. Run `ck setup` before connecting it with your other computers.";
+const JOINS_LATER: &str =
+    "This computer syncs with your other computers by itself once one of them can be reached.";
 /// For a window, which shows it alone.
 const IS_THE_HUB: &str =
-    "This computer is the message hub. The computers that you add later use it, too.";
+    "This is your main computer. The computers that you add later stay in sync through it.";
 const JOIN_IN_TERMINAL: &str = "Run `ck setup join` to finish.";
 const CANDIDATES_READ: &str = "callosum.pairing_candidates_read";
 const ALONE: &str = "No other computer is in your account yet.";
@@ -89,9 +90,11 @@ trait Join {
     fn interactive(&self) -> bool {
         true
     }
-    async fn follow_unasked(&mut self, to: &str, name: &str) -> Follow {
+    /// `main` is the name of the main computer. It is left out while only one of the
+    /// computers is known that lead to it.
+    async fn follow_unasked(&mut self, to: &str, main: Option<&str>) -> Follow {
         let args = ["hub", "join", to, ck_hub::AFTER_PAIRING];
-        if self.run(&format!("Joining {name}'s message hub…"), &args) == Some(0) {
+        if self.run(&connecting_to(main), &args) == Some(0) {
             Follow::Joined
         } else {
             Follow::Failed(JOIN_IN_TERMINAL.into())
@@ -395,18 +398,25 @@ fn own_pair_target(row: &Value, repeated: impl Fn(&str) -> bool) -> Option<Strin
         .map(str::to_owned)
 }
 
+fn connecting_to(main: Option<&str>) -> String {
+    match main {
+        Some(name) => format!("Connecting to your main computer, {name}…"),
+        None => "Connecting to your main computer…".into(),
+    }
+}
+
 fn hub_question(name: &str) -> Question {
     Question::new(
-        "Join the message hub",
-        &[&format!("Use {name}'s message hub for this computer?")],
-        &["Join the hub", "Skip"],
+        "Keep your computers in sync",
+        &[&format!("Use {name} as the main computer of this one?")],
+        &["Use it", "Skip"],
     )
 }
 
 fn choose_hub_question(paired: &BTreeMap<String, String>) -> Question {
     let mut question = Question::new(
-        "Choose the hub computer",
-        &["Which paired computer holds your message hub?"],
+        "Choose your main computer",
+        &["Which of your computers is the main computer?"],
         &[],
     );
     question.choices = paired
@@ -441,7 +451,7 @@ fn summary(sign_in: bool, pairing: Option<&[String]>, empty: bool, hub: Option<&
     let on_hub = match hub {
         Some(hub) => hub.to_owned(),
         None => {
-            left.push("join the hub".to_owned());
+            left.push("choose the main computer".to_owned());
             String::new()
         }
     };
@@ -461,7 +471,7 @@ fn summary(sign_in: bool, pairing: Option<&[String]>, empty: bool, hub: Option<&
 }
 
 fn on_hub_of(name: &str) -> String {
-    format!("This computer is on {name}'s message hub.")
+    format!("This computer is in sync with {name}.")
 }
 
 fn alone_without_hub(devices: &Value, candidates: &Value) -> bool {
@@ -689,7 +699,7 @@ impl Settlement {
         Self {
             terminal: None,
             hub: Hub::Question {
-                sentence: "Your other computers share a message hub. Look at what changes here before this computer uses it.".into(),
+                sentence: "Your other computers have a main computer. Look at what changes here before this computer uses it, too.".into(),
                 choices,
             },
         }
@@ -830,7 +840,7 @@ async fn make_first(flow: &mut impl Join) -> Settlement {
         ),
         None => (
             Hub::Failed {
-                sentence: format!("The message hub could not be checked. {JOIN_IN_TERMINAL}"),
+                sentence: format!("The main computer could not be checked. {JOIN_IN_TERMINAL}"),
             },
             None,
         ),
@@ -888,7 +898,9 @@ async fn finish_acceptance(
         } else if added.works_with.is_empty() {
             None
         } else if added.waits_until_ms.is_some() {
-            (flow.bus_is_configured() && (!empty || enrollment.is_none())).then(|| "After that, run `ck setup join` to use your other computers' message hub here, too.".into())
+            (flow.bus_is_configured() && (!empty || enrollment.is_none())).then(|| {
+                "After that, run `ck setup join` to keep this computer in sync with them.".into()
+            })
         } else {
             Some("Then run `ck setup join` to finish.".into())
         };
@@ -957,7 +969,7 @@ async fn with_hub_decision(
     .await;
     if settlement.terminal.is_none() && !paired.is_empty() {
         settlement.terminal = Some(format!(
-            "It isn't on your other computers' message hub yet. {JOIN_IN_TERMINAL}"
+            "It isn't in sync with your other computers yet. {JOIN_IN_TERMINAL}"
         ));
     }
     settlement
@@ -1091,7 +1103,7 @@ async fn join_hub(
     };
     if targets.is_empty() {
         return Settlement::failed(format!(
-            "No paired computer named a reachable message hub. {JOIN_IN_TERMINAL}"
+            "No paired computer named a main computer that can be reached. {JOIN_IN_TERMINAL}"
         ));
     }
     let question = |(to, name): (&str, &String)| choice(to, paired.get(to).unwrap_or(name));
@@ -1107,12 +1119,9 @@ async fn join_hub(
         return Settlement::failed(JOIN_IN_TERMINAL);
     };
     let follow = if unasked {
-        flow.follow_unasked(id, name).await
+        flow.follow_unasked(id, (!guessed).then_some(name)).await
     } else if flow.ask(hub_question(name)) == Some(0)
-        && flow.run(
-            &format!("Joining {name}'s message hub…"),
-            &["hub", "join", id],
-        ) == Some(0)
+        && flow.run(&connecting_to(Some(name)), &["hub", "join", id]) == Some(0)
     {
         Follow::Joined
     } else {
@@ -1129,13 +1138,13 @@ async fn join_hub(
                     });
             if stays {
                 // Two new computers settle between themselves which one is the hub.
-                let sentence = format!("{name} joins this computer's message hub.");
+                let sentence = format!("{name} uses this computer as its main computer.");
                 Settlement {
                     terminal: Some(sentence.clone()),
                     hub: Hub::ThisComputer { sentence },
                 }
             } else if guessed {
-                Settlement::shared("This computer is on your other computers' message hub.".into())
+                Settlement::shared("This computer is in sync with your other computers.".into())
             } else {
                 Settlement::shared(on_hub_of(name))
             }

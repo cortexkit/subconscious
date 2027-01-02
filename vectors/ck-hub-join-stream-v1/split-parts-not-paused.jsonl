@@ -1,5 +1,5 @@
 {"computer":"Studio","schema":"ck.hub.join.event/v1","seq":1,"type":"start","version":"0.25.33"}
-{"phase":"comparing_lists","schema":"ck.hub.join.event/v1","seq":2,"text":"Comparing the shared lists.","type":"phase"}
+{"phase":"comparing_lists","schema":"ck.hub.join.event/v1","seq":2,"text":"Finding the differences.","type":"phase"}
 {"phase":"comparing_lists","schema":"ck.hub.join.event/v1","seq":3,"text":"Waiting for Credential Vault and sample-part to pause their shared permissions.","type":"phase"}
-{"causes":[{"code":"guards_pending","group":"update","module":"ck","started":"no"}],"changed":false,"code":"guards_pending","next":"Update CortexKit on this computer, then try again.","retry":true,"schema":"ck.hub.join.event/v1","sentence":"Not joined yet: Credential Vault and sample-part on this computer haven't paused their shared permissions.","seq":4,"type":"failed"}
+{"causes":[{"code":"guards_pending","group":"update","module":"ck","started":"no"}],"changed":false,"code":"guards_pending","next":"Update CortexKit on this computer, then try again.","retry":true,"schema":"ck.hub.join.event/v1","sentence":"Not synced yet: Credential Vault and sample-part on this computer haven't paused their shared permissions.","seq":4,"type":"failed"}
 {"exit_code":1,"schema":"ck.hub.join.event/v1","seq":5,"type":"end"}

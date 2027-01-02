@@ -139,8 +139,8 @@ definitions! {
     PROJECT_LIMIT_UNUSED, "project_limit_unused", SETTINGS, "This computer does not apply a limit from a project's settings. Review the limit.", PROJECT;
     PROJECT_SETTINGS_UNUSED_PARTIAL, "project_settings_unused_partial", SETTINGS, "More project settings are unused than fit in the report. Review the project settings.", MODULE_COUNT;
     PROJECT_SETTINGS_SCAN_INCOMPLETE, "project_settings_scan_incomplete", WAIT, "Some project settings could not be checked. Try again when the project folders are available.";
-    MESSAGE_HUB_MISSING, "message_hub_missing", CONNECTION, "Shared rooms, locations, and memory sharing are waiting for a message hub. Set up a hub.";
-    MESSAGE_HUB_NOT_CHOSEN, "message_hub_not_chosen", SETTINGS, "Shared rooms, locations, and memory sharing need a hub on the paired computers. Choose which computer to use as the hub.";
+    MESSAGE_HUB_MISSING, "message_hub_missing", CONNECTION, "Shared rooms, locations, and memory sharing are waiting for a main computer. Set one up.";
+    MESSAGE_HUB_NOT_CHOSEN, "message_hub_not_chosen", SETTINGS, "Shared rooms, locations, and memory sharing need a main computer. Choose one of the paired computers.";
     NO_MODULE_CHECKS, "no_module_checks", OTHER, "The module has no diagnostic checks that this invocation can run.", MODULE;
     UNKNOWN_MODULE, "unknown_module", NOT_FOUND, "The app asked to check a part that isn't on this computer.", ASKED_MODULE;
     MODULE_CHECKS_LOCAL_ONLY, "module_checks_local_only", OTHER, "Module program checks are skipped when the service connection is overridden. Run the check locally.";

@@ -73,21 +73,21 @@ pub(super) const COMMANDS: &[CommandSpec] = &[
         VERBOSE,
     ]),
 
-    command!("hub", "<command>", "move, join, or inspect the message-bus hub", false, []),
-    command!("hub move", "<computer>", "move the hub to a computer by name or fingerprint", true, [
+    command!("hub", "<command>", "show or change your main computer", false, []),
+    command!("hub move", "<computer>", "make a computer the main computer, by name or fingerprint", true, [
         value("--wait", "minutes", "wait this long for progress (default: 15 minutes)"),
     ], detail = "The move continues after ck exits."),
-    command!("hub join", "<computer> | --cancel", "join a hub on another computer", true, [
+    command!("hub join", "<computer> | --cancel", "use another computer as the main computer of this one", true, [
         flag("--cancel", "cancel a pending join instead"),
         flag("--stream", "print one JSON object a line for a program, and read its answers from stdin"),
         flag("--yes-if-empty", "with --stream, don't ask if this computer has nothing of its own"),
         flag("--resume", "with --stream and no computer, go on with a join that waits or runs"),
         hidden_flag("--after-pairing"),
     ], detail = "Use a computer name or fingerprint. Review the report before confirming."),
-    command!("hub join --cancel", "", "cancel a pending hub join", true, [VERBOSE]),
-    command!("hub status", "", "show which computer is the hub", true, []),
-    command!("hub help", "[windows-roaming]", "show hub help or Windows recovery steps", false, []),
-    command!("hub help windows-roaming", "", "recover a message hub store from the Windows Roaming folder", false, []),
+    command!("hub join --cancel", "", "cancel a pending join", true, [VERBOSE]),
+    command!("hub status", "", "show which computer is the main computer", true, []),
+    command!("hub help", "[windows-roaming]", "show this help or Windows recovery steps", false, []),
+    command!("hub help windows-roaming", "", "recover message bus data from the Windows Roaming folder", false, []),
 
     command!("machine", "[<command>]", "say which computer counts after CortexKit was copied, and show this computer's ID", true, [VERBOSE],
         detail = "With no command, say whether this CortexKit was copied from another computer and what you can do."),

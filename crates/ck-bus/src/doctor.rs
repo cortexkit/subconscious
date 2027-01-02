@@ -142,7 +142,7 @@ fn check_records(
         findings.push(finding(
             "sharing.hub_record_damaged",
             Severity::Warning,
-            "The Message Bus can't read its record of the shared hub. If this computer keeps the hub, your computers can't exchange messages. Send a doctor report before changing the file.",
+            "The Message Bus can't read its record of the main computer. If that is this computer, your computers can't exchange messages. Send a doctor report before changing the file.",
             vec![file_evidence(&path)?],
         ));
     }

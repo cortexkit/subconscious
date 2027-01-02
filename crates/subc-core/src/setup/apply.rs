@@ -2947,12 +2947,12 @@ impl SetupExecutor for SetupBackend {
                         .or_default()
                         .message_hub_change = Some(change);
                     if repaired {
-                        println!("  The message hub uses its settings in the Local folder now");
+                        println!("  The connection between your computers uses its settings in the Local folder now");
                     } else {
-                        println!("  Prepared the message hub");
+                        println!("  Prepared the connection between your computers");
                     }
                 } else {
-                    println!("  Message hub: nothing changed");
+                    println!("  Connection between your computers: nothing changed");
                 }
                 Ok(())
             }

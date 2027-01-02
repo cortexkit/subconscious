@@ -19,7 +19,7 @@ Each computer runs one CortexKit service in the background. It starts the module
 
 ## What runs on each computer
 
-Every computer you use runs its own service and its own modules. Your computers connect through a message bus. One of them is the hub: the computer that holds the shared records for all of them. The first computer you set up becomes the hub. [Add a second computer](./second-computer.md) shows how another computer joins it.
+Every computer you use runs its own service and its own modules. Your computers connect through a message bus. One of them is your main computer: it holds the shared records, and the others stay in sync through it. The first computer you set up becomes the main computer. [Add a second computer](./second-computer.md) shows how another computer joins it.
 
 CortexKit runs on:
 

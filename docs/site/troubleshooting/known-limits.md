@@ -100,7 +100,7 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 ## Vault, keys and sign-ins
 
-**Setup says that this computer is missing a key for the shared registry.** This happened on new first computers with Credential Vault 0.11.0, which was offered on 30 and 31 December 2026 between 22:44 and 00:46 UTC. Everything else is installed and works. The shared list of your Fonsos and projects stays off, and another computer can't join. Credential Vault 0.11.1 repairs it: run `ck upgrade`, then `ck setup`. Nothing is lost.
+**Setup says that this computer is missing a key that syncing needs.** This happened on new first computers with Credential Vault 0.11.0, which was offered on 30 and 31 December 2026 between 22:44 and 00:46 UTC. Everything else is installed and works. Your Fonsos and projects aren't kept in sync, and another computer can't join. Credential Vault 0.11.1 repairs it: run `ck upgrade`, then `ck setup`. Nothing is lost.
 
 **An account from before 31 December 2026 that you sign in to with an emailed code.** The code adds your first computer, but a further one only once your account has another way to sign in. Add one on the first computer: `ck account link --primary email --secondary github`, or `google` or `apple`. If your account already has a device, it takes effect after up to 48 hours. With a newer account, an emailed code is enough: a device that is already in the account allows the new computer. If nobody answers, it gets in after 48 hours, or after 7 days if the warning by email didn't arrive.
 
@@ -138,13 +138,13 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **Computers in different time zones.** A spending limit for all computers adds them up only while their days start at the same moment. If yours are in different time zones, each one counts only what it spends itself, so together they can spend more than the limit. Give all of them the same time zone: add `"time_zone": "Europe/Madrid"` under `spend_limits` in `cortexkit/astrocyte.jsonc` in the config folder of each computer. Computers in Madrid and Paris, for example, need nothing.
 
-**Boards aren't shared between your computers.** Rooms are. A computer without a message hub can't make rooms yet.
+**Boards aren't shared between your computers.** Rooms are. A computer without a main computer can't make rooms yet.
 
 **A login that another computer keeps.** While that computer sleeps or is off, Fonsos on your other computers can't use the login. Wake that computer, or sign in on the other one with an account or key of its own. Before you switch that computer off for longer, you can also hand the login over: `ck auth move --id <its id> --to "<the other computer>"`, while both are on and share their logins.
 
 **A plugin that is signed in on another computer.** A plugin's sign-in stays on the computer where you made it. While that computer sleeps or is off, the plugin doesn't work on your other computers. If you remove that computer, sign in again on one of the others.
 
-**Watching GitHub from several computers.** Another computer takes over only while the one that holds the message hub is on; `ck callosum hub show` names it. If that one is off, nothing is lost: the notices come when it's back.
+**Watching GitHub from several computers.** Another computer takes over only while your main computer is on; `ck callosum hub show` names it. If that one is off, nothing is lost: the notices come when it's back.
 
 **Bringing a project whose database is open.** If a project contains a SQLite database, close the program that uses it before you bring the project's files from another computer. Otherwise you can get the database and its log from two different moments.
 

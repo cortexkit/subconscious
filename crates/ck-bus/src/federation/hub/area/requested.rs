@@ -424,8 +424,7 @@ impl HubArea {
             earlier::set_aside_streams(&files.hub_dir, &files.js_dir(), &record.hub_account, at)
                 .map_err(|error| {
                     format!(
-                        "The message hub on this computer can't start again, because the messages \
-                 of its earlier time can't be set aside: {error}"
+                        "This computer can't be the main computer again, because its earlier messages can't be set aside: {error}"
                     )
                 })?;
         Ok(Some((moved, requested)))

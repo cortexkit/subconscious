@@ -1067,7 +1067,7 @@ fn doctor_names_the_main_computer_when_its_shared_list_split() {
             assert_eq!(finding.evidence["remedy"], "ck hub join \"Main Studio\"");
             assert!(finding
                 .summary
-                .starts_with("Its shared list split from the main computer's."));
+                .starts_with("This computer is out of sync with Main Studio."));
         } else {
             assert!(!ids(&result).contains(&"module.shared_list_split"));
         }

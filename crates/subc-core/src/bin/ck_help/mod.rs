@@ -51,7 +51,7 @@ const TOP_HELP_BASE: &str = "ck — CortexKit operator CLI\n\nusage:\n  ck [--su
   routes    live consumers for one module or the whole service\n  provenance service-attested and module-declared build/process facts\n  health    one-line health for every supervised module\n  quota     AI-provider quota and usage windows\n  daemon    inspect, triage, lint, or upgrade the CortexKit service in place
   doctor    diagnose the stack and modules; --issue saves or files sanitized reports
   machine   after CortexKit was copied: say which computer counts
-  hub       move or inspect the message-bus hub
+  hub       show or change your main computer
   activity  consequential Fonso and module events
   app       open desktop apps or manage trusted development builds
   mcp       list outside apps and replace groups of their tools

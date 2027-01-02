@@ -944,7 +944,7 @@ async fn join_stream_of_two_empty_computers_lets_the_later_one_join() {
 async fn join_in_a_terminal_asks_the_system_nothing_on_an_empty_computer() {
     use super::join::{join_target, join_target_after_pairing};
     let arrived =
-        "Joined the hub on Studio. The projects and Fonsos of your other computers are here now.\n";
+        "This computer is in sync with Studio. The projects and Fonsos of your other computers are here now.\n";
     let (result, out, err) = empty_computer(true)
         .run(join_target_after_pairing("Studio"), false)
         .await;
@@ -962,7 +962,7 @@ async fn join_in_a_terminal_asks_the_system_nothing_on_an_empty_computer() {
     result.unwrap();
     assert_eq!(
         out,
-        "The other computer joins this one, so this computer is the hub.\n"
+        "The other computer joins this one, so this one is the main computer.\n"
     );
 
     // Without the option, or with something of its own, the system asks.

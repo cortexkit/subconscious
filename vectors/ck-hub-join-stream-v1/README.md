@@ -1,7 +1,8 @@
 # Hub join stream v1 samples
 
 Sample set v1.1 adds split-list reconciliation, and v1.2 adds the parts and computers
-that are in the way of it. The event schema stays v1.
+that are in the way of it. v1.6 has new sentences: they say "main computer" and "in sync"
+instead of speaking of shared lists. Codes and members are the same. The event schema stays v1.
 
 These are stdout recordings of `ck hub join <computer> --stream`. See the
 [wire contract](../../docs/ck-json.md#ckhubjoineventv1). The real code writes them

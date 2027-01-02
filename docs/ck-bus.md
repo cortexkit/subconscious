@@ -1425,7 +1425,7 @@ eligible `peer_classes`. ck-bus declares:
   "shares": [
     {
       "id": "hub",
-      "label": "Join this message hub",
+      "label": "Use this computer as the main computer",
       "operations": ["ckbus.hub_leaf_issue", "ckbus.hub_status"],
       "peer_classes": ["computer"]
     }

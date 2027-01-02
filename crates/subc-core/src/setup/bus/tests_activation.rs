@@ -1002,7 +1002,7 @@ fn setup_does_not_move_ports_held_by_its_hub() {
     assert!(fixture
         .run()
         .unwrap_err()
-        .contains("message hub uses port 18222"));
+        .contains("for your other computers already uses port 18222"));
     assert_installed_pair(&fixture, Ports::USUAL);
     assert_eq!(fixture.daemon.modules[ports::NATS_HUB].pid, hub);
 }

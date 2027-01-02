@@ -334,7 +334,7 @@ pub(super) fn hub_finding(
         "module.hub_not_set_up",
         Layer::Module,
         Severity::Info,
-        format!("No hub on this computer yet. Shared rooms, Fonso locations, and memory sharing are waiting for a hub. Run {remedy}."),
+        format!("No main computer yet. Shared rooms, Fonso locations, and memory sharing are waiting for one. Run {remedy}."),
         json!({"other_computer_paired": paired, "remedy": remedy}),
     ).for_module(callosum::MODULE)))
 }
@@ -355,7 +355,7 @@ fn split_list(roster: &Value) -> Finding {
         "module.shared_list_split",
         Layer::Module,
         Severity::Warning,
-        format!("Its shared list split from the main computer's. Look at it with: {remedy}"),
+        callosum::out_of_sync(name),
         json!({"remedy": remedy}),
     )
     .for_module("entorhinal")

@@ -9,7 +9,7 @@ mod grant_inventory;
 
 pub(super) const GRANT_STEP: &str = "Allow the message bus to use its keys";
 pub(super) const CHECKING_KEYS: &str = "Checking access to the message bus keys.";
-pub(super) const HUB_STEP: &str = "Prepare the message hub";
+pub(super) const HUB_STEP: &str = "Prepare the connection between your computers";
 const MESSAGE_SIGNING_KEY: &str = "signing:msgsig";
 
 /// Whether `ck auth grant` says that it changed nothing. Newer vaults name the

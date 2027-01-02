@@ -381,7 +381,7 @@ async fn join_split_terminal_names_parts_that_have_not_paused() {
         let (_, error) = refused_at_terminal(report(), Some(refused)).await;
         assert_eq!(
             error,
-            format!("Not joined yet: {who}. Update CortexKit here with `ck upgrade`, then try again.")
+            format!("Not synced yet: {who}. Update CortexKit here with `ck upgrade`, then try again.")
         );
     }
 }
@@ -410,7 +410,7 @@ async fn join_split_terminal_ends_before_the_preview_when_parts_stay_unpaused() 
     assert!(person.0.is_empty());
     assert_eq!(
         stop.into_terminal().to_string(),
-        "Not joined yet: Credential Vault and sample-part on this computer haven't paused their shared permissions. Update CortexKit here with `ck upgrade`, then try again."
+        "Not synced yet: Credential Vault and sample-part on this computer haven't paused their shared permissions. Update CortexKit here with `ck upgrade`, then try again."
     );
 }
 
@@ -521,7 +521,7 @@ async fn join_split_terminal_says_what_paused_permissions_wait_for() {
             } else {
                 assert_eq!(
                     stdout,
-                    format!("Joined. Permissions stay paused until fedcba98 has reported. {added}Resume now: ck hub join --resume-permissions\n")
+                    format!("In sync again. Permissions stay paused until fedcba98 has reported. {added}Resume now: ck hub join --resume-permissions\n")
                 );
             }
         }
@@ -531,7 +531,7 @@ async fn join_split_terminal_says_what_paused_permissions_wait_for() {
 const OWN: &str = "11111111111111111111111111111111";
 const WORK: &str = "22222222222222222222222222222222";
 const SHED: &str = "33333333333333333333333333333333";
-const JOINED_AGAIN: &str = "Joined again. The list from before is kept at /example/registry/store.db.pre-reconcile-123456-0adfa591.\n";
+const JOINED_AGAIN: &str = "In sync again. What this computer had before is kept at /example/registry/store.db.pre-reconcile-123456-0adfa591.\n";
 
 /// The service's answer while the computers in `missing` haven't reported.
 fn waits_for(missing: &[&str]) -> Value {
@@ -594,7 +594,7 @@ async fn ending(mut calls: Calls, json: bool) -> (Result<(), CkError>, String, u
 }
 
 fn paused(until: &str) -> String {
-    format!("Joined. Permissions stay paused until {until} reported. Resume now: ck hub join --resume-permissions\n")
+    format!("In sync again. Permissions stay paused until {until} reported. Resume now: ck hub join --resume-permissions\n")
 }
 
 #[tokio::test(start_paused = true)]
@@ -652,7 +652,7 @@ async fn join_split_names_the_computers_of_the_newest_answer() {
                 assert_eq!(out["offline"], json!(["Garden shed"]));
                 assert_eq!(out["blocked_parts"], json!(["Credential Vault"]));
             } else {
-                assert_eq!(out, "Joined. Permissions stay paused until Garden shed has reported. Credential Vault on this computer hasn't paused its shared permissions yet, so update CortexKit here with `ck upgrade`. Resume now: ck hub join --resume-permissions\n");
+                assert_eq!(out, "In sync again. Permissions stay paused until Garden shed has reported. Credential Vault on this computer hasn't paused its shared permissions yet, so update CortexKit here with `ck upgrade`. Resume now: ck hub join --resume-permissions\n");
             }
         }
     }
@@ -712,7 +712,7 @@ async fn join_split_never_waits_for_this_computer_by_number() {
                 let out: Value = serde_json::from_str(&out).unwrap();
                 assert_eq!(out["offline"], offline);
             } else {
-                assert_eq!(out, format!("Joined. Permissions stay paused until {until}. Resume now: ck hub join --resume-permissions\n"));
+                assert_eq!(out, format!("In sync again. Permissions stay paused until {until}. Resume now: ck hub join --resume-permissions\n"));
             }
         }
     }
@@ -752,7 +752,7 @@ async fn join_split_stays_joined_when_the_service_turns_to_something_else() {
     let (result, out, _) = ending(calls, false).await;
     assert_eq!(
         result.unwrap_err().to_string(),
-        "The lists could not be joined. Ask for help with: ck doctor --issue"
+        "Your computers could not be synced again. Ask for help with: ck doctor --issue"
     );
     assert_eq!(out, "");
 }
@@ -834,19 +834,19 @@ async fn join_split_terminal_says_that_a_refused_join_has_not_begun() {
                 "fed_not_ready",
                 "Connected Devices is not ready for permission recovery",
             ),
-            "Not joined: Connected Devices on this computer isn't ready yet. Wait a minute, then try again.",
+            "Not synced: Connected Devices on this computer isn't ready yet. Wait a minute, then try again.",
         ),
         (
             said("later_code", "Another part\u{1b}[2J has to finish first."),
-            r"Not joined: Another part\x1b[2J has to finish first. Wait a moment, then try again.",
+            r"Not synced: Another part\x1b[2J has to finish first. Wait a moment, then try again.",
         ),
         (
             refusal("operator_confirmation_busy", None),
-            "Not joined: this computer is asking another question right now. Answer that one first, then try again.",
+            "Not synced: this computer is asking another question right now. Answer that one first, then try again.",
         ),
         (
             CallFailure::RouteRefused(None),
-            "Not joined: a part of CortexKit on this computer didn't answer. Wait a moment, then try again.",
+            "Not synced: a part of CortexKit on this computer didn't answer. Wait a moment, then try again.",
         ),
         (
             CallFailure::NoReply,

@@ -27,7 +27,7 @@ pub(super) fn steps() -> String {
 
 fn format_steps(roaming: impl Display, local: impl Display) -> String {
     format!(
-        "Windows: message hub still in the Roaming folder\n\n\
+        "Windows: message bus data still in the Roaming folder\n\n\
          1. If your Credential Vault also needs to move, move it first. See ‘Windows: vault still in the Roaming folder’:\n\
          \x20  https://github.com/cortexkit/claustrum/blob/HEAD/docs/operator-runbook.md#windows-vault-still-in-the-roaming-folder\n\
          2. Run `ck module stop nats-hub --wait`, then `ck module stop ckbus --wait`.\n\
@@ -36,8 +36,8 @@ fn format_steps(roaming: impl Display, local: impl Display) -> String {
          \x20  to:\n\
          \x20    {local}\\ckbus\n\
          \x20  If {roaming}\\nats-hub exists, move it to {local}\\nats-hub too. If nats-hub is already in Local, leave it there. Leave nats (the local broker) alone. Replace only empty folders in Local; do not merge or overwrite two copies that contain files.\n\
-         4. Run `ck setup` to repair the hub configuration and start both modules.\n\
-         5. Run `ck hub status` and check that this computer is linked to the same hub."
+         4. Run `ck setup` to repair the settings and start both modules.\n\
+         5. Run `ck hub status` and check that this computer uses the same main computer as before."
     )
 }
 

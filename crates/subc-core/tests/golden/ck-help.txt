@@ -16,7 +16,7 @@ commands:
   config           plan, apply, and inspect service configuration changes
   safety           show the current safety level and any differences
   daemon           inspect, triage, lint, or upgrade the CortexKit service
-  hub              move, join, or inspect the message-bus hub
+  hub              show or change your main computer
   machine          say which computer counts after CortexKit was copied, and show this computer's ID
   module           inspect and control supervised modules
   doctor           diagnose the stack, even when the CortexKit service is down

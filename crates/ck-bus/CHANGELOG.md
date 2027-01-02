@@ -3,6 +3,7 @@
 ## 0.13.126
 
 - Fonsos and Projects can also have the message hub start anew for a computer that was unpaired from all others.
+- `ck health` and the doctor say "main computer" instead of "message hub". What a paired computer may do here is called "Use this computer as the main computer" instead of "Join this message hub".
 
 ## 0.13.125
 

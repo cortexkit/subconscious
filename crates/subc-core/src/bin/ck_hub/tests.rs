@@ -334,7 +334,7 @@ async fn already_hub_and_unknown_target_do_not_admit() {
         calls.roster(hub, "away");
         let (result, out, err) = calls.run(move_to(target), false).await;
         assert!(result.is_ok());
-        assert_eq!(out, format!("{name} is already the hub.\n"));
+        assert_eq!(out, format!("{name} is already the main computer.\n"));
         assert!(err.is_empty());
     }
     for target in ["Phone", "missing"] {
@@ -356,7 +356,7 @@ async fn unreadable_hub_and_old_hub_id_do_not_admit() {
     let (result, _, _) = calls.run(move_to("Studio"), false).await;
     assert_eq!(
         result.unwrap_err().to_string(),
-        "Connected Devices did not report a readable current hub."
+        "Connected Devices did not say clearly which computer is the main computer."
     );
 
     let mut calls = Calls::default();
@@ -365,7 +365,7 @@ async fn unreadable_hub_and_old_hub_id_do_not_admit() {
     assert!(result
         .unwrap_err()
         .to_string()
-        .contains("did not report the old hub ID"));
+        .contains("did not say which main computer this one uses now"));
 }
 
 #[tokio::test(start_paused = true)]
@@ -379,7 +379,7 @@ async fn admission_refusals_never_switch_or_cancel() {
         (
             "backfill_incomplete",
             None,
-            "This computer hasn't caught up with the shared registry yet; retry shortly.",
+            "This computer isn't in sync with your main computer yet; try again shortly.",
         ),
         (
             "invalid_request",
@@ -412,7 +412,7 @@ async fn malformed_admission_names_agents_and_projects() {
     let (result, out, err) = calls.run(move_to("Studio"), false).await;
     assert_eq!(
         result.unwrap_err().to_string(),
-        "Fonsos and Projects did not confirm that the hub move was admitted."
+        "Fonsos and Projects did not confirm that the main computer may be changed."
     );
     assert!(out.is_empty() && err.is_empty());
 }
@@ -453,7 +453,7 @@ async fn switch_refusals_release_the_admission_hold() {
         (
             "fed_target_unavailable",
             None,
-            "Not moved: Connected Devices refused the hub change.",
+            "Not moved: Connected Devices refused the change of main computer.",
         ),
         // Without words of its own, `ck` passes on what the module says.
         ("some_future_refusal", None, "Not moved: owner error text"),
@@ -501,7 +501,10 @@ async fn one_operation_that_is_not_ready_starts_the_older_way() {
         reply: Err(refusal("backfill_incomplete", None)),
     });
     let (result, _, _) = calls.run(move_to("Studio"), false).await;
-    assert!(result.unwrap_err().to_string().contains("hasn't caught up"));
+    assert!(result
+        .unwrap_err()
+        .to_string()
+        .contains("isn't in sync with your main computer yet"));
     assert!(calls.0.is_empty());
 }
 
@@ -513,7 +516,7 @@ async fn one_operation_refused_or_lost_starts_nothing_else() {
                 "hub_choice_changed",
                 Some(json!({"fingerprint": PEER})),
             )),
-            "Not moved: the main computer was changed in the meantime. It is Studio now. Run the command again if you still want to move the hub.",
+            "Not moved: the main computer was changed in the meantime. It is Studio now. Run the command again if you still want to change it.",
         ),
         (
             Err(refusal("hub_move_held", Some(json!({"hold_until_ms": 1_800_001})))),
@@ -543,7 +546,7 @@ async fn one_operation_refused_or_lost_starts_nothing_else() {
         ),
         (
             Err(CallFailure::NoReply),
-            "Connected Devices did not confirm the hub change. Check `ck hub status` before retrying.",
+            "Connected Devices did not confirm the change of main computer. Check `ck hub status` before retrying.",
         ),
     ] {
         let mut calls = Calls::default();
@@ -565,7 +568,7 @@ async fn a_hub_that_changed_before_the_move_asks_nobody() {
     let (result, _, _) = calls.run(move_to("Studio"), false).await;
     assert_eq!(
         result.unwrap_err().to_string(),
-        "Not moved: the main computer was changed in the meantime. It is Studio now. Run the command again if you still want to move the hub."
+        "Not moved: the main computer was changed in the meantime. It is Studio now. Run the command again if you still want to change it."
     );
     assert!(calls.0.is_empty());
 }
@@ -578,7 +581,7 @@ async fn a_lost_switch_reply_does_not_cancel_a_possible_move() {
     let (result, out, err) = calls.run(move_to("Studio"), false).await;
     assert_eq!(
         result.unwrap_err().to_string(),
-        "Connected Devices did not confirm the hub change. Check `ck hub status` before retrying."
+        "Connected Devices did not confirm the change of main computer. Check `ck hub status` before retrying."
     );
     assert!(out.is_empty() && err.is_empty());
 }
@@ -631,8 +634,8 @@ async fn move_waits_for_a_different_hub_and_for_each_computers_registry() {
     assert_eq!(
         out.lines().collect::<Vec<_>>(),
         [
-            "Desk (this computer): waiting for the new hub",
-            "Studio: waiting for the new hub",
+            "Desk (this computer): waiting for the new main computer",
+            "Studio: waiting for the new main computer",
             "Desk (this computer): linked, sending its data",
             "Studio: linked, sending its data",
             "Desk (this computer): done",
@@ -728,14 +731,14 @@ async fn a_move_that_waits_for_a_join_says_how_to_go_back() {
 }
 
 const PARTED_STUDIO: &str =
-    "Its shared list split from the main computer's. Look at it with: ck hub join Desk";
+    "This computer is out of sync with Desk. See the differences with: ck hub join Desk";
 
 /// Agents and Projects stops for several causes and names none. Only while it still has the
 /// records of another hub than the one it is connected to did both sides go on separately.
 #[tokio::test]
 async fn status_says_in_words_that_the_shared_lists_were_changed_separately() {
     let parted =
-        "Its shared list split from the main computer's. Look at it with: ck hub join Studio";
+        "This computer is out of sync with Studio. See the differences with: ck hub join Studio";
     let stopped = "needs attention: fenced";
     let not_held = {
         let mut registry = registry(Some(OLD), "fenced");
@@ -788,7 +791,7 @@ async fn status_reports_split_even_when_the_main_computer_did_not_change() {
     let (result, out, _) = calls.run(Action::Status, false).await;
     result.unwrap();
     assert!(out.contains(
-        "Its shared list split from the main computer's. Look at it with: ck hub join Studio"
+        "This computer is out of sync with Studio. See the differences with: ck hub join Studio"
     ));
 }
 
@@ -962,7 +965,7 @@ async fn status_without_a_hub_is_not_a_move_and_tells_the_local_computer_what_to
             assert_eq!(snapshot["computers"][0]["state"], "no_hub");
             assert_eq!(snapshot["computers"][1]["state"], "no_hub");
         } else {
-            assert_eq!(out, "Computer | State\nDesk (this computer) | has no message hub yet\nStudio | has no message hub yet\nRun `ck setup join` to finish.\n");
+            assert_eq!(out, "Computer | State\nDesk (this computer) | has no main computer yet\nStudio | has no main computer yet\nRun `ck setup join` to finish.\n");
         }
     }
 }
@@ -1028,7 +1031,10 @@ async fn status_shows_a_fresh_single_computer_as_the_hub_without_a_bus_id() {
                 })
             );
         } else {
-            assert_eq!(out, "Computer | State\nDesk (this computer) | is the hub\n");
+            assert_eq!(
+                out,
+                "Computer | State\nDesk (this computer) | is the main computer\n"
+            );
         }
     }
 }
@@ -1065,7 +1071,7 @@ async fn status_shows_a_settled_peer_hub_without_a_move_target_id() {
         } else {
             assert_eq!(
                 out,
-                "Computer | State\nDesk (this computer) | on the hub\nStudio | is the hub\n"
+                "Computer | State\nDesk (this computer) | connected to the main computer\nStudio | is the main computer\n"
             );
         }
     }
@@ -1120,7 +1126,7 @@ async fn status_shows_linked_installed_computers_on_a_hub_without_a_generation()
         } else {
             assert_eq!(
                 out,
-                "Computer | State\nDesk (this computer) | is the hub\nStudio | on the hub\n"
+                "Computer | State\nDesk (this computer) | is the main computer\nStudio | connected to the main computer\n"
             );
         }
     }
@@ -1128,7 +1134,7 @@ async fn status_shows_linked_installed_computers_on_a_hub_without_a_generation()
 
 #[tokio::test(start_paused = true)]
 async fn status_says_why_the_hub_on_this_computer_does_not_start() {
-    let why = "The message hub on this computer can't start again, because its folder is full.";
+    let why = "This computer can't be the main computer again, because its folder is full.";
     for json in [false, true] {
         let mut calls = Calls::default();
         calls.expect(
@@ -1231,7 +1237,7 @@ async fn status_says_why_this_computer_is_not_connected_to_its_hub() {
                 assert_eq!(
                     out,
                     format!(
-                        "Computer | State\nDesk (this computer) | {shown}\n{hub} | is the hub, offline\n"
+                        "Computer | State\nDesk (this computer) | {shown}\n{hub} | is the main computer, offline\n"
                     )
                 );
             }
@@ -1249,7 +1255,7 @@ async fn status_says_that_a_computer_needs_pairing_after_it_came_back() {
         (json!("Mac\"; id"), PEER),
         (Value::Null, PEER),
     ] {
-        for (hub, role) in [(self_hub(), ""), (peer_hub(), "is the hub, ")] {
+        for (hub, role) in [(self_hub(), ""), (peer_hub(), "is the main computer, ")] {
             for json in [false, true] {
                 let mut devices = roster(hub.clone(), "away");
                 devices["devices"][0]["name"] = name.clone();
@@ -1350,7 +1356,7 @@ async fn status_reads_as_before_without_a_reason_for_this_computer() {
     result.unwrap();
     assert_eq!(
         out,
-        "Computer | State\nDesk (this computer) | can't tell which hub it uses\nStudio | is the hub, offline\n"
+        "Computer | State\nDesk (this computer) | can't tell which main computer it uses\nStudio | is the main computer, offline\n"
     );
 
     let mut calls = Calls::default();
@@ -1384,7 +1390,7 @@ async fn status_reads_as_before_without_a_reason_for_this_computer() {
     result.unwrap();
     assert_eq!(
         out,
-        "Computer | State\nDesk (this computer) | is the hub\nStudio | can't tell which hub it uses\n"
+        "Computer | State\nDesk (this computer) | is the main computer\nStudio | can't tell which main computer it uses\n"
     );
 }
 
@@ -1398,7 +1404,10 @@ async fn hosted_fails_before_opening_a_connection() {
     )
     .await
     .unwrap_err();
-    assert_eq!(error.to_string(), "The hosted hub isn't available yet.");
+    assert_eq!(
+        error.to_string(),
+        "A main computer hosted by CortexKit isn't available yet."
+    );
     assert_eq!(error.exit_code(), 1);
 }
 
@@ -1573,7 +1582,7 @@ async fn entorhinal_vectors_admit_refusals_list_moves_and_retry() {
         ),
         (
             refusal("backfill_incomplete"),
-            "This computer hasn't caught up with the shared registry yet; retry shortly."
+            "This computer isn't in sync with your main computer yet; try again shortly."
                 .to_owned(),
         ),
     ] {
@@ -1682,7 +1691,7 @@ async fn an_already_selected_hub_prints_the_snapshot_without_a_switch() {
     );
     let (result, out, err) = calls.run(move_to("Desk"), true).await;
     result.unwrap();
-    assert_eq!(err, "Desk is already the hub.\n");
+    assert_eq!(err, "Desk is already the main computer.\n");
     let snapshot: Value = serde_json::from_str(&out).unwrap();
     assert_eq!(snapshot["new_hub_id"], OLD);
     assert_eq!(snapshot["computers"][1]["state"], "offline");
@@ -1694,4 +1703,21 @@ fn a_report_from_a_far_main_computer_gets_longer_than_entorhinal_takes_for_it() 
         assert!(patience(report) > Duration::from_secs(25), "{report}");
     }
     assert_eq!(patience("hub.join_status"), CONTROL_RESPONSE_TIMEOUT);
+}
+
+/// Released desktop apps find out from these words on stderr of `ck hub move` whether the
+/// person declined and whether the outcome is unknown. A rewording would make them show a
+/// failure instead, and they can't be updated before the `ck` that they start.
+#[test]
+fn released_apps_recognize_a_declined_move_and_an_unknown_outcome() {
+    let declined = CallFailure::Refused(ErrorBody::new(
+        "fed_operator_confirmation_refused",
+        "fixture refusal",
+    ));
+    assert_eq!(
+        switch_failure("Not moved", &declined).to_string(),
+        "Not moved: the change was declined."
+    );
+    let unknown = switch_failure("Not moved", &CallFailure::NoReply).to_string();
+    assert!(unknown.contains("`ck hub status`"), "{unknown}");
 }

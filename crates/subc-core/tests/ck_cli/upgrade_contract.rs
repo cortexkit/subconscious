@@ -596,7 +596,7 @@ async fn upgrade_hub_step_leaves_a_previously_linked_computer_alone() {
     assert_exit(&output, 0);
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert!(report.get("hub_step").is_none());
-    assert!(!text(&output.stderr).contains("Message-bus hub:"));
+    assert!(!text(&output.stderr).contains("Main computer:"));
     daemon.assert_complete().await;
 }
 
@@ -617,7 +617,7 @@ async fn upgrade_hub_step_refusal_reports_retry_without_failing_the_upgrade() {
     ])
     .await;
     assert_exit(&output, 0);
-    let message = "Message-bus hub: not done — hub approval was declined or unavailable. Run `ck callosum hub set self` later.";
+    let message = "Main computer: not done — the question about the main computer was declined or couldn't be shown. Run `ck callosum hub set self` later.";
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(
         report["hub_step"],
@@ -644,7 +644,7 @@ async fn upgrade_makes_no_hub_of_a_computer_that_joins_others() {
     assert_exit(&output, 0);
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert!(report.get("hub_step").is_none());
-    assert!(!text(&output.stderr).contains("Message-bus hub:"));
+    assert!(!text(&output.stderr).contains("Main computer:"));
     daemon.assert_complete().await;
 }
 

@@ -23,8 +23,8 @@ pub(super) const STATUS: &str = "hub.reconcile_status";
 pub(super) const REPORT: &str = "hub.reconcile_report";
 pub(super) const APPLY: &str = "hub.reconcile_apply";
 const COMPUTERS: &str = "callosum.computers_read";
-const CHANGED: &str = "The lists changed since you looked. Review what is new.";
-const BLOCKED: &str = "Something in these lists can't be joined automatically.";
+const CHANGED: &str = "Something changed since you looked. See what is new.";
+const BLOCKED: &str = "One of these differences can't be settled automatically.";
 const NOTHING_WAITS: &str = "No permissions are waiting to resume.";
 /// How long a review waits for parts on this computer to pause their shared
 /// permissions. Right after a start that takes seconds; a part that is too old
@@ -93,7 +93,7 @@ pub(super) enum Phase<'a> {
 impl Phase<'_> {
     fn description(self) -> (&'static str, Cow<'static, str>) {
         let (kind, text) = match self {
-            Self::Comparing => ("comparing_lists", "Comparing the shared lists."),
+            Self::Comparing => ("comparing_lists", "Finding the differences."),
             // Nothing is joined yet, so for an app this still belongs to the
             // comparison, which every app that shows split lists knows.
             Self::WaitingForParts(parts) => {
@@ -106,9 +106,9 @@ impl Phase<'_> {
             }
             Self::Confirming => (
                 "joining_lists",
-                "Joining the shared lists. This computer may ask you to verify it's you.",
+                "Syncing. This computer may ask you to verify it's you.",
             ),
-            Self::Joining => ("joining_lists", "Joining the shared lists."),
+            Self::Joining => ("joining_lists", "Syncing."),
             Self::WaitingPermissions => ("waiting_permissions", "Waiting for permissions."),
             Self::RemovingAgain => (
                 "comparing_lists",

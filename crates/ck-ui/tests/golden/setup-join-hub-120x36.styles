@@ -14,8 +14,8 @@
 10 2 1 ok - -
 10 43 9 dim - -
 12 2 2 faint - -
-12 4 22 - - b
-12 26 92 faint - -
+12 4 29 - - b
+12 33 85 faint - -
 13 2 1 faint - -
 13 117 1 faint - -
 14 2 1 faint - -
@@ -26,8 +26,8 @@
 16 3 2 ink sel -
 16 5 1 acc sel b
 16 6 1 ink sel -
-16 7 12 ink sel b
-16 19 98 ink sel -
+16 7 6 ink sel b
+16 13 104 ink sel -
 16 117 1 faint - -
 17 2 1 faint - -
 17 117 1 faint - -

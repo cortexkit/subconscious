@@ -1,2 +1,2 @@
 {"event":"accepted","schema":"ck.setup.join/v1"}
-{"account":"example-account","account_name":"person@example.test","event":"done","hub":{"sentence":"This computer already uses Studio · 12345678's message hub.","state":"shared"},"schema":"ck.setup.join/v1","waits_until_ms":null,"works_with":[{"connected":false,"fingerprint":"1234567890abcdef1234567890abcdef","name":"Studio"}]}
+{"account":"example-account","account_name":"person@example.test","event":"done","hub":{"sentence":"This computer already uses Studio · 12345678 as its main computer.","state":"shared"},"schema":"ck.setup.join/v1","waits_until_ms":null,"works_with":[{"connected":false,"fingerprint":"1234567890abcdef1234567890abcdef","name":"Studio"}]}

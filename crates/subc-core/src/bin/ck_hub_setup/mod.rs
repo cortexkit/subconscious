@@ -27,12 +27,12 @@ mod join;
 pub(super) use add_computer::{AddCode, Adding};
 pub(super) use join::{continue_join, join_other_computers, JOIN_REMINDER};
 
-const HUB_SKIPPED: &str = "Message-bus hub: not set — run `ck setup --first-computer` on your first computer, or `ck setup join` to join your other computers.";
+const HUB_SKIPPED: &str = "Main computer: not chosen — run `ck setup --first-computer` on your first computer, or `ck setup join` to join your other computers.";
 const HUB_COMPLETED: &str =
-    "Message-bus hub: this computer is the hub; the shared registry is enabled.";
-const BUS_NOT_INSTALLED: &str = "Message-bus hub: skipped — the message bus is not installed.";
-const BUS_UNAVAILABLE: &str = "Message-bus hub: skipped — the message bus did not answer.";
-const DEVICES_UNAVAILABLE: &str = "Message-bus hub: skipped — Connected Devices did not answer.";
+    "Main computer: this one. Your other computers stay in sync through it.";
+const BUS_NOT_INSTALLED: &str = "Main computer: skipped — the message bus is not installed.";
+const BUS_UNAVAILABLE: &str = "Main computer: skipped — the message bus did not answer.";
+const DEVICES_UNAVAILABLE: &str = "Main computer: skipped — Connected Devices did not answer.";
 
 const HUB_SET: &str = "callosum.hub_set";
 const REGISTRY_ENABLE: &str = "identity_log.enable";
@@ -40,7 +40,7 @@ const REGISTRY_STATUS: &str = "identity_log.status";
 const REGISTRY_MODULE: &str = "entorhinal";
 const HUB_REMEDY: (&str, &str) = (
     "Run `ck callosum hub set self` later.",
-    "Try setting up the message hub again later.",
+    "Try setting up the main computer again later.",
 );
 // Another computer is paired with this one and probably has the hub already. A hub of
 // its own would part this computer from it.
@@ -49,16 +49,16 @@ const PAIRED_REMEDY: (&str, &str) = ("Run `ck setup join`.", "Run `ck setup join
 // needs the folder moved by hand; the app points at the same steps in the docs.
 const ROAMING_REMEDY: (&str, &str) = (
     "Run `ck hub help windows-roaming`.",
-    "Move it to the Local folder with the steps under \"Windows: message hub still in the Roaming folder\" in the CortexKit docs.",
+    "Move it to the Local folder with the steps under \"Windows: message bus data still in the Roaming folder\" in the CortexKit docs.",
 );
 const REGISTRY_REMEDY: (&str, &str) = (
     "Run `ck projects log enable` later.",
-    "Try turning on the shared registry again later.",
+    "Try turning on syncing again later.",
 );
 
 /// Said instead of asking: the person starts the command when they are at the computer, and
 /// expects its question then.
-const REGISTRY_NEEDS_PERSON: &str = "The shared list of Fonsos and projects isn't on yet. Run `ck projects log enable`; it asks you once to verify it's you.";
+const REGISTRY_NEEDS_PERSON: &str = "Fonsos and projects aren't kept in sync yet. Run `ck projects log enable`; it asks you once to verify it's you.";
 
 const HUB_SET_WINDOW: Duration = Duration::from_secs(45);
 const HUB_READY_WINDOW: Duration = Duration::from_secs(120);
@@ -158,8 +158,8 @@ enum Step {
 impl NotDone {
     fn summary(&self, app: bool) -> String {
         let unfinished = match self.step {
-            Step::Hub => "the message hub isn't ready yet",
-            Step::Registry => "the shared Fonsos and projects registry isn't on yet",
+            Step::Hub => "the main computer isn't ready yet",
+            Step::Registry => "Fonsos and projects aren't kept in sync yet",
         };
         let remedy = if app { self.remedy.1 } else { self.remedy.0 };
         format!("installed; {unfinished}: {}. {remedy}", self.reason)
@@ -170,7 +170,7 @@ impl std::fmt::Display for NotDone {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "Message-bus hub: not done — {}. {}",
+            "Main computer: not done — {}. {}",
             self.reason, self.remedy.0
         )
     }
@@ -279,12 +279,12 @@ fn hub_failure(error: CallFailure) -> NotDone {
             let why = why_not_asked(refusal.detail.as_ref())
                 .map(|why| format!(" ({why})"))
                 .unwrap_or_default();
-            format!("hub approval was declined or unavailable{why}")
+            format!("the question about the main computer was declined or couldn't be shown{why}")
         }
         "fed_hub_confirmation_required" => {
             return NotDone {
                 step: Step::Hub,
-                reason: "this computer and the one that it's paired with don't use one hub yet"
+                reason: "this computer and the one that it's paired with don't use the same main computer yet"
                     .into(),
                 remedy: PAIRED_REMEDY,
             };
@@ -294,12 +294,13 @@ fn hub_failure(error: CallFailure) -> NotDone {
         // without it: an unattended install must never prompt, and must never
         // make a member of an existing fleet its own hub.
         "fed_bad_request" => {
-            "Connected Devices could not set the hub without checking for other computers".into()
+            "Connected Devices could not set the main computer without checking for other computers"
+                .into()
         }
         "fed_not_ready" | "fed_operator_confirmation_backoff" => {
-            "Connected Devices was not ready to set the hub".into()
+            "Connected Devices was not ready to set the main computer".into()
         }
-        _ => "Connected Devices could not set the hub; see the setup log".into(),
+        _ => "Connected Devices could not set the main computer; see the setup log".into(),
     };
     NotDone {
         step: Step::Hub,
@@ -319,19 +320,19 @@ fn registry_failure(error: CallFailure) -> NotDone {
                 reason: "Agent Coordination has not started yet".into(),
                 remedy: (
                     "Start Agent Coordination once, then run `ck projects log enable`.",
-                    "Start Agent Coordination, then turn on the shared registry.",
+                    "Start Agent Coordination, then turn on syncing.",
                 ),
             };
         }
-        "operator_declined" => "shared registry approval was declined".into(),
+        "operator_declined" => "the question about syncing was declined".into(),
         "operator_presence_unavailable" => why_not_asked(refusal.detail.as_ref())
             .unwrap_or_else(|| "verifying it's you didn't complete".into()),
-        "hub_not_ready" => "Fonsos and Projects could not get access to the message hub yet".into(),
-        "hub_unavailable" => "Fonsos and Projects could not reach the message hub".into(),
-        "identity_log_contended" => "another change to the shared registry was in progress".into(),
-        "epoch_key_unavailable" => {
-            "this computer is missing a key needed for the shared registry".into()
+        "hub_not_ready" => {
+            "Fonsos and Projects could not get access to the main computer yet".into()
         }
+        "hub_unavailable" => "Fonsos and Projects could not reach the main computer".into(),
+        "identity_log_contended" => "another change was in progress".into(),
+        "epoch_key_unavailable" => "this computer is missing a key that syncing needs".into(),
         _ => "Fonsos and Projects could not turn it on; see the setup log".into(),
     };
     NotDone {
@@ -377,7 +378,7 @@ async fn wait_for_hub(calls: &mut impl ModuleCalls) -> Result<(), NotDone> {
     ));
     Err(NotDone {
         step: Step::Registry,
-        reason: "the message hub did not finish starting".into(),
+        reason: "the main computer did not finish starting".into(),
         remedy: REGISTRY_REMEDY,
     })
 }
@@ -426,7 +427,7 @@ async fn registry_enabled(calls: &mut impl ModuleCalls, reply: Value) -> Result<
     presentation::log(format!("the shared registry's last state was {last}"));
     Err(NotDone {
         step: Step::Registry,
-        reason: "Fonsos and Projects did not report the shared registry as enabled".into(),
+        reason: "Fonsos and Projects did not report that syncing is on".into(),
         remedy: REGISTRY_REMEDY,
     })
 }
@@ -466,7 +467,7 @@ async fn make_first_hub(
     hub: Hub,
     may_ask: bool,
 ) -> Result<(), NotDone> {
-    presentation::working(Component::Core, "setting up the message hub");
+    presentation::working(Component::Core, "setting up the main computer");
     if hub != Hub::ThisComputer {
         retry(
             calls,
@@ -480,7 +481,7 @@ async fn make_first_hub(
     wait_for_hub(calls).await?;
     presentation::working(
         Component::Core,
-        "turning on the shared Fonsos and projects registry",
+        "turning on syncing for Fonsos and projects",
     );
     let params = if may_ask {
         json!({})
@@ -1113,7 +1114,7 @@ mod tests {
         assert_eq!(started.elapsed(), HUB_READY_WINDOW);
         assert!(error
             .summary(false)
-            .contains("the message hub did not finish starting"));
+            .contains("the main computer did not finish starting"));
         assert!(!calls
             .requests
             .iter()
@@ -1132,7 +1133,7 @@ mod tests {
         assert_eq!(started.elapsed(), REGISTRY_WINDOW);
         assert!(error
             .summary(false)
-            .contains("could not reach the message hub"));
+            .contains("could not reach the main computer"));
     }
 
     #[tokio::test]
@@ -1191,8 +1192,8 @@ mod tests {
             "epoch_key_unavailable",
             "the vault has no fleet epoch key",
         )));
-        assert_eq!(error.summary(false), "installed; the shared Fonsos and projects registry isn't on yet: this computer is missing a key needed for the shared registry. Run `ck projects log enable` later.");
-        assert_eq!(error.summary(true), "installed; the shared Fonsos and projects registry isn't on yet: this computer is missing a key needed for the shared registry. Try turning on the shared registry again later.");
+        assert_eq!(error.summary(false), "installed; Fonsos and projects aren't kept in sync yet: this computer is missing a key that syncing needs. Run `ck projects log enable` later.");
+        assert_eq!(error.summary(true), "installed; Fonsos and projects aren't kept in sync yet: this computer is missing a key that syncing needs. Try turning on syncing again later.");
     }
 
     #[test]
@@ -1205,7 +1206,7 @@ mod tests {
             "Agent Coordination has not started yet. Start Agent Coordination once, then run `ck projects log enable`."
         ));
         assert!(error.summary(true).contains(
-            "Agent Coordination has not started yet. Start Agent Coordination, then turn on the shared registry."
+            "Agent Coordination has not started yet. Start Agent Coordination, then turn on syncing."
         ));
     }
 

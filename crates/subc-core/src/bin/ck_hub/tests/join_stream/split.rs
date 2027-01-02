@@ -632,17 +632,17 @@ async fn join_stream_split_names_the_computers_that_are_too_old() {
 #[tokio::test(start_paused = true)]
 async fn join_stream_split_names_the_parts_that_have_not_paused_their_permissions() {
     let general =
-        "Not joined yet: a part of CortexKit on this computer hasn't paused its shared permissions.";
+        "Not synced yet: a part of CortexKit on this computer hasn't paused its shared permissions.";
     for (name, detail, sentence) in [
         (
             Some("split-guards-pending"),
             Some(json!({"modules":["claustrum", "sample-part"]})),
-            "Not joined yet: Credential Vault and sample-part on this computer haven't paused their shared permissions.",
+            "Not synced yet: Credential Vault and sample-part on this computer haven't paused their shared permissions.",
         ),
         (
             None,
             Some(json!({"modules":["claustrum"]})),
-            "Not joined yet: Credential Vault on this computer hasn't paused its shared permissions.",
+            "Not synced yet: Credential Vault on this computer hasn't paused its shared permissions.",
         ),
         (None, Some(json!({"modules":[]})), general),
         (None, None, general),
@@ -705,7 +705,8 @@ async fn join_stream_split_names_parts_here_that_hold_up_the_permissions() {
         assert_eq!(done["offline"], json!(["Work Desk"]));
         assert_eq!(done.get("blocked_parts").is_some(), !parts.is_null());
         assert_eq!(done["blocked_parts"], parts);
-        let waits = "Joined. Permissions stay paused until the other computers have reported.";
+        let waits =
+            "In sync again. Permissions stay paused until the other computers have reported.";
         assert_eq!(
             done["text"],
             if parts.is_null() {
@@ -720,8 +721,8 @@ async fn join_stream_split_names_parts_here_that_hold_up_the_permissions() {
 #[tokio::test(start_paused = true)]
 async fn join_stream_split_gives_the_computers_a_moment_to_report() {
     let own = "1".repeat(32);
-    let others = "Joined. Permissions stay paused until the other computers have reported.";
-    let here = "Joined. Permissions stay paused until this computer has reported too.";
+    let others = "In sync again. Permissions stay paused until the other computers have reported.";
+    let here = "In sync again. Permissions stay paused until this computer has reported too.";
     for (missing, offline, text) in [
         (json!([MISSING]), json!(["Work Desk"]), others),
         (json!([own, MISSING]), json!(["Work Desk"]), others),
@@ -752,7 +753,7 @@ async fn join_stream_split_gives_the_computers_a_moment_to_report() {
                 assert_eq!(end.get("offline"), None);
                 assert_eq!(
                     end["text"],
-                    "Joined again. A copy of the list from before is kept."
+                    "In sync again. A copy of what this computer had before is kept."
                 );
             } else {
                 assert_eq!(started.elapsed().as_secs(), 20);
@@ -776,7 +777,7 @@ async fn join_stream_split_refusals_say_that_nothing_was_joined() {
             ),
             "devices_unavailable",
             None,
-            "Not joined: Connected Devices on this computer isn't ready yet.",
+            "Not synced: Connected Devices on this computer isn't ready yet.",
             "Wait a minute, then try again.",
         ),
         (
@@ -784,7 +785,7 @@ async fn join_stream_split_refusals_say_that_nothing_was_joined() {
             said("later_code", "Another part has to finish first"),
             "split_blocked",
             Some("later_code"),
-            "Not joined: Another part has to finish first.",
+            "Not synced: Another part has to finish first.",
             moment,
         ),
         (
@@ -792,7 +793,7 @@ async fn join_stream_split_refusals_say_that_nothing_was_joined() {
             said("later_code", " "),
             "split_blocked",
             Some("later_code"),
-            "Not joined: Fonsos and Projects on this computer refused it.",
+            "Not synced: Fonsos and Projects on this computer refused it.",
             moment,
         ),
         (
@@ -800,7 +801,7 @@ async fn join_stream_split_refusals_say_that_nothing_was_joined() {
             refusal("operator_confirmation_busy", None),
             "cannot_verify",
             None,
-            "Not joined: this computer is asking another question right now.",
+            "Not synced: this computer is asking another question right now.",
             "Answer that one first, then try again.",
         ),
         (
@@ -808,7 +809,7 @@ async fn join_stream_split_refusals_say_that_nothing_was_joined() {
             CallFailure::RouteRefused(None),
             "split_blocked",
             None,
-            "Not joined: a part of CortexKit on this computer didn't answer.",
+            "Not synced: a part of CortexKit on this computer didn't answer.",
             moment,
         ),
         // Without the real answer, nobody knows.

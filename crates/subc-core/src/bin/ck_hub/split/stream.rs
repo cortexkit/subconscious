@@ -45,10 +45,10 @@ impl Front for Events<'_> {
             .confirm_map(
                 json!({
                     "kind": "confirm_split",
-                    "title": "Join these lists?",
-                    "body": ["A copy of this computer's list is kept."],
+                    "title": "Sync this computer again?",
+                    "body": ["A copy of what this computer has now is kept."],
                     "choices": [
-                        {"label":"Join", "detail":[], "tone":null},
+                        {"label":"Sync again", "detail":[], "tone":null},
                         {"label":"Not now", "detail":[], "tone":null}
                     ],
                     "selected": 1,
@@ -94,7 +94,9 @@ impl Front for Events<'_> {
 
     fn split_started(&mut self) {
         self.split_started = true;
-        self.stream.set_stop_fields(json!({"changed": self.changed, "text": "Stopped looking. The join goes on by itself."}));
+        self.stream.set_stop_fields(
+            json!({"changed": self.changed, "text": "Stopped looking. Syncing goes on by itself."}),
+        );
     }
 
     fn split_verified(&mut self) {
@@ -103,7 +105,7 @@ impl Front for Events<'_> {
 
     fn split_done(&mut self, backup: &str, paused: Option<Paused<'_>>) -> Result<(), Stop> {
         let mut fields = json!({"result": "joined_again", "backup_path": backup, "permissions": "on",
-            "text": "Joined again. A copy of the list from before is kept."});
+            "text": "In sync again. A copy of what this computer had before is kept."});
         if let Some(Paused {
             offline,
             only_here,
@@ -116,9 +118,9 @@ impl Front for Events<'_> {
                 .map(|name| app_text(name))
                 .collect::<Vec<_>>());
             let mut text = if only_here {
-                "Joined. Permissions stay paused until this computer has reported too."
+                "In sync again. Permissions stay paused until this computer has reported too."
             } else {
-                "Joined. Permissions stay paused until the other computers have reported."
+                "In sync again. Permissions stay paused until the other computers have reported."
             }
             .to_owned();
             if !blocked_parts.is_empty() {

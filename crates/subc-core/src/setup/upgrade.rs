@@ -2640,15 +2640,15 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
                 self.close_upgrade_journal(true)?;
             }
             let detail = if repaired {
-                "The message hub uses its settings in the Local folder now"
+                "The connection between your computers uses its settings in the Local folder now"
             } else {
-                "Prepared the message hub"
+                "Prepared the connection between your computers"
             }
             .to_string();
             self.lines.completed(detail.clone());
             Ok((true, detail))
         } else {
-            let detail = "Message hub: nothing changed".to_string();
+            let detail = "Connection between your computers: nothing changed".to_string();
             self.lines.completed(detail.clone());
             Ok((false, detail))
         }

@@ -29,6 +29,8 @@ fn main() {
     // logger, config, or daemon probe can interpret them.
     #[cfg(feature = "test-support")]
     if env!("CARGO_BIN_NAME") == "ck-subc-under-test" {
+        #[cfg(target_os = "macos")]
+        privacy_exec_barrier::hold(&args);
         subc_os::privacy_identity::trampoline_main_for_test(&args);
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         if upgrade_target_fixture::run(&args) {
@@ -47,6 +49,10 @@ fn main() {
     }
     startup(&args, resume_requested);
 }
+
+#[cfg(all(target_os = "macos", feature = "test-support"))]
+#[path = "../tests/fixtures/privacy-exec-barrier.rs"]
+mod privacy_exec_barrier;
 
 fn print_build_info() {
     print_required(&format!("{}\n", build_info()));

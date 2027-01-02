@@ -90,6 +90,7 @@ fn plexus_index_bytes() -> String {
     // Pin the same signed bytes on every host; none of the archive URLs is read.
     let platforms = [
         "darwin-arm64",
+        "darwin-x64",
         "linux-arm64",
         "linux-x64",
         "windows-arm64",

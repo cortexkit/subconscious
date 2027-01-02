@@ -62,13 +62,14 @@ jobs:
         run: >-
           cargo nextest run --locked --profile ci --no-fail-fast --retries 1 --features ck-bus/test-support
           -p cortexkit-release-index -p subc-mcp -p ck-bus -p ck-menu -p ck-nats-server -p mcp-stdio-adapter
-      # Some Core CLI and recovery fixtures omit required downloads. Intel Setup
-      # refuses before they can test recovery, so those fixtures run on other systems.
+      # Some CLI fixtures omit packages that Intel Setup checks before running
+      # their recovery scenarios. Run those fixtures on other systems; here the
+      # CLI test lists the Intel packages and checks what Setup leaves out.
       - name: Test Core on Intel
         run: >-
           cargo nextest run --locked --profile ci --no-fail-fast --retries 1 --features test-support -p subc-core
           --lib --test closure --test privacy_identity --test ck_cli
-          -E 'not binary(ck_cli) | test(=setup_desktop_bootstrap::intel_setup_refuses_before_writing_files)'
+          -E 'not binary(ck_cli) | test(=setup_desktop_bootstrap::macos_setup_explains_the_unpublished_intel_local_ai_engine)'
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: '1.4.4'

@@ -33,7 +33,7 @@ const MAX_BYTES: usize = 4096;
 /// lose an answer that is on its way.
 const HELPER_LIMIT: Duration = Duration::from_secs(65);
 const SIGN_IN_LIMIT: Duration = Duration::from_secs(5);
-const SIGN_IN_WAITS: &str = "This computer's sign-in still waits for approval. Approve it on another device of yours and try again. Without one, it turns on by itself within two days.";
+const SIGN_IN_WAITS: &str = "This computer's sign-in still waits for approval. Approve it on a phone or another computer in your account and try again. Without one it gets in by itself after two days, in rare cases up to seven.";
 const WORDS: usize = 24;
 const QUESTION: &str = "Type the 24 words of your recovery key. They aren't shown while you type.";
 const BACKUP_QUESTION: &str =
@@ -137,7 +137,7 @@ const UNAVAILABLE: Reply = Reply::Refused("recovery_unavailable");
 fn refusal(code: &str) -> Refusal {
     let message = match code {
         "needs_sign_in" => {
-            "Sign in first with ck account login. If you have no other device that can approve this computer, that takes up to two days."
+            "Sign in first with ck account login. With a phone or another computer in your account you can go on at once: approve this computer there. Without one it gets in by itself after two days, in rare cases up to seven."
         }
         "vault_locked" => "Unlock the vault first with ck auth unlock.",
         "recovery_not_set_up" => {

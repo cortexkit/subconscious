@@ -343,9 +343,15 @@ The channel-0 `RESPONSE` body is the snapshot itself (no `op` wrapper):
 | `report` | A [`ck.upgrade.check/v1`](ck-json.md#ckupgradecheckv1) report, or null until the first check ends. A null `report` means no result yet; a report with `app: null` means the app's installation state is unknown, not that it is absent. |
 | `refreshing` | True from daemon start until the first check ends, and during every later check. During a later check `report` is still the previous result. |
 | `app_placement` | The last result of keeping or placing a new version of the app: `{version, sha256, state, reason, at_ms, error}` with `state` `waiting`, `placed` or `failed`, and `error` `{code, message}` or null, with `needs_glibc` for the code `app_needs_newer_system`. `reason` says why it waits (`app_running`, `app_state_unknown`, `busy`, `placing`), or is null; it is as old as the report. Null if there is none. The same value is in the report. |
-| `apply` | The newest run of `ck upgrade`, from the app or a terminal: `{run_id, state, result, plan_digest, started_at_ms, finished_at_ms, reason, error, progress?, worse?}` with `state` `running`, `succeeded`, `failed` or `interrupted`. While it runs, `progress` is `{phase, part?, done, of, done_bytes?, total_bytes?}`. `worse` lists the ids of parts that ran well before but don't at the end of an update that changed something. `[]` means no part got worse; older writers or a run unable to compare health leave it out. Null if there is no run. The same value is in the report when a report is available. |
+| `apply` | The newest run of `ck upgrade`, from the app or a terminal: `{run_id, state, result, plan_digest, started_at_ms, finished_at_ms, reason, error, progress?, worse?}` with `state` `running`, `succeeded`, `failed` or `interrupted`. While it runs, `progress` is `{phase, part?, done, of, done_bytes?, total_bytes?}`. `worse` lists the ids of parts that ran well before but don't after an update that changed something. `[]` means no part got worse; older writers or a run unable to compare health leave it out. Null if there is no run. The same value is in the report when a report is available. |
 | `undo` | Reserved, always explicit null. |
 | `refresh` | Present only in the reply to a caller that sent `refresh: true`. `pending`: the first scheduled check has not started and will satisfy the request; no additional child starts. `started`: the request started a check. `running`: a check was already running. `throttled`: a check ended less than 60 seconds ago, including a failed check. The service checks once more when the 60 seconds are over. When a run of `ck upgrade` ended after the last check (`apply.finished_at_ms` is later than `checked_at_ms`), it doesn't wait: the check follows at once, and until it ends `updates` may still list what the run installed. |
+
+When the newest finished run records which parts ran well before, the service
+follows `worse` for ten minutes after the end, leaving out parts you stop or
+switch off and removing those that recover. After that it keeps the last list
+until a new run starts or the service restarts; a restart falls back to the
+recorded list if the ten minutes are over.
 
 Report fields and the reasons returned by `ck` are defined in the linked
 schema. The daemon relays valid reports with unknown fields and code strings

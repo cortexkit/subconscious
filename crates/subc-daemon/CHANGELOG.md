@@ -2,6 +2,7 @@
 
 ## 0.84.15
 
+- For ten minutes after an update ends, apps can see which previously healthy parts fail or recover, even after `ck upgrade` has finished.
 - The log names a module that isn't well when its report changes, and once an hour while it stays the same. Until now it got the same line every 30 seconds. It also says when the module is well again.
 - Every `app.open` is in the log with its answer, the process it names and who asked.
 - Settings now recognizes Chat Bots as a standard CortexKit module when installed from a CortexKit release.

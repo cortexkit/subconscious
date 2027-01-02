@@ -53,6 +53,7 @@ pub struct Outcome {
     /// Modules that don't run after the update, as before it.
     pub not_running: Vec<StillDown>,
     pub worse: Option<Vec<String>>,
+    pub(super) well_before: Option<Vec<String>>,
     pub(super) still_to_do: Vec<super::super::upgrade_chrome::StillToDo>,
 }
 
@@ -66,6 +67,7 @@ impl Outcome {
             needs_approval: Vec::new(),
             not_running: Vec::new(),
             worse: None,
+            well_before: None,
             still_to_do: Vec::new(),
         }
     }
@@ -399,7 +401,7 @@ impl Recorder {
         let has_app = self.rows.iter().any(|row| row.component == APP);
         let app = has_app.then(waiting_app::state).flatten();
         let report = result.as_ref().unwrap_or_else(|failure| &failure.report);
-        let worse = if !report.nothing_changed() || self.chrome.changed {
+        let compared = if !report.nothing_changed() || self.chrome.changed {
             backend.worse_after_update(report.parts_off())
         } else {
             None
@@ -432,7 +434,10 @@ impl Recorder {
         outcome.app = app;
         outcome.needs_approval = std::mem::take(&mut self.left_out);
         outcome.not_running = std::mem::take(&mut self.not_running);
-        outcome.worse = worse;
+        if let Some(compared) = compared {
+            outcome.worse = Some(compared.worse);
+            outcome.well_before = Some(compared.well_before);
+        }
         outcome.still_to_do.extend(self.chrome.note.take());
         self.run.end(&outcome);
         code

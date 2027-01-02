@@ -10,6 +10,9 @@ use std::{
 use subc_protocol::ErrorBody;
 use tokio::{sync::mpsc, time};
 
+#[cfg(all(unix, feature = "test-support"))]
+mod worse;
+
 const MINUTE: Duration = Duration::from_secs(60);
 
 fn connection(id: u64, capacity: usize) -> (RouteCtx, mpsc::Receiver<OutboundFrame>) {

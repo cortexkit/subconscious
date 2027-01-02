@@ -282,9 +282,16 @@ fn computer_read_vectors() {
     let mut finished = current.clone();
     finished.apply = Some(
         json!({"run_id":"20270101T170000Z-0000", "state":"succeeded",
-        "result":"updated", "finished_at_ms":1798816480000_u64, "worse":[], "error":null}),
+        "result":"updated", "plan_digest":"12".repeat(32), "started_at_ms":1798816200000_u64,
+        "finished_at_ms":1798816480000_u64, "worse":[], "error":null}),
     );
     let remotely_finished = snapshot(&remote(finished.clone()), false, vec![healthy()]);
+    let mut later = remote(finished.clone());
+    later.apply.as_mut().unwrap()["worse"] = json!(["example"]);
+    let failing = fixture_part("example", "running", SupervisorHealthStatus::Failing, None);
+    let mut later = snapshot_facts(&later, false, vec![failing]);
+    later.read_at_ms = 1798816660000;
+    let remotely_worse_later = encode_snapshot(later, Vec::new()).unwrap();
     let failed = finished.apply.as_mut().unwrap();
     failed["state"] = json!("failed");
     failed["result"] = json!("nothing_changed");
@@ -313,7 +320,7 @@ fn computer_read_vectors() {
     let read_frame = read_body(opening.clone());
     let frames = json!([event(&opening), event(&changed), event(&updating)]);
     let scenarios = json!({"healthy":opening, "degraded_stopped_and_update_waiting":changed, "update_running":updating, "update_ended_with_a_worse_part":ended,
-        "two_approvals_before_start":accepted, "after_two_approvals_one_run_starts":remotely_running, "remote_run_finished":remotely_finished, "remote_run_failed":remotely_failed,
+        "two_approvals_before_start":accepted, "after_two_approvals_one_run_starts":remotely_running, "remote_run_finished":remotely_finished, "remote_run_failed":remotely_failed, "remote_run_worse_later":remotely_worse_later,
         "asks_there":locked, "unfinished":unfinished, "not_checked_yet":not_checked,
         "wire_read_reply":read_frame, "wire_watch_events":frames});
 

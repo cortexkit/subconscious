@@ -3,6 +3,7 @@
 mod child;
 #[cfg(test)]
 mod tests;
+mod worse;
 
 use std::fs;
 use std::io::{self, Write};
@@ -24,7 +25,8 @@ use tracing::warn;
 pub(crate) use child::{ck_places, run_ck};
 use child::{run_check, run_clean_up, run_finish, run_hub_join, CheckFailure};
 
-use crate::{bootstrap::KeyListSource, update_runs, waiting_app};
+use crate::{bootstrap::KeyListSource, supervise::SupervisorHandle, update_runs, waiting_app};
+use worse::{Following, RunStatus};
 
 const CHECK_INTERVAL: Duration = Duration::from_secs(10 * 60);
 const REFRESH_INTERVAL: Duration = Duration::from_secs(60);
@@ -40,6 +42,9 @@ pub(crate) struct Updates {
     wake: Notify,
     /// Where `ck` keeps its records about its runs and a waiting app version.
     install: OnceLock<PathBuf>,
+    supervisor: OnceLock<SupervisorHandle>,
+    /// Keep a slower journal read from replacing a newer health projection.
+    journal: tokio::sync::Mutex<()>,
     connection_file: OnceLock<PathBuf>,
     consent_record: OnceLock<PathBuf>,
     /// Take this before the configuration store lock when changing update consent or its keys.
@@ -65,6 +70,7 @@ struct State {
     /// The newest run of `ck upgrade` that was followed by such a check. Each
     /// run gets one, so a clock that was set back can't cause check after check.
     followed_run: Option<String>,
+    following_health: Option<Following>,
 }
 
 enum Phase {
@@ -75,7 +81,19 @@ enum Phase {
 }
 
 impl State {
-    fn publish(&mut self, status: UpdatesStatus) -> Arc<UpdatesStatus> {
+    fn publish(&mut self, mut status: UpdatesStatus) -> Arc<UpdatesStatus> {
+        // A release check may have read the journal earlier; its static
+        // verdict must not undo newer health information for the same run.
+        if let Some(following) = &self.following_health {
+            if status.apply.as_ref().and_then(run_id) <= run_id(&following.apply) {
+                set_apply(&mut status, Some(following.apply.clone()));
+            } else {
+                self.following_health = None;
+            }
+        }
+        if *self.status == status {
+            return Arc::clone(&self.status);
+        }
         self.status = Arc::new(status);
         // Dropping a full sender lets its reader drain the queued changes
         // before reporting lag. No subscriber I/O runs under this lock.
@@ -89,7 +107,9 @@ impl State {
         self.check_again = false;
         self.read_records = false;
         if !self.status.refreshing {
-            self.publish(UpdatesStatus::new(self.status.report.clone(), true));
+            let mut status = (*self.status).clone();
+            status.refreshing = true;
+            self.publish(status);
         }
     }
 }
@@ -112,9 +132,12 @@ impl Updates {
                 check_again: false,
                 check_now: false,
                 followed_run: None,
+                following_health: None,
             }),
             wake: Notify::new(),
             install: OnceLock::new(),
+            supervisor: OnceLock::new(),
+            journal: tokio::sync::Mutex::new(()),
             connection_file: OnceLock::new(),
             consent_record: OnceLock::new(),
             consent_lock: Arc::new(tokio::sync::Mutex::new(())),
@@ -126,6 +149,44 @@ impl Updates {
     /// Set where `ck` keeps its records. Only the first call counts.
     pub(crate) fn read_app_records_in(&self, install: PathBuf) {
         let _ = self.install.set(install);
+    }
+
+    pub(crate) fn follow_supervised_health(&self, supervisor: SupervisorHandle) {
+        let _ = self.supervisor.set(supervisor);
+    }
+
+    pub(crate) async fn refresh_followed_health(&self) {
+        let active = self
+            .state
+            .lock()
+            .unwrap()
+            .following_health
+            .as_mut()
+            .is_some_and(|run| run.active((self.wall_now_ms)()));
+        if active {
+            self.status_with_current_run(false).await;
+        }
+    }
+
+    fn project_run(&self, state: &mut State, run: Option<RunStatus>) -> Option<serde_json::Value> {
+        let was_following = state.following_health.is_some();
+        let apply = if let Some(run) = run {
+            Some(Following::record(
+                &mut state.following_health,
+                run,
+                self.supervisor.get(),
+                (self.wall_now_ms)(),
+            ))
+        } else {
+            state.following_health = None;
+            None
+        };
+        if was_following || state.following_health.is_some() {
+            let mut status = (*state.status).clone();
+            set_apply(&mut status, apply.clone());
+            state.publish(status);
+        }
+        apply
     }
 
     pub(crate) fn install_root(&self) -> Option<&Path> {
@@ -270,13 +331,14 @@ impl Updates {
     pub(crate) async fn status_with_current_run(&self, refresh: bool) -> UpdatesStatusReply {
         let mut reply = self.status(refresh);
         if let Some(install) = self.install.get().cloned() {
+            let _journal = self.journal.lock().await;
             let consent = self.consent_record.get().cloned();
             let run = match tokio::task::spawn_blocking(move || {
                 attributed_run(&install, consent.as_deref())
             })
             .await
             {
-                Ok(Ok(run)) => run,
+                Ok(Ok(run)) => self.project_run(&mut self.state.lock().unwrap(), run),
                 _ => {
                     // A stale true is unsafe if the run file cannot be read.
                     let mut run = reply.status.apply.take();
@@ -288,10 +350,7 @@ impl Updates {
                     run
                 }
             };
-            reply.status.apply = run.clone();
-            if let Some(report) = &mut reply.status.report {
-                report.set_apply(run);
-            }
+            set_apply(&mut reply.status, run);
         }
         reply
     }
@@ -507,6 +566,7 @@ impl Updates {
         let Some(install) = self.install.get().cloned() else {
             return;
         };
+        let journal = self.journal.lock().await;
         let consent = self.consent_record.get().cloned();
         let read = tokio::task::spawn_blocking(move || {
             Ok::<_, String>((
@@ -527,6 +587,7 @@ impl Updates {
         };
         let status = {
             let mut state = self.state.lock().unwrap();
+            let apply = self.project_run(&mut state, apply);
             let Some(mut report) = state.status.report.clone() else {
                 return;
             };
@@ -549,19 +610,30 @@ impl Updates {
             let refreshing = state.status.refreshing;
             state.publish(UpdatesStatus::new(Some(report), refreshing))
         };
+        drop(journal);
         save_report(status, report_file).await;
     }
 }
 
-fn attributed_run(
-    install: &Path,
-    consent: Option<&Path>,
-) -> Result<Option<serde_json::Value>, String> {
-    let mut run = update_runs::newest_status_value(install)?;
-    if let Some(run) = &mut run {
-        crate::control::update_consent::attribute_run(consent, run);
+fn attributed_run(install: &Path, consent: Option<&Path>) -> Result<Option<RunStatus>, String> {
+    let Some(mut seen) = update_runs::newest(install)? else {
+        return Ok(None);
+    };
+    let well_before = seen.well_before.take();
+    let mut apply = update_runs::sorted(&seen.into_status()).map_err(|error| error.to_string())?;
+    crate::control::update_consent::attribute_run(consent, &mut apply);
+    Ok(Some(RunStatus { apply, well_before }))
+}
+
+fn set_apply(status: &mut UpdatesStatus, apply: Option<serde_json::Value>) {
+    status.apply.clone_from(&apply);
+    if let Some(report) = &mut status.report {
+        report.set_apply(apply);
     }
-    Ok(run)
+}
+
+fn run_id(run: &serde_json::Value) -> Option<&str> {
+    run["run_id"].as_str()
 }
 
 fn has_finishable_work(report: &UpgradeCheckReport) -> bool {

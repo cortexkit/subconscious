@@ -2,6 +2,7 @@
 
 ## 0.25.83
 
+- `ck upgrade` records which parts were healthy before the update so the service can spot failures that show up later.
 - When Chat Bots is available, add it with `ck setup wernicke` or choose it in Setup so your Fonsos can answer in Slack, Discord and Telegram. It stays off unless you choose it.
 - `ck restore` asks for the 24 words only once this computer is signed in, and says before that how long a sign-in takes without another device.
 - On Linux, an update of Credential Vault no longer fails now and then with "authenticated module provenance does not match the placed executable". It did when the service hadn't seen the vault's program file at its start, for example right after the computer had started.

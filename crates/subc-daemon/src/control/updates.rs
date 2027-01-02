@@ -70,6 +70,9 @@ impl ControlHandler {
                 // Wait for the writer before taking another snapshot off the
                 // subscription queue, so backpressure is visible at that queue.
                 sink.send_flushed(watch_frame(&frame, opening)?).await?;
+                // The opening cache can predate the final journal line. Seed
+                // health following even if nobody is also polling a read.
+                updates.status_with_current_run(false).await;
                 while let Some(status) = changes.recv().await {
                     sink.send_flushed(watch_frame(&frame, status)?).await?;
                 }

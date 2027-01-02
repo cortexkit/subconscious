@@ -7,6 +7,8 @@ use crate::supervise::observed_health::PERIOD;
 
 impl ControlHandler {
     pub(crate) fn spawn_observed_health_monitor(self: &Arc<Self>) -> tokio::task::JoinHandle<()> {
+        self.updates
+            .follow_supervised_health(self.supervisor.clone());
         let control = self.clone();
         tokio::spawn(async move {
             let Some(traffic) = control.forwarding.observed_traffic() else {
@@ -21,6 +23,7 @@ impl ControlHandler {
                     &control.forwarding,
                     &control.registry,
                 );
+                control.updates.refresh_followed_health().await;
             }
         })
     }

@@ -36,6 +36,9 @@ esac
 EOF
 chmod +x "$TEST_ROOT/bin/ck" || exit 1
 export PATH="$TEST_ROOT/bin:$PATH"
+# An empty installation of its own, so that no case looks at this computer's programs.
+mkdir -p "$TEST_ROOT/programs" "$TEST_ROOT/staging" || exit 1
+export CK_BIN_DIR="$TEST_ROOT/programs" CK_STAGING="$TEST_ROOT/staging"
 failures=0
 
 run_case() {

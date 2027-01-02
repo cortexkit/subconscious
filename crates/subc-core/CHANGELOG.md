@@ -10,7 +10,7 @@
 - `ck hub join` and `ck hub join --resume-permissions` no longer list this computer by a number among the computers that haven't reported. If only this computer is missing, they say so.
 - When joining two such lists is refused, `ck hub join` says that nothing was joined and why, for example that Connected Devices isn't ready yet. Until now it could say that it isn't clear whether the join has begun.
 - The sentence that whoever adds a computer with a code may also approve for it comes in your language.
-- When you update another computer from this one and its list of updates has changed meanwhile, that computer now reports that nothing was changed, not that its update failed.
+- When you update another computer from this one and its update can't begin, for example because its list of updates has changed meanwhile, that computer now reports that nothing was changed, not that its update failed.
 
 ## 0.25.84
 

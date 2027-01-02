@@ -128,6 +128,47 @@ fn unattended_run_with_an_old_plan_says_that_nothing_changed() {
 }
 
 #[test]
+fn only_an_unattended_refusal_before_the_start_ends_as_nothing_changed() {
+    let offline = |run: &UpdateRun| run.stop_unplanned("offline", "no connection");
+    let not_started = |run: &UpdateRun| run.stop_unfinished(Some("could not start"));
+    let cannot_ask = |run: &UpdateRun| {
+        run.prompt_watcher()(PromptEvent::CouldNotAsk, None);
+        run.stop_unfinished(Some("nobody could be asked"));
+    };
+    let recovering = |run: &UpdateRun| {
+        run.set_recovering(true);
+        cannot_ask(run);
+    };
+    let refusals: [(&dyn Fn(&UpdateRun), UpdateRunResult); 4] = [
+        (&offline, UpdateRunResult::NothingChanged),
+        (&not_started, UpdateRunResult::NothingChanged),
+        (&cannot_ask, UpdateRunResult::NothingChanged),
+        (&recovering, UpdateRunResult::Failed),
+    ];
+    for (refuse, result) in refusals {
+        let root = ScratchDir::new("unattended-refusal");
+        let id = "20270101T001000Z-0015";
+        let run = UpdateRun::begin_unattended(root.path(), id, None)
+            .unwrap()
+            .unwrap();
+        assert!(run.start_unattended(&"ab".repeat(32), &"cd".repeat(16), "1798762200000"));
+        refuse(&run);
+        let seen = records::read(root.path(), id).unwrap().unwrap().run;
+        assert_eq!(seen.state, UpdateRunState::Failed);
+        assert_eq!(seen.result, Some(result));
+        assert!(seen.error.is_some());
+
+        // A person who started it here reads the error itself.
+        let root = ScratchDir::new("attended-refusal");
+        let run = started(root.path());
+        run.start(None, None);
+        refuse(&run);
+        let seen = records::newest(root.path()).unwrap().unwrap().run;
+        assert_eq!(seen.result, Some(UpdateRunResult::Failed));
+    }
+}
+
+#[test]
 fn drain_wait_stream_reports_changes_and_ten_second_heartbeats_then_ends_once() {
     use crate::setup::restart_wait::WaitStream;
     use subc_control::SupervisorDrain;

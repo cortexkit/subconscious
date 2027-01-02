@@ -686,7 +686,8 @@ impl UpdateRun {
             Some(PromptEvent::CouldNotAsk) => {
                 let mut cause = causes::new(words::CANNOT_VERIFY);
                 let state = self.state();
-                if state.phase.is_none() && !state.recovering {
+                let unchanged = state.phase.is_none() && !state.recovering;
+                if unchanged {
                     cause = cause.with_started("no");
                 }
                 let causes = Causes::pass_on(cause, state.prompt_causes.as_ref(), "subc");
@@ -697,7 +698,7 @@ impl UpdateRun {
                     "This computer couldn't ask you to verify it's you, so nothing was changed."
                 };
                 self.error("cannot_verify", sentence, true, detail, &causes);
-                self.end(&Outcome::new(2, UpdateRunResult::Failed));
+                self.end(&Outcome::new(2, self.refused_result(unchanged)));
             }
             _ if detail.is_some_and(|cause| cause.starts_with("refusal: another installer")) => {
                 self.stop(
@@ -758,7 +759,7 @@ impl UpdateRun {
         cause: Cause,
     ) {
         self.error(code, sentence, retry, detail, &causes::one(cause));
-        self.end(&Outcome::new(2, UpdateRunResult::Failed));
+        self.end(&Outcome::new(2, self.refused_result(true)));
     }
 
     /// End a run whose approved plan isn't the current one any more. `recovered`
@@ -790,14 +791,19 @@ impl UpdateRun {
         }
         fields["causes"] = causes::wire(&causes::one(cause));
         self.write("error", fields);
-        // Another computer that started this run sees only its result. With "failed"
-        // it would tell the person that this update began and didn't finish.
-        let result = if self.unattended() && recovered.is_none() {
+        self.end(&Outcome::new(2, self.refused_result(recovered.is_none())));
+    }
+
+    /// The result of a run that ends with an error. Another computer that started
+    /// the run sees the result, but not the error's causes. If nothing was changed
+    /// and the result didn't say so, it would tell the person that an update began
+    /// here and didn't finish.
+    fn refused_result(&self, unchanged: bool) -> UpdateRunResult {
+        if unchanged && self.unattended() {
             UpdateRunResult::NothingChanged
         } else {
             UpdateRunResult::Failed
-        };
-        self.end(&Outcome::new(2, result));
+        }
     }
 
     /// End a run for which nothing can be planned. `code` is the one of the check

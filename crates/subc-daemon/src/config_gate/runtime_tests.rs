@@ -570,6 +570,10 @@ async fn config_admission_windows_keeps_covered_file_write_exclusion_until_hello
         Some(32),
         "a refused HELLO must not release the child's write-exclusion witness"
     );
+    // The refusal itself goes out before the launch's channel closes, and no
+    // ACK follows it.
+    let sent = rejected_rx.try_recv().expect("the refusal is sent at once");
+    assert_eq!(sent.frame.header.ty, subc_protocol::FrameType::Error);
     assert!(rejected_rx.try_recv().is_err());
     assert!(
         reply.is_empty(),

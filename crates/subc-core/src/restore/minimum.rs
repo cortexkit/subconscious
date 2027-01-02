@@ -28,7 +28,7 @@ const MINIMUM: [(&str, &str); 14] = [
     ("prefrontal", "0.1.26"),
     ("fusiform", "0.1.3"),
     ("broca", "0.4.309"),
-    ("basal", "0.1.9"),
+    ("basal", "0.1.10"),
     ("astrocyte", "0.1.10"),
     ("occipital", "0.1.8"),
     ("claustrum", "0.20.0"),

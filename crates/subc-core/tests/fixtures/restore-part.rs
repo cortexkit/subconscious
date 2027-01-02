@@ -631,6 +631,10 @@ impl ModuleHandler for Module {
                     "names": [format!("Begun after {since}")]}]}),
                 )
             }
+            "callosum" if request["method"] == "callosum.devices_read" => {
+                flag("sign", "in", "callosum")
+                    .map(|state| json!({"result": {"self": {"rendezvous": state.trim()}}}))
+            }
             _ => None,
         };
         match reply {

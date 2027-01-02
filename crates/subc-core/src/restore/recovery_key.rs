@@ -9,6 +9,7 @@ use std::{
     time::Duration,
 };
 
+use ck_ui::computer::Rendezvous;
 use crossterm::{
     event::{
         self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEventKind,
@@ -20,7 +21,7 @@ use serde::Deserialize;
 use subc_control::restore::{Cause, CauseValue};
 use subc_daemon::daemon_config;
 
-use super::{host::Local, program, Refusal};
+use super::{backup::Route, host::Local, program, Refusal};
 use crate::{machine::vault, secret::Secret};
 
 mod app;
@@ -31,6 +32,8 @@ const MAX_BYTES: usize = 4096;
 /// The vault answers within 60 seconds. Ending its helper in the same moment would
 /// lose an answer that is on its way.
 const HELPER_LIMIT: Duration = Duration::from_secs(65);
+const SIGN_IN_LIMIT: Duration = Duration::from_secs(5);
+const SIGN_IN_WAITS: &str = "This computer's sign-in still waits for approval. Approve it on another device of yours and try again. Without one, it turns on by itself within two days.";
 const WORDS: usize = 24;
 const QUESTION: &str = "Type the 24 words of your recovery key. They aren't shown while you type.";
 const BACKUP_QUESTION: &str =
@@ -133,7 +136,9 @@ const UNAVAILABLE: Reply = Reply::Refused("recovery_unavailable");
 
 fn refusal(code: &str) -> Refusal {
     let message = match code {
-        "needs_sign_in" => "Sign in first with ck account login.",
+        "needs_sign_in" => {
+            "Sign in first with ck account login. If you have no other device that can approve this computer, that takes up to two days."
+        }
         "vault_locked" => "Unlock the vault first with ck auth unlock.",
         "recovery_not_set_up" => {
             "This account has no recovery key, so its backup can't be opened from here."
@@ -260,6 +265,21 @@ fn exchange(
         .filter(|id| is_key_id(id))
         .map(str::to_owned);
     (reply, key_id)
+}
+
+/// Why the account's backup can't be opened yet, whatever somebody types. `None` also
+/// stands for no answer: then the vault says it, after the words.
+async fn no_sign_in(host: &impl Route) -> Option<Refusal> {
+    let read = host.call(
+        "callosum",
+        serde_json::json!({"method": "callosum.devices_read", "params": {}}),
+    );
+    let devices = tokio::time::timeout(SIGN_IN_LIMIT, read).await.ok()?.ok()?;
+    match Rendezvous::from_devices(&devices) {
+        Rendezvous::NotEnrolled => Some(refusal("needs_sign_in")),
+        Rendezvous::WaitingForApproval => Some(Refusal::new("needs_sign_in", SIGN_IN_WAITS)),
+        Rendezvous::Connected | Rendezvous::Unreachable => None,
+    }
 }
 
 struct Vault {
@@ -394,6 +414,10 @@ impl Prompt {
         ending: Option<String>,
         backup_intro: Option<&str>,
     ) -> Result<(), Refusal> {
+        // Without a sign-in the vault can't take the words, so nobody types them for nothing.
+        if let Some(refusal) = no_sign_in(host).await {
+            return Err(refusal);
+        }
         if !self.terminal {
             return Err(advice(reason, TERMINAL_NEEDED));
         }

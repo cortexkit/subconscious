@@ -17,6 +17,7 @@ enum Action {
     Plan { backup: String, stream: bool },
     Start { backup: Option<String> },
     Run(run_cli::Action),
+    Key(recovery_key::Input),
 }
 
 /// Released programs refuse `ck restore` as long as the service doesn't offer it.
@@ -137,6 +138,7 @@ fn parse(
     let mut args = tail.iter().peekable();
     let (mut list, mut plan, mut stream) = (false, false, false);
     let (mut backup, mut run) = (None, None);
+    let (mut key_stdin, mut without_key, mut key_run) = (false, false, None);
     while let Some(arg) = args.next() {
         let unusable = || Some(one_line(&arg.to_string_lossy()));
         let value = |word: Option<&OsString>| {
@@ -151,6 +153,9 @@ fn parse(
             "--stream" if !stream => stream = true,
             "--json" if !json => json = true,
             "--backup" if backup.is_none() => backup = Some(value(args.next())?),
+            "--key-stdin" if !key_stdin => key_stdin = true,
+            "--without-key" if !without_key => without_key = true,
+            "--run" if key_run.is_none() => key_run = Some(value(args.next())?),
             "--status" if run.is_none() => {
                 let id = args.next_if(|word| !word.as_encoded_bytes().starts_with(b"-"));
                 let id = id.map(|word| value(Some(word))).transpose()?;
@@ -179,7 +184,30 @@ fn parse(
             _ => return Err(unusable()),
         }
     }
-    let action = match (list, plan, backup, run) {
+    let action = if key_stdin || without_key || key_run.is_some() {
+        if list || plan || stream || backup.is_some() || run.is_some() {
+            return Err(None);
+        }
+        Action::Key(match (key_stdin, without_key, key_run) {
+            (true, false, run) => recovery_key::Input::Stdin { run },
+            (false, true, Some(run)) => recovery_key::Input::Without { run },
+            _ => return Err(None),
+        })
+    } else {
+        parse_restore_action(list, plan, stream, json, backup, run)?
+    };
+    Ok(Args { connection, action })
+}
+
+fn parse_restore_action(
+    list: bool,
+    plan: bool,
+    stream: bool,
+    json: bool,
+    backup: Option<String>,
+    run: Option<run_cli::Action>,
+) -> Result<Action, Option<String>> {
+    Ok(match (list, plan, backup, run) {
         (true, false, None, None) if !stream => Action::List { json },
         // A plan in JSON is always a stream: reading a backup takes its time.
         (false, true, Some(backup), None) => Action::Plan {
@@ -192,8 +220,7 @@ fn parse(
         (false, false, None, Some(run)) if !json && !stream => Action::Run(run),
         (false, false, backup, None) if !json && !stream => Action::Start { backup },
         _ => return Err(None),
-    };
-    Ok(Args { connection, action })
+    })
 }
 
 #[cfg(test)]
@@ -271,9 +298,13 @@ async fn run(
     before_asking: fn(),
     recovery: &recovery_key::Prompt,
 ) -> Result<i32, Refusal> {
+    let action = match args.action {
+        Action::Key(input) => return Ok(input.send(args.connection.as_deref()).await),
+        action => action,
+    };
     let host = Local::connect(args.connection.as_deref()).await?;
     let ends_or_goes_on = matches!(
-        args.action,
+        action,
         Action::Run(
             run_cli::Action::Worker(_) | run_cli::Action::Stop(_) | run_cli::Action::Status { .. }
         )
@@ -281,12 +312,12 @@ async fn run(
     if !ends_or_goes_on {
         host.refuse_if_held().await?;
     }
-    if let Action::Run(action) = args.action {
+    if let Action::Run(action) = action {
         return run_cli::action(&host, before_asking, action, recovery).await;
     }
     let backup_recovery = Some((recovery, &host));
     let sources = backup::sources(&host, backup_recovery).await?;
-    match args.action {
+    match action {
         Action::List { json: true } => emit(&json!({"computers": sources})),
         Action::List { json: false } => write_stdout(list_text(&sources).as_bytes()),
         Action::Plan { backup: id, stream } => {
@@ -339,7 +370,7 @@ async fn run(
             }
             return run_cli::begin(&host, before_asking, preview.plan, recovery).await;
         }
-        Action::Run(_) => unreachable!("run actions are handled without reading the backup list"),
+        Action::Run(_) | Action::Key(_) => unreachable!("these actions don't read the backup list"),
     }.map(|()| 0)
 }
 

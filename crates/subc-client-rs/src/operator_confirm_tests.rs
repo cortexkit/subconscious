@@ -41,6 +41,69 @@ fn handle() -> (ModuleHandle, mpsc::Receiver<Frame>) {
     handle_on(tokio::runtime::Handle::current(), &[OPERATOR_CONFIRM_OP])
 }
 
+#[tokio::test]
+async fn update_consent_uses_the_capability_on_the_current_connection() {
+    use subc_protocol::update_consent::{ACCEPT_OP, CONSENT_V1, START_OP, WITHDRAW_OP};
+    let ops = [ACCEPT_OP, START_OP, WITHDRAW_OP];
+    let (handle, mut old_wire) =
+        handle_with(tokio::runtime::Handle::current(), &ops, &[CONSENT_V1]);
+    assert!(handle.supports_update_consent());
+    let mut call = Box::pin(handle.updates_withdraw_at("device", "plan", "1200"));
+    still_pending(call.as_mut()).await;
+    let request = old_wire.recv().await.unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&request.body).unwrap(),
+        serde_json::json!({"op": WITHDRAW_OP, "device": "device", "plan_digest": "plan", "issued_at_ms": "1200"})
+    );
+    assert!(handle.handle_control_reply(reply(
+        FrameType::Response,
+        request.header.corr,
+        serde_json::json!({"op":WITHDRAW_OP,"withdrawn":true})
+    )));
+    assert!(call.await.unwrap().withdrawn);
+
+    let ack = ModuleHelloAckBody {
+        resume_token: None,
+        negotiated_ver: PROTOCOL_VERSION,
+        subc_ops: ops.map(str::to_owned).into(),
+        subc_capabilities: Vec::new(),
+        storage: None,
+        machine_id: None,
+    };
+    let (writer, mut new_wire) = mpsc::channel(1);
+    let next = ModuleHandleShared::new(
+        &ack,
+        writer,
+        2,
+        CancellationToken::new(),
+        tokio::runtime::Handle::current(),
+    );
+    handle.generations.install(&ack, next);
+    assert!(!handle.supports_update_consent());
+    let replies = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        [
+            handle
+                .updates_accept("device", "pairing", "plan", "statement", "signature")
+                .await
+                .map(drop),
+            handle
+                .updates_start("device", "pairing", "plan")
+                .await
+                .map(drop),
+            handle.updates_withdraw("device", "plan").await.map(drop),
+        ]
+    })
+    .await
+    .expect("unsupported operations must not wait for a reply");
+    for (result, op) in replies.into_iter().zip(ops) {
+        assert!(
+            matches!(result, Err(ScopeCallError::NotSupported { op: refused }) if refused == op)
+        );
+    }
+    assert!(old_wire.try_recv().is_err());
+    assert!(new_wire.try_recv().is_err());
+}
+
 fn reply(ty: FrameType, corr: u64, body: serde_json::Value) -> Frame {
     Frame::build(
         ty,

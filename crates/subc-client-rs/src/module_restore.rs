@@ -142,9 +142,17 @@ impl ModuleHandle {
         request: &impl Serialize,
         description: &str,
     ) -> Result<Value, ScopeCallError> {
+        Self::control_value_call_on(self.shared(), request, description).await
+    }
+
+    pub(crate) async fn control_value_call_on(
+        shared: std::sync::Arc<crate::ModuleHandleShared>,
+        request: &impl Serialize,
+        description: &str,
+    ) -> Result<Value, ScopeCallError> {
         let request = serde_json::to_value(request)
             .map_err(|err| ScopeCallError::Protocol(err.to_string()))?;
-        let mut answer = self.control_value_request(&request, None).await?;
+        let mut answer = Self::control_value_request_on(shared, &request, None).await?;
         let frame = timeout(CATALOG_UPDATE_TIMEOUT, answer.next())
             .await
             .map_err(|_| ScopeCallError::Timeout)??
@@ -161,7 +169,14 @@ impl ModuleHandle {
         request: &impl Serialize,
         events: Option<usize>,
     ) -> Result<ModuleControlSubscription, ScopeCallError> {
-        let shared = self.shared();
+        Self::control_value_request_on(self.shared(), request, events).await
+    }
+
+    async fn control_value_request_on(
+        shared: std::sync::Arc<crate::ModuleHandleShared>,
+        request: &impl Serialize,
+        events: Option<usize>,
+    ) -> Result<ModuleControlSubscription, ScopeCallError> {
         shared
             .check_upgrade_fence()
             .map_err(ScopeCallError::from_control_error)?;

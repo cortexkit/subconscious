@@ -29,10 +29,11 @@ impl OwnerState {
         digest: &Digest,
         token: u64,
     ) -> Result<()> {
-        let plan =
-            self.gate.plans.get_mut(digest).ok_or_else(|| {
-                GateError::new("plan_unknown", "plan is absent or already applied")
-            })?;
+        let plan = self
+            .gate
+            .plans
+            .get_mut(digest)
+            .ok_or_else(GateError::plan_gone)?;
         if plan.kept_after_refused_decline || plan.decline_accepted || plan.restoring {
             return Err(GateError::new(
                 "settings_decline_kept",

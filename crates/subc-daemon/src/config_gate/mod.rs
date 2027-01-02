@@ -110,6 +110,14 @@ fn tagged_branches(schema: &Value) -> Option<&[Value]> {
 }
 
 impl GateError {
+    /// A digest that no kept plan has: it was applied, replaced by a newer one, or it is a typo.
+    fn plan_gone() -> Self {
+        Self::new(
+            "plan_unknown",
+            "This plan isn't there any more: it was applied, or the settings changed since. `ck config plan` shows what waits now.",
+        )
+    }
+
     pub fn new(code: &str, detail: impl ToString) -> Self {
         Self {
             code: code.into(),
@@ -511,7 +519,7 @@ impl ConfigGate {
         self.plans
             .get(digest)
             .map(|plan| plan.modules.clone())
-            .ok_or_else(|| GateError::new("plan_unknown", "plan is absent or already applied"))
+            .ok_or_else(GateError::plan_gone)
     }
 
     pub(crate) fn cancel_attempt(&mut self, attempt: u64) {
@@ -1025,10 +1033,7 @@ impl ConfigGate {
     }
 
     fn plan_program_keys(&self, digest: &Digest) -> Result<Vec<InputKey>> {
-        let plan = self
-            .plans
-            .get(digest)
-            .ok_or_else(|| GateError::new("plan_unknown", "plan is absent or already applied"))?;
+        let plan = self.plans.get(digest).ok_or_else(GateError::plan_gone)?;
         Ok(plan
             .snapshot
             .inputs
@@ -1054,7 +1059,7 @@ impl ConfigGate {
         let plan = self
             .plans
             .get_mut(digest)
-            .ok_or_else(|| GateError::new("plan_unknown", "plan is absent or already applied"))?;
+            .ok_or_else(GateError::plan_gone)?;
         if let Some(projects) = &plan.delivery {
             for (module, declaration) in &projects.declarations {
                 if delivery
@@ -1173,10 +1178,7 @@ impl ConfigGate {
         now_ms: u64,
         before_publication: impl FnOnce() -> Result<()>,
     ) -> Result<u64> {
-        let plan = self
-            .plans
-            .get(digest)
-            .ok_or_else(|| GateError::new("plan_unknown", "plan is absent or already applied"))?;
+        let plan = self.plans.get(digest).ok_or_else(GateError::plan_gone)?;
         Self::fresh(plan, store, current)?;
         let mut generation = Generation::new(
             0,

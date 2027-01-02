@@ -339,22 +339,31 @@ fn write_open_reply(reply: Frame, json: bool, out: &mut impl io::Write) -> Resul
 fn print_entry(entry: &AppBuildEntry) {
     match entry {
         AppBuildEntry::CodeDirectory(entry) => println!("{}", format_entry(entry)),
-        AppBuildEntry::Checksum(entry) => {
-            let trusted = super::utc_parts_from_epoch_secs(entry.trusted_at / 1000);
-            println!(
-                "{}  {}  {}  trusted {:04}-{:02}-{:02} {:02}:{:02} UTC",
-                entry.sha256,
-                entry.path.escape_debug(),
-                entry.version.as_deref().unwrap_or("unknown"),
-                trusted.year,
-                trusted.month,
-                trusted.day,
-                trusted.hour,
-                trusted.minute
-            );
-        }
+        AppBuildEntry::Checksum(entry) => println!(
+            "{}",
+            checksum_line(
+                &entry.sha256,
+                &entry.path,
+                entry.version.as_deref(),
+                entry.trusted_at
+            )
+        ),
         _ => {}
     }
+}
+
+fn checksum_line(sha256: &str, path: &str, version: Option<&str>, trusted_at_ms: u64) -> String {
+    let trusted = super::utc_parts_from_epoch_secs(trusted_at_ms / 1000);
+    format!(
+        "{sha256}  {}  {}  trusted {:04}-{:02}-{:02} {:02}:{:02} UTC",
+        super::safety_cli::plain_text(path),
+        version.unwrap_or("unknown"),
+        trusted.year,
+        trusted.month,
+        trusted.day,
+        trusted.hour,
+        trusted.minute
+    )
 }
 
 fn format_entry(entry: &TrustedAppBuild) -> String {
@@ -596,6 +605,19 @@ mod tests {
             format_entry(&entry),
             "9266ffcbdeb54447b453af5216860b6543e24c1b  dev.example.app  0.1.0  \
              built 2026-12-01T05:11:56Z  trusted 2026-12-01 10:42 UTC"
+        );
+    }
+
+    #[test]
+    fn a_trusted_builds_path_reads_as_in_windows_and_cannot_move_the_cursor() {
+        assert_eq!(
+            checksum_line(
+                "04cb",
+                "C:\\Users\\Jörg\\Al\u{1b}fonso.exe",
+                None,
+                1_796_121_729_000
+            ),
+            "04cb  C:\\Users\\Jörg\\Al\\u001Bfonso.exe  unknown  trusted 2026-12-01 10:42 UTC"
         );
     }
 

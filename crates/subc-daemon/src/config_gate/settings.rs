@@ -429,6 +429,13 @@ impl RuntimeOwner {
             .response(module, None, through, present, system)
     }
 
+    pub(crate) fn settings_for_remote_update(&self) -> Option<Value> {
+        let view = self
+            .user_show_view(BTreeSet::new(), DAEMON_SETTINGS_MODULE)
+            .ok()?;
+        view.file_error.is_none().then_some(view.view.effective)
+    }
+
     fn user_show_view(&self, known: BTreeSet<String>, module: &str) -> Result<ShowView> {
         let mut state = self.lock()?;
         state.check_authority_for_read()?;

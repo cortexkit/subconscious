@@ -44,7 +44,11 @@ impl Device {
         let statement = update::Statement::new(vec![row], &self.fingerprint, issued)
             .unwrap()
             .to_bytes();
-        let signature: Signature = self.signing.sign(&statement);
+        self.sign(plan, &statement)
+    }
+
+    fn sign(&self, plan: &str, statement: &[u8]) -> AcceptRequest {
+        let signature: Signature = self.signing.sign(statement);
         AcceptRequest::new(
             &self.fingerprint,
             PAIRING,
@@ -87,6 +91,40 @@ async fn rig() -> (ReadFixture, Device, Device) {
     (rig, a, b)
 }
 
+#[test]
+fn update_consent_hello_advertises_only_with_an_install_and_a_record() {
+    let rig = ReadFixture::new(false);
+    let hello = Frame::build(FrameType::Hello, control_flags(), 0, 0, 1, Vec::new()).unwrap();
+    let ack = |handler: &ControlHandler| {
+        let frame = handler
+            .build_hello_ack(&hello, subc_protocol::PROTOCOL_VERSION, "example")
+            .unwrap();
+        let ack: subc_protocol::ModuleHelloAckBody = serde_json::from_slice(&frame.body).unwrap();
+        ack.subc_capabilities
+            .into_iter()
+            .filter(|cap| cap == CONSENT_V1)
+            .collect::<Vec<_>>()
+    };
+    assert!(ack(&rig.handler).is_empty());
+    let no_store = ControlHandler::default();
+    no_store
+        .updates
+        .read_app_records_in(rig._root.to_path_buf());
+    assert!(ack(&no_store).is_empty());
+    rig.handler
+        .updates
+        .read_app_records_in(rig._root.to_path_buf());
+    let capabilities = ack(&rig.handler);
+    assert_eq!(capabilities, [CONSENT_V1]);
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vectors/update-consent-v1");
+    let file = dir.join("hello-ack-update-consent.json");
+    let bytes = format!("{}\n", serde_json::to_string(&capabilities).unwrap());
+    if std::env::var_os("WRITE_UPDATE_CONSENT_VECTORS").is_some() {
+        std::fs::write(&file, &bytes).unwrap();
+    }
+    assert_eq!(std::fs::read_to_string(file).unwrap(), bytes);
+}
+
 #[tokio::test]
 async fn update_consent_sender_must_be_the_current_reserved_start() {
     let (rig, _, _) = rig().await;
@@ -102,7 +140,7 @@ async fn update_consent_sender_must_be_the_current_reserved_start() {
         rig.call(json!({"op":WITHDRAW_OP,"device":"example","plan_digest":PLAN}))
             .await
             .unwrap()["withdrawn"],
-        true
+        false
     );
     rig.handler
         .supervisor
@@ -154,79 +192,365 @@ async fn update_consent_checks_signature_row_party_freshness_eligibility_and_pla
 }
 
 #[tokio::test]
-async fn update_consent_replay_precedes_freshness_and_plan_but_newer_device_replaces_it() {
+async fn update_consent_devices_keep_independent_approvals_and_watermarks() {
     let (rig, a, b) = rig().await;
     let now = crate::clock::wall_now_ms();
     let request = json!(a.accept(COMPUTER, PLAN, now));
     let first = rig.call(request.clone()).await.unwrap();
     assert_eq!(first["accepted"], true);
-    assert_eq!(
-        rig.call(json!({"op":"computer.read"})).await.unwrap()["update_from_here"]["accepted"]
-            ["by"],
-        a.fingerprint
-    );
-    report(&rig, CHANGED, true).await;
-    assert_eq!(rig.call(request.clone()).await.unwrap(), first);
-    assert_eq!(rig.call(a.start(PLAN)).await, Err(STALE.0.into()));
-    report(&rig, PLAN, false).await;
-    assert_eq!(rig.call(a.start(PLAN)).await, Err(STALE.0.into()));
     // The second device's clock is two minutes behind the first one's.
     let other = json!(b.accept(COMPUTER, PLAN, now - 2 * 60_000));
     assert_eq!(rig.call(other.clone()).await.unwrap()["accepted"], true);
-    assert_eq!(rig.call(a.start(PLAN)).await, Err(NOT_ACCEPTED.0.into()));
-    assert_eq!(rig.call(request).await.unwrap()["accepted"], true);
-    assert_eq!(rig.call(b.start(PLAN)).await, Err(NOT_ACCEPTED.0.into()));
+    assert_eq!(rig.call(request.clone()).await.unwrap(), first);
+    let view = rig.call(json!({"op":"computer.read"})).await.unwrap();
+    assert!(view["update_from_here"].get("accepted").is_none());
+    let mut expected = [&a.fingerprint, &b.fingerprint];
+    expected.sort();
+    let approvals = view["update_from_here"]["approvals"].as_array().unwrap();
+    assert_eq!(
+        approvals
+            .iter()
+            .map(|row| row["by"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        expected
+    );
     let earlier = json!(a.accept(COMPUTER, PLAN, now - 1));
     assert_eq!(rig.call(earlier).await, Err(EXPIRED.0.into()));
-    assert_eq!(rig.call(other).await.unwrap()["accepted"], true);
-    let wrong = json!(WithdrawRequest::new(&a.fingerprint, PLAN));
-    assert_eq!(rig.call(wrong).await.unwrap()["withdrawn"], true);
-    let right = json!(WithdrawRequest::new(&b.fingerprint, PLAN));
-    assert_eq!(rig.call(right.clone()).await.unwrap()["withdrawn"], true);
-    assert_eq!(rig.call(right).await.unwrap()["withdrawn"], true);
+    let withdraw = json!(WithdrawRequest::new(&b.fingerprint, PLAN));
+    assert_eq!(rig.call(withdraw.clone()).await.unwrap()["withdrawn"], true);
+    assert_eq!(rig.call(withdraw).await.unwrap()["withdrawn"], false);
+    assert_eq!(rig.call(other).await, Err(EXPIRED.0.into()));
     assert_eq!(rig.call(b.start(PLAN)).await, Err(NOT_ACCEPTED.0.into()));
+    report(&rig, CHANGED, true).await;
+    assert_eq!(rig.call(request.clone()).await, Err(STALE.0.into()));
+    report(&rig, PLAN, false).await;
+    assert_eq!(rig.call(a.start(PLAN)).await, Err(STALE.0.into()));
+    assert_eq!(rig.call(request).await, Err(STALE.0.into()));
 }
 
 #[tokio::test]
-async fn update_consent_start_rechecks_the_pairing_removed_key_and_wall_clock() {
+async fn update_consent_start_reverifies_the_statement_and_signature() {
     let (rig, a, _) = rig().await;
     let now = crate::clock::wall_now_ms();
     rig.call(json!(a.accept(COMPUTER, PLAN, now)))
         .await
         .unwrap();
     let path = rig.handler.consent_path().unwrap();
-    let mut kept = Kept::read(&path).unwrap().unwrap();
-    assert!(!kept.expired(now + KEEP_MS));
-    assert!(kept.expired(kept.good_until_ms + 1));
-    assert!(!kept.expired(kept.accepted_at_ms - SKEW_MS));
-    assert!(kept.expired(kept.accepted_at_ms - SKEW_MS - 1));
-    kept.good_until_ms = now - 1;
-    kept.save(&path).unwrap();
-    assert_eq!(rig.call(a.start(PLAN)).await, Err(EXPIRED.0.into()));
-    kept.good_until_ms = now + KEEP_MS;
-    kept.accepted_at_ms = now + SKEW_MS + 5_000;
-    kept.save(&path).unwrap();
-    assert_eq!(rig.call(a.start(PLAN)).await, Err(EXPIRED.0.into()));
-    kept.accepted_at_ms = now;
-    kept.pairing_id = "obsolete-pairing".into();
-    kept.save(&path).unwrap();
+    let mut record = Record::read_only(&path).unwrap();
+    let kept = record
+        .device_mut(&a.fingerprint)
+        .unwrap()
+        .kept
+        .as_mut()
+        .unwrap();
+    assert!(!kept.expired(now + KEEP_MS, now));
+    assert!(kept.expired(now + KEEP_MS + 1, now));
+    assert!(!kept.expired(kept.accepted_at_ms - SKEW_MS, now));
+    assert!(kept.expired(kept.accepted_at_ms - SKEW_MS - 1, now));
+    kept.request.approval.signature = "bm90LWEtc2lnbmF0dXJl".into();
+    record.save(&path).unwrap();
+    assert_eq!(rig.call(a.start(PLAN)).await, Err(BAD_APPROVAL.0.into()));
+}
+
+#[tokio::test]
+async fn update_consent_expiry_starts_at_signing_but_does_not_extend_for_a_fast_clock() {
+    let (rig, a, b) = rig().await;
+    let now = crate::clock::wall_now_ms();
+    let past = now - 60_000;
+    let future = now + 60_000;
+    let accept = |device: &Device, time| json!(device.accept(COMPUTER, PLAN, time));
     assert_eq!(
-        rig.call(json!(StartRequest::new(
-            &a.fingerprint,
-            "obsolete-pairing",
-            PLAN
-        )))
-        .await,
-        Err(NOT_ACCEPTED.0.into())
+        rig.call(accept(&a, past)).await.unwrap()["good_until_ms"],
+        past + KEEP_MS
     );
-    kept.pairing_id = PAIRING.into();
-    kept.save(&path).unwrap();
+    let answer = rig.call(accept(&b, future)).await.unwrap();
+    let stored = Record::read_only(&rig.handler.consent_path().unwrap()).unwrap();
+    let received = stored.devices[&b.fingerprint]
+        .kept
+        .as_ref()
+        .unwrap()
+        .accepted_at_ms;
+    assert_eq!(answer["good_until_ms"], received + KEEP_MS);
+    assert!(received < future);
+}
+
+#[tokio::test]
+async fn update_consent_withdrawal_can_arrive_first_and_cannot_end_a_newer_approval() {
+    let (rig, a, _) = rig().await;
+    let now = crate::clock::wall_now_ms();
+    let withdraw = |issued: u64| {
+        json!(WithdrawRequest::new(&a.fingerprint, PLAN).with_issued_at_ms(issued.to_string()))
+    };
+    assert_eq!(
+        rig.call(withdraw(now + SKEW_MS + 60_000)).await,
+        Err(CLOCKS.0.into())
+    );
+    assert_eq!(rig.call(withdraw(now)).await.unwrap()["withdrawn"], true);
+    assert_eq!(rig.call(withdraw(now)).await.unwrap()["withdrawn"], false);
+    assert_eq!(
+        rig.call(json!(a.accept(COMPUTER, PLAN, now))).await,
+        Err(EXPIRED.0.into())
+    );
+    let newer = json!(a.accept(COMPUTER, PLAN, now + 1));
+    let accepted = rig.call(newer.clone()).await.unwrap();
+    assert_eq!(rig.call(withdraw(now)).await.unwrap()["withdrawn"], false);
+    assert_eq!(rig.call(newer).await.unwrap(), accepted);
+}
+
+#[tokio::test]
+async fn update_consent_capacity_retires_old_watermarks_without_dropping_usable_approvals() {
+    let (rig, a, b) = rig().await;
+    let now = crate::clock::wall_now_ms();
+    let old = now - 60_000;
+    let kept = json!(a.accept(COMPUTER, PLAN, old));
+    let first = rig.call(kept.clone()).await.unwrap();
+    let path = rig.handler.consent_path().unwrap();
+    let mut record = Record::read_only(&path).unwrap();
+    let limit = subc_protocol::approver::KEYS_MAX + 5;
+    for i in 1..limit {
+        record
+            .device_mut(&format!("{i:032x}"))
+            .unwrap()
+            .highest_issued_at_ms = Some(old + i as u64 - 1);
+    }
+    record.save(&path).unwrap();
+    let withdrawn =
+        WithdrawRequest::new(&b.fingerprint, PLAN).with_issued_at_ms((old - 1).to_string());
+    assert_eq!(rig.call(json!(withdrawn)).await.unwrap()["withdrawn"], true);
+    assert_eq!(Record::read_only(&path).unwrap().devices.len(), limit);
+    // The evicted device's signed time raises the common floor. It must not be
+    // possible to accept it just because another device now has the slot.
+    assert_eq!(
+        rig.call(json!(b.accept(COMPUTER, PLAN, old))).await,
+        Err(EXPIRED.0.into())
+    );
+    assert_eq!(rig.call(kept).await.unwrap(), first);
+    assert_eq!(
+        rig.call(json!(b.accept(COMPUTER, PLAN, now)))
+            .await
+            .unwrap()["accepted"],
+        true
+    );
+}
+
+#[tokio::test]
+async fn update_consent_remembers_timed_withdrawal_even_before_enrollment() {
+    let (rig, _, _) = rig().await;
+    let newcomer = Device::new(4);
+    let now = crate::clock::wall_now_ms();
+    let withdraw = |device| WithdrawRequest::new(device, PLAN).with_issued_at_ms(now.to_string());
+    assert_eq!(
+        rig.call(json!(withdraw("not a fingerprint")))
+            .await
+            .unwrap()["withdrawn"],
+        false
+    );
+    assert_eq!(
+        rig.call(json!(withdraw(&newcomer.fingerprint)))
+            .await
+            .unwrap()["withdrawn"],
+        true
+    );
+    rig.owner
+        .update_approvers(|store| {
+            store.confirm_approver_pairing(
+                subc_protocol::approver::ApproverPairing::new(newcomer.static_key.clone(), vec![]),
+                now,
+            )?;
+            assert_eq!(
+                store.offer_approver(newcomer.key(), |_| false, now)?,
+                ListedState::Taken
+            );
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(
+        rig.call(json!(newcomer.accept(COMPUTER, PLAN, now))).await,
+        Err(EXPIRED.0.into())
+    );
+    assert_eq!(
+        rig.call(json!(newcomer.accept(COMPUTER, PLAN, now + 1)))
+            .await
+            .unwrap()["accepted"],
+        true
+    );
+}
+
+#[tokio::test]
+async fn update_consent_removed_key_does_not_regain_its_approval_on_reenrollment() {
+    let (rig, a, b) = rig().await;
+    let now = crate::clock::wall_now_ms();
+    let request = json!(a.accept(COMPUTER, PLAN, now));
+    rig.call(request.clone()).await.unwrap();
+    let other = json!(b.accept(COMPUTER, PLAN, now));
+    let other_reply = rig.call(other.clone()).await.unwrap();
+    let path = rig.handler.consent_path().unwrap();
+    let original = Record::read_only(&path).unwrap();
     rig.call(json!(EndRequest::new(EndWhat::DeviceKey(
         a.static_key.clone()
     ))))
     .await
     .unwrap();
+    assert!(Record::read_only(&path).unwrap().devices[&a.fingerprint]
+        .kept
+        .is_none());
+    assert_eq!(rig.call(other).await.unwrap(), other_reply);
+    // Losing the retirement write must still leave the old enrollment unusable.
+    original.save(&path).unwrap();
+    rig.owner
+        .update_approvers(|store| {
+            store.confirm_approver_pairing(
+                subc_protocol::approver::ApproverPairing::new(a.static_key.clone(), vec![]),
+                now,
+            )?;
+            assert_eq!(
+                store.offer_approver(a.key(), |_| false, now)?,
+                ListedState::Taken
+            );
+            Ok(())
+        })
+        .unwrap();
     assert_eq!(rig.call(a.start(PLAN)).await, Err(NOT_ACCEPTED.0.into()));
+    assert_eq!(rig.call(request).await, Err(EXPIRED.0.into()));
+    assert_eq!(
+        rig.call(json!(a.accept(COMPUTER, PLAN, now + 1)))
+            .await
+            .unwrap()["accepted"],
+        true
+    );
+}
+
+#[tokio::test]
+async fn update_consent_recovers_a_bad_record_without_accepting_an_earlier_statement() {
+    let (rig, a, _) = rig().await;
+    let path = rig.handler.consent_path().unwrap();
+    disk::publish(&path, b"not JSON", |_| Ok(())).unwrap();
+    let now = crate::clock::wall_now_ms();
+    assert_eq!(
+        rig.call(json!(a.accept(COMPUTER, PLAN, now - 60_000)))
+            .await,
+        Err(EXPIRED.0.into())
+    );
+    assert_eq!(
+        std::fs::read(path.with_extension("json.old")).unwrap(),
+        b"not JSON"
+    );
+    assert_eq!(
+        rig.call(json!(a.accept(COMPUTER, PLAN, now + 60_000)))
+            .await
+            .unwrap()["accepted"],
+        true
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn update_consent_recovers_a_link_without_touching_its_target() {
+    let (rig, a, _) = rig().await;
+    let path = rig.handler.consent_path().unwrap();
+    let target = rig._root.path().join("not-the-record");
+    std::fs::write(&target, b"untouched").unwrap();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&target, &path).unwrap();
+    let now = crate::clock::wall_now_ms();
+    assert_eq!(
+        rig.call(json!(a.accept(COMPUTER, PLAN, now - 1000))).await,
+        Err(EXPIRED.0.into())
+    );
+    assert_eq!(
+        std::fs::read_link(path.with_extension("json.old")).unwrap(),
+        target
+    );
+    assert_eq!(std::fs::read(target).unwrap(), b"untouched");
+}
+
+#[tokio::test]
+async fn update_consent_does_not_attribute_a_worker_journal_without_a_matching_service_receipt() {
+    let (rig, a, _) = rig().await;
+    let now = crate::clock::wall_now_ms();
+    rig.call(json!(a.accept(COMPUTER, PLAN, now)))
+        .await
+        .unwrap();
+    let root = rig._root.path();
+    let id = update_runs::next_id(None, chrono::Utc::now()).unwrap();
+    std::fs::create_dir(update_runs::folder(root)).unwrap();
+    let first = json!({"type":"start", "at_ms": now, "plan_digest":PLAN,
+        "run_id":id,"by":a.fingerprint,"issued_at_ms":now.to_string()});
+    std::fs::write(update_runs::file(root, &id), format!("{first}\n")).unwrap();
+    for (op, pointer) in [
+        ("computer.read", "/updates/apply"),
+        ("updates.status", "/apply"),
+    ] {
+        let response = rig.call(json!({"op":op})).await.unwrap();
+        let apply = response.pointer(pointer).unwrap();
+        assert_eq!(apply["run_id"], id);
+        assert!(apply.get("by").is_none());
+        assert!(apply.get("issued_at_ms").is_none());
+    }
+}
+
+#[tokio::test]
+async fn update_consent_failed_intent_no_longer_attributes_a_matching_journal() {
+    let (rig, a, _) = rig().await;
+    let now = crate::clock::wall_now_ms();
+    rig.call(json!(a.accept(COMPUTER, PLAN, now)))
+        .await
+        .unwrap();
+    let path = rig.handler.consent_path().unwrap();
+    let mut record = Record::read_only(&path).unwrap();
+    let device = record.device_mut(&a.fingerprint).unwrap();
+    let id = update_runs::next_id(None, chrono::Utc::now()).unwrap();
+    let approval = device.kept.as_mut().unwrap();
+    approval.run_id = Some(id.clone());
+    device.pending = Some(Started {
+        run_id: id.clone(),
+        approval: approval.clone(),
+    });
+    assert!(record.end_launch(&a.fingerprint, &id, false));
+    record.save(&path).unwrap();
+    let mut run =
+        json!({"run_id":id,"by":a.fingerprint,"plan_digest":PLAN,"issued_at_ms":now.to_string()});
+    attribute_run(Some(&path), &mut run);
+    assert!(run.get("by").is_none());
+    assert!(run.get("issued_at_ms").is_none());
+}
+
+#[tokio::test]
+async fn update_consent_refuses_genuine_signatures_for_settings_and_presence() {
+    use cortexkit_approval_statement::{presence, settings};
+    let (rig, a, _) = rig().await;
+    let now = crate::clock::wall_now_ms();
+    let changed_settings = settings::Statement {
+        computer: COMPUTER.into(),
+        signer: settings::Signer::Paired {
+            device_fingerprint: a.fingerprint.clone(),
+            pairing_id: PAIRING.into(),
+        },
+        elicitation_id: "el_sample".into(),
+        round: 0,
+        base_revision: "1".into(),
+        plan_digest: format!("sha256:{PLAN}"),
+        approved: true,
+        issued_at_ms: now,
+    }
+    .to_bytes();
+    let verify_its_you = presence::Asked {
+        question: presence::Question::Device {
+            summary_sha256: &format!("sha256:{PLAN}"),
+        },
+        computer: COMPUTER,
+        device_fingerprint: &a.fingerprint,
+        pairing_id: PAIRING,
+        request_id: "00000000000000000000000000000010",
+        expires_at_ms: now + 60_000,
+    }
+    .statement(presence::Answer::Approve);
+    for statement in [changed_settings, verify_its_you] {
+        assert_eq!(
+            rig.call(json!(a.sign(PLAN, &statement))).await,
+            Err(BAD_APPROVAL.0.into())
+        );
+    }
 }
 
 #[tokio::test]
@@ -241,45 +565,71 @@ async fn update_consent_cannot_open_an_enforced_approval_policy() {
     let read = rig.call(json!({"op":"computer.read"})).await.unwrap();
     assert_eq!(read["update_from_here"]["code"], "asks_there");
     assert_eq!(rig.call(a.start(PLAN)).await, Err("asks_there".into()));
-    // Accept retries aren't new approvals, even after the policy has changed.
-    assert_eq!(rig.call(request).await.unwrap()["accepted"], true);
+    assert_eq!(rig.call(request).await, Err("asks_there".into()));
     let later = json!(a.accept(COMPUTER, PLAN, crate::clock::wall_now_ms() + 1));
     assert_eq!(rig.call(later).await, Err("asks_there".into()));
 }
 
 #[tokio::test]
+async fn update_consent_computer_read_refuses_when_settings_are_unavailable() {
+    let (mut rig, _, _) = rig().await;
+    rig.handler.config_runtime = None;
+    let read = rig.call(json!({"op":"computer.read"})).await.unwrap();
+    assert_eq!(read["update_from_here"]["code"], "asks_there");
+}
+
+#[tokio::test]
 async fn update_consent_intent_can_be_replied_to_concurrently_after_worker_records_it() {
-    let (rig, a, _) = rig().await;
+    let (rig, a, b) = rig().await;
     let now = crate::clock::wall_now_ms();
     rig.call(json!(a.accept(COMPUTER, PLAN, now)))
         .await
         .unwrap();
     let path = rig.handler.consent_path().unwrap();
-    let id = "20270101T001000Z-0010";
-    let mut kept = Kept::read(&path).unwrap().unwrap();
-    kept.run_id = Some(id.into());
-    kept.save(&path).unwrap();
+    rig.call(json!(b.accept(COMPUTER, PLAN, now)))
+        .await
+        .unwrap();
+    let id = update_runs::next_id(None, chrono::Utc::now()).unwrap();
+    let mut record = Record::read_only(&path).unwrap();
+    let device = record.device_mut(&a.fingerprint).unwrap();
+    let kept = device.kept.as_mut().unwrap();
+    kept.run_id = Some(id.clone());
+    device.pending = Some(Started {
+        run_id: id.clone(),
+        approval: kept.clone(),
+    });
+    record.save(&path).unwrap();
     // The intent is the only service-side write. Its detached worker records
     // the run before the service has had a chance to send the answer.
     let root = rig._root.path();
     std::fs::create_dir(update_runs::folder(root)).unwrap();
     let first = json!({"type":"start", "at_ms": now, "plan_digest":PLAN,
         "run_id":id,"by":a.fingerprint,"issued_at_ms":now.to_string()});
-    let last =
-        json!({"type":"end", "at_ms":now + 1, "exit_code":0, "upgrade":{"result":"updated"}});
-    std::fs::write(update_runs::file(root, id), format!("{first}\n{last}\n")).unwrap();
-    report(&rig, CHANGED, true).await;
+    let path_run = update_runs::file(root, &id);
+    let mut writer = std::fs::File::create(path_run).unwrap();
+    subc_os::hold_readable_lock(&writer).unwrap();
+    use std::io::Write as _;
+    writeln!(writer, "{first}").unwrap();
+    let view = rig.call(json!({"op":"computer.read"})).await.unwrap();
+    assert!(view["update_from_here"].get("approvals").is_none());
+    assert_eq!(view["updates"]["apply"]["state"], "running");
+    let error = json!({"type":"error", "at_ms":now + 1, "code":"plan_stale", "sentence":"Read the plan again."});
+    let last = json!({"type":"end", "at_ms":now + 1, "exit_code":2, "upgrade":{"result":"nothing_changed"}});
+    writeln!(writer, "{error}\n{last}").unwrap();
+    drop(writer);
     let (first, second) = tokio::join!(rig.call(a.start(PLAN)), rig.call(a.start(PLAN)));
     let expected = json!({"op":START_OP,"plan_digest":PLAN,"run_id":id});
     assert_eq!(first.unwrap(), expected);
     assert_eq!(second.unwrap(), expected);
+    assert_eq!(rig.call(b.start(PLAN)).await, Err(NOT_ACCEPTED.0.into()));
     assert_eq!(update_runs::ids(root).unwrap(), [id]);
     let apply = &rig.call(json!({"op":"computer.read"})).await.unwrap()["updates"]["apply"];
+    assert_eq!(apply["state"], "failed");
     assert_eq!(apply["by"], a.fingerprint);
     assert_eq!(apply["issued_at_ms"], now.to_string());
     assert!(
         rig.call(json!({"op":"computer.read"})).await.unwrap()["update_from_here"]
-            .get("accepted")
+            .get("approvals")
             .is_none()
     );
 }
@@ -296,17 +646,20 @@ fn update_consent_vectors() {
     let examples = json!({
         "accept": {"request":device.accept(COMPUTER, PLAN, SAMPLE_MS),"reply":reply(ACCEPT_OP,accepted.clone())},
         "start": {"request":device.start(PLAN),"reply":reply(START_OP,started)},
-        "withdraw": {"request":WithdrawRequest::new(&device.fingerprint, PLAN),"reply":reply(WITHDRAW_OP,json!(WithdrawReply::default()))},
+        "withdraw": {"request":WithdrawRequest::new(&device.fingerprint, PLAN),"reply":reply(WITHDRAW_OP,json!(WithdrawReply::new(true)))},
+        "withdrawn_before_it_arrived": {
+            "request":WithdrawRequest::new(&device.fingerprint, PLAN).with_issued_at_ms(SAMPLE_MS.to_string()),
+            "reply":reply(WITHDRAW_OP,json!(WithdrawReply::new(true))), "delayed_accept":refusal(EXPIRED)
+        },
+        "nothing_to_withdraw": {"request":WithdrawRequest::new(&device.fingerprint, PLAN),"reply":reply(WITHDRAW_OP,json!(WithdrawReply::new(false)))},
         "refusals":{
             "not_detached":refusal(NOT_DETACHED), "not_an_approver":refusal(NOT_APPROVER),
             "bad_approval":refusal(BAD_APPROVAL), "approval_expired":refusal(EXPIRED),
             "clocks_differ":refusal(CLOCKS),
             "not_accepted":refusal(NOT_ACCEPTED), "plan_stale":refusal(STALE),
         },
-        // The same statement again after the plan has changed: accepted as before, but
-        // it can't be started. `update_consent_replay_precedes_freshness…` runs it.
         "after_the_plan_changed":{
-            "accept":reply(ACCEPT_OP,accepted.clone()), "start":refusal(STALE),
+            "accept":refusal(STALE), "start":refusal(STALE),
         },
         "approval_key":device.key(), "computer":COMPUTER,
     });

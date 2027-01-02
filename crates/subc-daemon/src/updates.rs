@@ -42,7 +42,8 @@ pub(crate) struct Updates {
     install: OnceLock<PathBuf>,
     connection_file: OnceLock<PathBuf>,
     consent_record: OnceLock<PathBuf>,
-    pub(crate) consent_lock: tokio::sync::Mutex<()>,
+    /// Take this before the configuration store lock when changing update consent or its keys.
+    pub(crate) consent_lock: Arc<tokio::sync::Mutex<()>>,
     restore_cleanup: OnceLock<Arc<crate::restore::UndoCleanup>>,
     /// CortexKit's signing keys come from the same server as the releases, so
     /// each check asks for a newer list of them, too.
@@ -116,7 +117,7 @@ impl Updates {
             install: OnceLock::new(),
             connection_file: OnceLock::new(),
             consent_record: OnceLock::new(),
-            consent_lock: tokio::sync::Mutex::new(()),
+            consent_lock: Arc::new(tokio::sync::Mutex::new(())),
             restore_cleanup: OnceLock::new(),
             key_list: OnceLock::new(),
         })
@@ -139,31 +140,65 @@ impl Updates {
         let _ = self.consent_record.set(path);
     }
 
+    pub(crate) fn consent_record(&self) -> Option<&Path> {
+        self.consent_record.get().map(PathBuf::as_path)
+    }
+
     async fn publish_check(
         &self,
-        report: UpgradeCheckReport,
+        mut report: UpgradeCheckReport,
         ended: Instant,
     ) -> Arc<UpdatesStatus> {
         // A different plan must invalidate a kept approval before it becomes
         // visible, even when no device reads the report before the plan changes again.
         let _consent = self.consent_lock.lock().await;
-        if let Some(path) = self
-            .consent_record
-            .get()
-            .filter(|_| report.index.state == subc_control::UpgradeCheckIndexState::Ok)
-        {
-            let path = path.clone();
-            let plan = report.plan_digest.clone();
+        let path = self.consent_record.get().cloned();
+        let install = self.install.get().cloned();
+        let plan = report.plan_digest.clone();
+        let valid_plan = report.index.state == subc_control::UpgradeCheckIndexState::Ok;
+        let mut apply = report.apply_value().cloned();
+        if path.is_some() || apply.is_some() {
             let result = tokio::task::spawn_blocking(move || {
-                crate::control::update_consent::invalidate_plan(&path, plan.as_deref())
+                // An older ck can report a journal with an impossible or
+                // far-future date. Use the newest valid journal instead.
+                if apply.as_ref().is_some_and(|run| {
+                    run["run_id"]
+                        .as_str()
+                        .is_some_and(|id| !update_runs::is_visible_id(id))
+                }) {
+                    apply = install.as_deref().and_then(|install| {
+                        update_runs::newest_status_value(install).ok().flatten()
+                    });
+                }
+                if let Some(run) = &mut apply {
+                    crate::control::update_consent::attribute_run(path.as_deref(), run);
+                }
+                let result = path
+                    .filter(|_| valid_plan)
+                    .map(|path| {
+                        crate::control::update_consent::invalidate_plan(
+                            &path,
+                            plan.as_deref(),
+                            apply.as_ref(),
+                            install.as_deref(),
+                        )
+                    })
+                    .transpose();
+                (apply, result)
             })
             .await;
-            if !matches!(result, Ok(Ok(()))) {
-                warn!(
-                    ?result,
-                    "could not retire an update approval for an earlier plan"
-                );
-            }
+            let apply = match result {
+                Ok((apply, Ok(_))) => apply,
+                Ok((apply, Err(error))) => {
+                    warn!(?error, "could not retire an outdated update approval");
+                    apply
+                }
+                Err(error) => {
+                    warn!(%error, "could not inspect the last update approval");
+                    None
+                }
+            };
+            report.set_apply(apply);
         }
         let mut state = self.state.lock().unwrap();
         state.phase = Phase::Idle { ended };
@@ -235,8 +270,9 @@ impl Updates {
     pub(crate) async fn status_with_current_run(&self, refresh: bool) -> UpdatesStatusReply {
         let mut reply = self.status(refresh);
         if let Some(install) = self.install.get().cloned() {
+            let consent = self.consent_record.get().cloned();
             let run = match tokio::task::spawn_blocking(move || {
-                update_runs::newest_status_value(&install)
+                attributed_run(&install, consent.as_deref())
             })
             .await
             {
@@ -246,6 +282,8 @@ impl Updates {
                     let mut run = reply.status.apply.take();
                     if let Some(fields) = run.as_mut().and_then(serde_json::Value::as_object_mut) {
                         fields.insert("can_stop".into(), false.into());
+                        fields.remove("by");
+                        fields.remove("issued_at_ms");
                     }
                     run
                 }
@@ -469,11 +507,12 @@ impl Updates {
         let Some(install) = self.install.get().cloned() else {
             return;
         };
+        let consent = self.consent_record.get().cloned();
         let read = tokio::task::spawn_blocking(move || {
             Ok::<_, String>((
                 waiting_app::find(&install)?,
                 waiting_app::last_result(&install)?,
-                update_runs::newest_status_value(&install)?,
+                attributed_run(&install, consent.as_deref())?,
             ))
         })
         .await
@@ -512,6 +551,17 @@ impl Updates {
         };
         save_report(status, report_file).await;
     }
+}
+
+fn attributed_run(
+    install: &Path,
+    consent: Option<&Path>,
+) -> Result<Option<serde_json::Value>, String> {
+    let mut run = update_runs::newest_status_value(install)?;
+    if let Some(run) = &mut run {
+        crate::control::update_consent::attribute_run(consent, run);
+    }
+    Ok(run)
 }
 
 fn has_finishable_work(report: &UpgradeCheckReport) -> bool {

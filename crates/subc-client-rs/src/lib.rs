@@ -793,6 +793,7 @@ struct ModuleHandleShared {
     supports_operator_review: bool,
     supports_operator_review_ready: bool,
     supports_approver_keys: bool,
+    supports_update_consent: bool,
     supports_approver_read: bool,
     supports_fleet_deliver: bool,
     supports_edit_note: bool,
@@ -958,6 +959,10 @@ impl ModuleHandleShared {
                 .subc_ops
                 .iter()
                 .any(|op| op == subc_protocol::approver::TAKE_OVER_OP),
+            supports_update_consent: ack
+                .subc_capabilities
+                .iter()
+                .any(|op| op == subc_protocol::update_consent::CONSENT_V1),
             supports_approver_read: ack
                 .subc_ops
                 .iter()

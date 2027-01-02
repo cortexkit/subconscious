@@ -204,6 +204,9 @@ fn earlier_step(refusal: &str, phase: &str, run: &str) -> Answer {
 fn restore_key(args: &[OsString]) -> i32 {
     use std::io::Read as _;
 
+    if let Ok(case) = fs::read_to_string(root().join("fixture/app-key-case")) {
+        return app_key(args, &case);
+    }
     const WORDS: &str = include_str!("restore-words.txt");
     let args: Vec<_> = args.iter().map(|arg| arg.to_str().unwrap()).collect();
     if !matches!(
@@ -242,6 +245,67 @@ fn restore_key(args: &[OsString]) -> i32 {
         println!(r#"{{"result":"refused","code":"recovery_key_wrong"}}"#);
         1
     }
+}
+
+fn app_key(args: &[OsString], name: &str) -> i32 {
+    use std::io::Read as _;
+
+    let vectors: Value = serde_json::from_str(include_str!(
+        "../../../../vectors/ck-restore-key-v1/answers.json"
+    ))
+    .unwrap();
+    let case = vectors["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["case"] == name)
+        .unwrap();
+    let mut calls = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(root().join("fixture/app-key-calls"))
+        .unwrap();
+    writeln!(calls, "{name}").unwrap();
+    let words = vectors["words"].as_str().unwrap();
+    let helper = &case["helper"];
+    let expected = helper["args"].as_array().unwrap();
+    if !args
+        .iter()
+        .map(|arg| arg.to_str())
+        .eq(expected.iter().map(Value::as_str))
+        || std::env::var("FIXTURE_VAULT_ENV").as_deref() != Ok("from the service settings")
+        || std::env::var_os("SUBC_CONNECTION_FILE").map(PathBuf::from)
+            != Some(root().join("run/subc-connection.json"))
+        || std::env::vars_os().any(|(name, value)| {
+            [name, value]
+                .iter()
+                .any(|text| text.to_string_lossy().contains("blornik"))
+        })
+    {
+        return 2;
+    }
+    let mut input = String::new();
+    std::io::stdin().read_to_string(&mut input).unwrap();
+    let expected_input = if expected[1] == "--skip" {
+        String::new()
+    } else {
+        format!("{words}\n")
+    };
+    if input != expected_input {
+        return 2;
+    }
+    eprint!("stand-in diagnostic: {input}");
+    match helper["reply"].as_str() {
+        Some("echo") => print!("{input}"),
+        Some("echo_id") => println!(
+            "{}",
+            json!({
+                "result": "refused", "code": "recovery_other_key", "needs_key_id": input,
+            })
+        ),
+        _ => println!("{}", helper["reply"]),
+    }
+    helper["exit"].as_i64().unwrap() as i32
 }
 
 /// What a module's own program does when `ck` calls it.

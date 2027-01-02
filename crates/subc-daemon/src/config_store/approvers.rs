@@ -99,6 +99,14 @@ fn new_id() -> Result<String, Refusal> {
 }
 
 impl Key {
+    /// Changes when a removed key is allowed again, even if its public key is unchanged.
+    pub(crate) fn approval_epoch(&self) -> (u64, Option<&str>) {
+        (
+            self.allowed_ms.unwrap_or(self.since_ms),
+            self.enrollment.as_deref(),
+        )
+    }
+
     pub(crate) fn parse(&self) -> Option<ApprovalKey> {
         let bytes = URL_SAFE_NO_PAD.decode(&self.public_key).ok()?;
         let parsed = ApprovalKey::parse(&bytes)?;
@@ -159,9 +167,10 @@ impl Key {
     }
 
     fn remove(&mut self, now_ms: u64) {
+        let since_ms = self.approval_epoch().0;
         self.state = ListedState::Waits;
         self.allowed_ms = None;
-        self.removed_ms.get_or_insert(now_ms);
+        self.removed_ms.get_or_insert(now_ms.max(since_ms));
     }
 
     fn listed_state(&self) -> ListedState {
@@ -564,6 +573,31 @@ impl ConfigStore {
                 )
             })
             .map_err(|_| approver::STORE_UNAVAILABLE)?;
+            if let Some(previous) = &previous {
+                let next = self.envelope.body.approvers.as_ref();
+                let computer_changed = next.is_none_or(|next| next.computer != previous.computer);
+                let removed: Vec<_> = previous
+                    .keys
+                    .iter()
+                    .filter_map(|(id, key)| {
+                        let active = |key: &Key| {
+                            key.kind.is_paired_device()
+                                && key.state == ListedState::Taken
+                                && key.removed_ms.is_none()
+                        };
+                        (active(key)
+                            && !next.and_then(|next| next.keys.get(id)).is_some_and(active))
+                        .then_some(id.as_str())
+                    })
+                    .collect();
+                if !removed.is_empty() {
+                    crate::control::update_consent::remove_approvals(
+                        &self.update_consent_file(),
+                        computer_changed,
+                        &removed,
+                    );
+                }
+            }
             audit_changes(
                 previous.as_ref(),
                 self.envelope.body.approvers.as_ref(),
@@ -592,7 +626,12 @@ impl ConfigStore {
                     .expect("entry matched");
                 key.state = ListedState::Taken;
                 key.origin = Origin::Question;
-                key.allowed_ms = Some(wall_time_ms());
+                key.allowed_ms = Some(
+                    wall_time_ms().max(
+                        key.removed_ms
+                            .map_or(0, |removed| removed.saturating_add(1)),
+                    ),
+                );
                 key.removed_ms = None;
             } else {
                 list.take_off(&waiting.fingerprint, wall_time_ms());

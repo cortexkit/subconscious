@@ -33,6 +33,9 @@ const BACKUP: &str = "backup-1";
 #[allow(dead_code)]
 mod recovery_terminal;
 
+#[path = "restore_run/app_keys.rs"]
+mod app_keys;
+
 /// The modules whose data is in the backup, in the order in which they come back.
 const PARTS: [&str; 4] = ["copier", "keeper", "mover", "talker"];
 /// Installed too, but the backup has nothing of it.

@@ -142,13 +142,22 @@ impl Client {
     /// The settings of the service that are in effect. `None` when they can't
     /// be read, for example because the settings file has a mistake.
     async fn daemon_settings(&mut self) -> Option<Value> {
+        self.daemon_settings_with_policy()
+            .await
+            .map(|(settings, _)| settings)
+    }
+
+    async fn daemon_settings_with_policy(&mut self) -> Option<(Value, Option<Value>)> {
         use subc_control::config::{ConfigControlRequest, ConfigControlResponse, ConfigThrough};
         let request = ConfigControlRequest::Show {
             module_id: "daemon".into(),
             project_id: None,
             through: Some(ConfigThrough::User),
         };
-        let reply = self.request(request, CONTROL_RESPONSE_TIMEOUT).await.ok()?;
+        let mut reply = self.request(request, CONTROL_RESPONSE_TIMEOUT).await.ok()?;
+        let policy = reply
+            .as_object_mut()?
+            .remove(subc_protocol::update_consent::MAY_UPDATE_FROM_ELSEWHERE);
         match serde_json::from_value::<ConfigControlResponse>(reply).ok()? {
             ConfigControlResponse::Show {
                 module_id,
@@ -156,7 +165,7 @@ impl Client {
                 effective,
                 file_error: None,
                 ..
-            } if module_id == "daemon" => Some(effective),
+            } if module_id == "daemon" => Some((effective, policy)),
             _ => None,
         }
     }
@@ -1204,16 +1213,61 @@ pub(super) fn confirms_module_control(connection: Option<&Path>) -> bool {
 /// A service-started worker needs a current answer, not the permissive
 /// fallback used to describe a plan when the service isn't running.
 pub(super) fn may_update_unattended(connection: Option<&Path>) -> Option<bool> {
-    let allows = service_setting(connection, "confirm_module_control").map(|asks| !asks)?;
-    let config =
-        subc_daemon::daemon_config::load(subc_daemon::daemon_config::default_config_path()).ok()?;
-    Some(
-        allows
-            && config.is_none_or(|config| {
-                config.privileged_operator_prompt
-                    == subc_daemon::daemon_config::PrivilegedOperatorPrompt::Log
-            }),
-    )
+    let owner = ModuleControl::new(connection, "ck upgrade").ok()?;
+    let (settings, policy) = owner.block(async {
+        let path = connection_file::discover(connection).ok()?.path;
+        Client::connect(&path)
+            .await
+            .ok()?
+            .daemon_settings_with_policy()
+            .await
+    })?;
+    remote_update_policy(&settings, policy.as_ref(), || {
+        let config =
+            subc_daemon::daemon_config::load(subc_daemon::daemon_config::default_config_path())
+                .ok()?;
+        Some(config.is_none_or(|config| {
+            config.privileged_operator_prompt
+                == subc_daemon::daemon_config::PrivilegedOperatorPrompt::Log
+        }))
+    })
+}
+
+fn remote_update_policy(
+    settings: &Value,
+    policy: Option<&Value>,
+    legacy_allows: impl FnOnce() -> Option<bool>,
+) -> Option<bool> {
+    if let Some(policy) = policy {
+        return policy.as_bool();
+    }
+    // The new ck can be installed before the service that reports its verdict.
+    let asks = settings["confirm_module_control"].as_bool()?;
+    let routine = settings["routine_actions"].as_str()?;
+    Some(!asks && matches!(routine, "no_prompt" | "app_only") && legacy_allows()?)
+}
+
+#[test]
+fn ck_upgrade_remote_policy_is_authoritative_and_legacy_checks_routine_actions() {
+    let mut settings =
+        serde_json::json!({"confirm_module_control": false, "routine_actions":"no_prompt"});
+    assert_eq!(
+        remote_update_policy(&settings, Some(&Value::Bool(false)), || panic!()),
+        Some(false)
+    );
+    assert_eq!(
+        remote_update_policy(&settings, None, || Some(true)),
+        Some(true)
+    );
+    assert_eq!(
+        remote_update_policy(&settings, None, || Some(false)),
+        Some(false)
+    );
+    settings["routine_actions"] = "prompt".into();
+    assert_eq!(
+        remote_update_policy(&settings, None, || Some(true)),
+        Some(false)
+    );
 }
 
 /// Why the service gave no answer to `config.program_check`.

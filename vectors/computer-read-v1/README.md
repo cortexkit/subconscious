@@ -7,6 +7,11 @@ The SDKs hand out only the portable object. The three watch frames show the
 initial reading, changed part status, and a running update. One state shows the
 end of an update after which a part is worse than before.
 
+`two_approvals_before_start` shows two usable approvals sorted by device
+fingerprint. `after_two_approvals_one_run_starts` shows that neither remains
+in the snapshot after the run begins; the run itself names the device that
+approved it and the signed time.
+
 `notes.json` shows a cached `computer.notes` reply with its own entries, another
 that only references that row, a bounded reply that keeps the latest note and
 marks older notes missing, and the unknown-part refusal.

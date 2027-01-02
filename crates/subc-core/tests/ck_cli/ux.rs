@@ -8,6 +8,17 @@ fn paths() -> impl Iterator<Item = &'static schema::CommandSpec> {
 }
 
 #[test]
+fn ck_ux_restore_help_matches_its_pin() {
+    let output = ck_command().args(["restore", "--help"]).output().unwrap();
+    assert_exit(&output, 0);
+    assert!(output.stderr.is_empty());
+    assert_eq!(
+        text(&output.stdout),
+        include_str!("../golden/ck-restore-help.txt")
+    );
+}
+
+#[test]
 fn ck_ux_every_path_has_its_own_offline_help() {
     let path = TempDir::new("ck-ux-empty-path");
     for spec in paths() {

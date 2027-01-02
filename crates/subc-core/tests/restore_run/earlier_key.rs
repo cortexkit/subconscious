@@ -84,6 +84,35 @@ async fn earlier_key_without_a_terminal_is_named_and_never_asked_for() {
     assert_eq!(rig.status().await.state, RestoreStatusState::Partial);
 }
 
+#[tokio::test]
+async fn restore_key_cli_accepts_an_answer_without_resuming_the_run() {
+    let (rig, run) = begin(WITH_ID, false).await;
+    let deadline = Instant::now() + LIMIT;
+    while rig.status().await.state == RestoreStatusState::Running {
+        assert!(
+            Instant::now() < deadline,
+            "the restore never paused for the key"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(rig.status().await.state, RestoreStatusState::Partial);
+
+    let output = app_keys::pipe(&rig, &["--without-key", "--run", &run], b"").await;
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(
+        output.stdout,
+        b"{\"schema\":\"ck.restore-key/v1\",\"result\":\"accepted\"}\n"
+    );
+    assert!(output.stderr.is_empty());
+    assert_eq!(
+        rig.recovery_log(),
+        ["check:needs_key", "earlier_skip:accepted"]
+    );
+    let status = rig.status().await;
+    assert_eq!(status.run, run);
+    assert_eq!(status.state, RestoreStatusState::Partial);
+}
+
 #[cfg(unix)]
 mod terminal {
     use super::*;

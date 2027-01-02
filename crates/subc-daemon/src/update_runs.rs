@@ -9,6 +9,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use chrono::{DateTime, NaiveDateTime, TimeDelta, Utc};
 use cortexkit_causes::Causes;
 use serde_json::Value;
 use subc_control::{UpdateProgress, UpdateRun, UpdateRunError, UpdateRunResult, UpdateRunState};
@@ -58,25 +59,34 @@ pub fn stop_file(root: &Path, id: &str) -> PathBuf {
 /// Whether `text` has the form `20261222T160000Z-4f9a`. Later runs have greater
 /// ids.
 pub fn is_run_id(text: &str) -> bool {
+    run_time(text).is_some()
+}
+
+pub(crate) fn is_visible_id(text: &str) -> bool {
+    run_time(text).is_some_and(|time| time <= Utc::now() + TimeDelta::days(1))
+}
+
+fn run_time(text: &str) -> Option<DateTime<Utc>> {
     let bytes = text.as_bytes();
-    bytes.len() == 21
+    let shaped = bytes.len() == 21
         && bytes.iter().enumerate().all(|(index, byte)| match index {
             8 => *byte == b'T',
             15 => *byte == b'Z',
             16 => *byte == b'-',
             17.. => matches!(byte, b'0'..=b'9' | b'a'..=b'f'),
             _ => byte.is_ascii_digit(),
-        })
+        });
+    let stamp = shaped.then(|| &text[..16])?;
+    let time = NaiveDateTime::parse_from_str(stamp, STAMP).ok()?.and_utc();
+    (time.timestamp_subsec_nanos() == 0).then_some(time)
 }
 
 /// Allocate an id that sorts after the latest run even if the wall clock moved back.
 pub fn next_id(newest: Option<&str>, now: chrono::DateTime<chrono::Utc>) -> Result<String, String> {
-    let newest = newest
-        .and_then(|id| id.split('-').next())
-        .and_then(|stamp| chrono::NaiveDateTime::parse_from_str(stamp, STAMP).ok());
+    let newest = newest.and_then(run_time);
     let mut time = now.naive_utc();
     if let Some(newest) = newest {
-        time = time.max(newest + chrono::TimeDelta::seconds(1));
+        time = time.max(newest.naive_utc() + TimeDelta::seconds(1));
     }
     let mut suffix = [0; 2];
     getrandom::getrandom(&mut suffix).map_err(|error| error.to_string())?;
@@ -89,22 +99,56 @@ pub fn next_id(newest: Option<&str>, now: chrono::DateTime<chrono::Utc>) -> Resu
 
 /// The ids of all run files, oldest first.
 pub fn ids(root: &Path) -> io::Result<Vec<String>> {
+    Ok(scan_ids(root, Utc::now())?.0)
+}
+
+/// Discard journals whose names cannot indicate a run that began on this computer.
+pub fn clean_invalid_ids(root: &Path) -> io::Result<()> {
+    for path in scan_ids(root, Utc::now())?.1 {
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_dir() => continue,
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        }
+        match fs::remove_file(&path) {
+            Ok(()) => {
+                let _ = fs::remove_file(path.with_extension("stop"));
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+fn scan_ids(root: &Path, now: DateTime<Utc>) -> io::Result<(Vec<String>, Vec<PathBuf>)> {
     let entries = match fs::read_dir(folder(root)) {
         Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Default::default()),
         Err(error) => return Err(error),
     };
     let mut ids = Vec::new();
+    let mut invalid = Vec::new();
+    let latest = now + TimeDelta::days(1);
     for entry in entries {
-        let name = entry?.file_name();
-        if let Some(id) = name.to_str().and_then(|name| name.strip_suffix(ENDING)) {
-            if is_run_id(id) {
-                ids.push(id.to_owned());
-            }
+        let entry = entry?;
+        let name = entry.file_name();
+        if !name.as_encoded_bytes().ends_with(ENDING.as_bytes()) {
+            continue;
+        }
+        if let Some(id) = name
+            .to_str()
+            .and_then(|name| name.strip_suffix(ENDING))
+            .filter(|id| run_time(id).is_some_and(|time| time <= latest))
+        {
+            ids.push(id.to_owned());
+        } else {
+            invalid.push(entry.path());
         }
     }
     ids.sort();
-    Ok(ids)
+    Ok((ids, invalid))
 }
 
 /// What a run file says.
@@ -139,18 +183,7 @@ pub fn open(root: &Path, id: &str) -> Result<Option<File>, String> {
 
 /// When the run `id` began, in Unix milliseconds, as its name says.
 fn began_ms(id: &str) -> Option<u64> {
-    let number = |range: std::ops::Range<usize>| id.get(range)?.parse::<i64>().ok();
-    let (year, month, day) = (number(0..4)?, number(4..6)?, number(6..8)?);
-    let (hour, minute, second) = (number(9..11)?, number(11..13)?, number(13..15)?);
-    // Days since 1970 in a calendar whose years begin in March, so that the day
-    // that some years add is the last one.
-    let shifted = (month + 9) % 12;
-    let year = year - i64::from(month < 3);
-    let days = year * 365 + year / 4 - year / 100 + year / 400 + (shifted * 306 + 5) / 10 + day
-        - 1
-        - 719_468;
-    let seconds = ((days * 24 + hour) * 60 + minute) * 60 + second;
-    u64::try_from(seconds).ok()?.checked_mul(1000)
+    u64::try_from(run_time(id)?.timestamp_millis()).ok()
 }
 
 /// Read the run `id`. `None` means that there is no such run. A run whose writer
@@ -413,6 +446,24 @@ mod tests {
     use std::io::Write as _;
 
     const ID: &str = "20261222T160000Z-4f9a";
+
+    #[test]
+    fn update_runs_ignore_and_clean_impossible_dates_and_distant_future() {
+        let scratch = cortexkit_test_support::ScratchDir::new("bad-run-names");
+        let root = scratch.path();
+        fs::create_dir(folder(root)).unwrap();
+        let id = next_id(None, Utc::now()).unwrap();
+        let future = next_id(None, Utc::now() + TimeDelta::days(2)).unwrap();
+        let impossible = "99991355T250000Z-0000";
+        for id in [&id, &future, impossible] {
+            fs::write(file(root, id), b"").unwrap();
+        }
+        assert_eq!(newest(root).unwrap().unwrap().run.run_id, id);
+        clean_invalid_ids(root).unwrap();
+        assert!(file(root, &id).exists());
+        assert!(!file(root, &future).exists());
+        assert!(!file(root, impossible).exists());
+    }
 
     fn lines(lines: &[Value]) -> Vec<u8> {
         lines

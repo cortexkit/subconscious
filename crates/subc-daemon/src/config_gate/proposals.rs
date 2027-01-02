@@ -28,6 +28,11 @@ pub(crate) struct Proposal {
 }
 
 impl Proposal {
+    /// The plan only describes changes that are in the files already.
+    pub(crate) fn waits_already(&self) -> bool {
+        self.users.is_empty() && self.workspaces.is_empty()
+    }
+
     fn paths(&self) -> impl Iterator<Item = PathBuf> + '_ {
         self.users.iter().chain(&self.captured).cloned().chain(
             self.workspaces

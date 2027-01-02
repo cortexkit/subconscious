@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.52.55
+
+- Add `supports_update_consent` and `updates_withdraw_at`. Update approval operations require the connected service to advertise `update-consent/v1`.
+
 ## 0.52.54
 
 - Connected Devices can send, start and withdraw signed update approvals over its module connection.

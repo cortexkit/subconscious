@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.52.45
+
+- `computer.read` no longer sends the legacy `accepted` member. The public Rust field is unchanged; read `approvals` from the JSON for current services.
+
 ## 0.52.44
 
 - A restore to-do row can carry the part's own instructions for what to do next.

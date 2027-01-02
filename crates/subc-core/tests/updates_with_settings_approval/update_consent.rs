@@ -141,8 +141,8 @@ async fn an_update_started_by_a_paired_device_installs_and_records_the_approval(
     // the intent and before handing it to the worker.
     let path = rig.data().join("config-store/update-consent.json");
     let mut kept: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    let reserved = "20270101T174000Z-a001";
-    kept["run_id"] = json!(reserved);
+    let reserved = subc_daemon::update_runs::next_id(None, chrono::Utc::now()).unwrap();
+    kept["devices"][&fingerprint]["kept"]["run_id"] = json!(reserved);
     fs::write(path, serde_json::to_vec(&kept).unwrap()).unwrap();
     restart_service(&rig).await;
     assert_eq!(ready_plan(&rig).await, plan);

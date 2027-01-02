@@ -1,5 +1,7 @@
 # Changelog
 
+## 0.25.84
+
 ## 0.25.83
 
 - `ck upgrade` records which parts were healthy before the update so the service can spot failures that show up later.

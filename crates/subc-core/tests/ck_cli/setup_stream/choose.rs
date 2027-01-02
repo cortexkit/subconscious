@@ -478,6 +478,23 @@ fn setup_wernicke_installs_chat_bots_and_its_missing_requirement() {
 
 #[cfg(unix)]
 #[test]
+fn a_first_bare_setup_plans_the_needs_of_chat_bots_but_not_chat_bots() {
+    let fixture = SetupFixture::fresh("setup-without-chat-bots");
+    let index = chat_bots_index(&fixture);
+    let plan = |args: &[&str]| {
+        let output = fixture.command(&index, args).output().unwrap();
+        assert_exit(&output, 0);
+        text(&output.stdout)
+    };
+    let bare = plan(&["setup", "--dry-run", "--verbose"]);
+    assert!(bare.contains("Agent Coordination"), "{bare}");
+    assert!(!bare.contains("ck-wernicke"), "{bare}");
+    let asked = plan(&["setup", "wernicke", "--dry-run", "--verbose"]);
+    assert!(asked.contains("ck-wernicke"), "{asked}");
+}
+
+#[cfg(unix)]
+#[test]
 fn setup_stream_only_announces_chat_bots_when_new_and_running() {
     for running in [true, false] {
         let fixture = installed("choose-chat-bots-ready");

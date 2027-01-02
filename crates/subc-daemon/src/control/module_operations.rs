@@ -321,16 +321,16 @@ impl ControlHandler {
             hello_value,
             resume,
         )?;
-        // The attempt above closes the channel of a refused launch at once, and
-        // nothing that this function returns reaches the log or the module then.
+        // The attempt above closes the channel of a refused launch at once. What
+        // this function returns then usually reaches neither the log nor the
+        // module, and a second copy can't reach it either.
         if let (true, Some(module_id), Some(sink)) = (wait_for_gate, module_id, sink) {
             if replies
                 .iter()
                 .any(|reply| reply.header.ty == FrameType::Error)
             {
                 log_hello_refusals(Some(&module_id), connection_id.get(), &replies);
-                send_before_close(&sink, replies);
-                return Ok(Vec::new());
+                send_before_close(&sink, &replies);
             }
         }
         Ok(replies)
@@ -2726,12 +2726,12 @@ struct HelloAuthority {
 /// Write the refusals to the module before its channel is closed. The caller is
 /// on a blocking thread, and a module that reads nothing holds it up for a
 /// second at most.
-fn send_before_close(sink: &crate::FrameSink, refusals: Vec<Frame>) {
+fn send_before_close(sink: &crate::FrameSink, refusals: &[Frame]) {
     let until = std::time::Instant::now() + std::time::Duration::from_secs(1);
     for refusal in refusals {
         let (written, mut done) = tokio::sync::oneshot::channel();
         let sent = sink.try_send_with_flush(
-            refusal,
+            refusal.clone(),
             written,
             #[cfg(all(
                 feature = "test-support",

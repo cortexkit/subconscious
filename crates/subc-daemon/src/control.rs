@@ -1378,6 +1378,9 @@ impl ControlHandler {
                 let dispatcher = tracing::dispatcher::get_default(|dispatcher| dispatcher.clone());
                 let span = tracing::Span::current();
                 let hello_binding = claim_binding.clone();
+                // The refusal of a launch's own channel is logged before the
+                // channel closes, because nobody may be left to do it here.
+                let logged = channel_spawn.is_some();
                 let replies = tokio::task::spawn_blocking(move || {
                     tracing::dispatcher::with_default(&dispatcher, || {
                         span.in_scope(|| {
@@ -1394,7 +1397,9 @@ impl ControlHandler {
                 })
                 .await
                 .map_err(|error| RouterError::backend(0, correlation, error.to_string()))??;
-                log_hello_refusals(hello_module.as_deref(), connection.get(), &replies);
+                if !logged {
+                    log_hello_refusals(hello_module.as_deref(), connection.get(), &replies);
+                }
                 #[cfg(test)]
                 if prefix_attempt.is_some() {
                     self.claims.pause_prefix_commit_for_test(false).await;

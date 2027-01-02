@@ -1,17 +1,64 @@
 @import 'tailwindcss';
 @import 'fumadocs-ui/css/neutral.css';
 @import 'fumadocs-ui/css/preset.css';
+@import './look.css';
 
-html {
-  color-scheme: light;
-  scrollbar-gutter: stable;
+/* Fumadocs' names for the shared look. Both looks are in look.css, so these hold for both. */
+:root, .dark {
+  --color-fd-background: var(--ground); --color-fd-foreground: var(--ink);
+  --color-fd-muted: var(--hollow); --color-fd-muted-foreground: var(--soft);
+  --color-fd-popover: var(--front); --color-fd-popover-foreground: var(--ink);
+  --color-fd-card: var(--field); --color-fd-card-foreground: var(--ink);
+  --color-fd-secondary: var(--front); --color-fd-secondary-foreground: var(--ink);
+  --color-fd-accent: var(--pane); --color-fd-accent-foreground: var(--ink);
+  --color-fd-primary: var(--ink); --color-fd-primary-foreground: var(--on-ink);
+  --color-fd-border: var(--line); --color-fd-ring: var(--focus); --color-fd-overlay: rgba(0, 0, 0, .25);
 }
+.dark #nd-sidebar { --color-fd-muted: var(--hollow); --color-fd-secondary: var(--front); --color-fd-muted-foreground: var(--soft); }
 
-body {
-  font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-}
+html { scrollbar-gutter: stable; }
+body { font-family: var(--font-host), system-ui, -apple-system, 'Segoe UI', sans-serif; letter-spacing: -.005em; background: var(--ground); }
+html > body[data-scroll-locked] { margin-right: 0px !important; --removed-body-scroll-bar-size: 0px !important; }
+#nd-notebook-layout, #nd-docs-layout { --fd-layout-width: 1400px; }
 
-html > body[data-scroll-locked] {
-  margin-right: 0px !important;
-  --removed-body-scroll-bar-size: 0px !important;
-}
+/* The header: name, search, switch, and under them the five parts as tabs on a line. */
+#nd-subnav { background: color-mix(in srgb, var(--ground) 86%, transparent) !important; }
+#nd-subnav [data-header-body] { border: 0; }
+#nd-subnav [data-header-tabs] { gap: 30px; border-color: var(--line); }
+#nd-subnav [data-header-tabs] a { height: 100%; padding-bottom: 0; border: 0; color: var(--soft); font-size: 16px; font-weight: 500; letter-spacing: -.015em; }
+#nd-subnav [data-header-tabs] a:hover { color: var(--ink); }
+#nd-subnav [data-header-tabs] a.border-fd-primary { color: var(--ink); box-shadow: inset 0 -2.5px 0 var(--ink); }
+[data-search-full] { border: 0; background: var(--front); box-shadow: inset 0 0 0 1px var(--edge), 0 1px 2px var(--near); color: var(--soft); }
+[data-search-full] kbd { border: 0; background: var(--field); font-family: inherit; }
+[data-theme-toggle] { padding: 3px; border: 0; background: var(--hollow); box-shadow: inset 0 1px 2px var(--dent); }
+
+/* The list of pages lies on the ground. Only the open page has a field. */
+#nd-sidebar { border: 0; background: transparent; }
+:is(#nd-sidebar, #nd-sidebar-mobile) a[data-active='true'] { background: var(--raised); box-shadow: 0 1px 2px var(--near); color: var(--ink); font-weight: 500; }
+:is(#nd-sidebar, #nd-sidebar-mobile) a[data-active='true']::before { display: none; }
+#nd-sidebar-mobile { border: 0; background: var(--ground); box-shadow: -20px 0 50px -20px rgba(0, 0, 0, .4); }
+
+/* The text lies on a card. */
+/* A setting's address is one long word. It breaks instead of widening the page on a phone. */
+.article { padding: 30px 34px 36px; overflow-wrap: anywhere; }
+.article :where(h2, h3, h4) > a { min-width: 0; }
+.article > :first-child { margin-top: 0; }
+.article :where(h2, h3, h4) { font-weight: 500; letter-spacing: -.025em; }
+.article :where(strong) { font-weight: 600; }
+.article :where(:not(pre) > code) { padding: 2px 5px; border: 0; border-radius: 6px; background: var(--field); letter-spacing: 0; }
+.article figure.shiki { border: 0; border-radius: 14px; background: var(--field); box-shadow: none; }
+.article :where(a) { text-decoration-color: var(--under); text-underline-offset: 4px; }
+.notice { padding: 12px 18px; color: var(--text); font-size: 15px; }
+@media (max-width: 767px) { .article { padding: 22px 20px 26px; } }
+/* The system's look comes first, as on the Catalog's website. */
+[data-theme-toggle] { gap: 2px; }
+[data-theme-toggle] > :last-child { order: -1; }
+[data-theme-toggle] > * { width: 32px; height: 32px; padding: 7.5px; color: var(--soft); }
+[data-theme-toggle] > .bg-fd-accent { background: var(--raised); color: var(--ink); box-shadow: 0 1px 2px var(--near); }
+
+/* The way to the page before and after. */
+#nd-page .\@container > a { border: 0; border-radius: 18px; background: var(--pane); box-shadow: inset 0 0 0 1px var(--edge), 0 1px 2px var(--near); }
+#nd-page .\@container > a:hover { background: var(--raised); }
+
+/* The search window. */
+[role='dialog'].bg-fd-popover, [role='dialog'] .bg-fd-popover { border: 0; border-radius: 22px; box-shadow: inset 0 0 0 1px var(--edge), 0 24px 60px -20px rgba(0, 0, 0, .45); }

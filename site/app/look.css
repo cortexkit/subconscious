@@ -1,0 +1,47 @@
+/*
+ * The look that CortexKit's websites share: colours, lights, shadows and a few shapes, by day and at night.
+ *
+ * This file knows nothing about the program that builds the site. Another site takes it as it is, loads the font
+ * "Host Grotesk" (host-grotesk.woff2, SIL Open Font License) and maps its own names onto these, as global.css does.
+ * The dark look applies under `.dark` or `[data-theme="dark"]`.
+ */
+:root {
+  color-scheme: light;
+  --ink: #171513; --text: #3b3633; --soft: #5f5957; --gray: #6a6461;
+  --ground: #ebe7e4; --hollow: #e3deda; --field: #f1eeec; --front: #fbfaf9; --raised: #fff;
+  --pane: rgba(255, 255, 255, .58); /* lets the ground through */
+  --edge: #fff; /* the one light pixel around a card */
+  --line: #d8d2cd; --under: #a49c97; --on-ink: #fff; --press: #3a3532; --focus: #7855ee;
+  --green: rgba(203, 234, 155, .4); --violet: rgba(207, 192, 246, .45);
+  /* Every shadow is this warm brown by day. At night only black still shows. */
+  --near: rgba(74, 56, 44, .06); --far: rgba(74, 56, 44, .17); --dent: rgba(74, 56, 44, .14);
+  --piece-1: #212048; --piece-2: #7855ee; --piece-3: #f63755; --piece-4: #b540b2; --piece-5: #4540bc;
+}
+.dark, [data-theme="dark"] {
+  color-scheme: dark;
+  --ink: #f4f0ec; --text: #d8d1cb; --soft: #aaa29b; --gray: #a19992;
+  --ground: #1a1816; --hollow: #131110; --field: #34302c; --front: #272421; --raised: #332f2b;
+  --pane: rgba(255, 246, 236, .055);
+  --edge: rgba(255, 246, 236, .09); /* full white would be a drawn line at night */
+  --line: #3a3632; --under: #6f6862; --on-ink: #171513; --press: #fff; --focus: #a48cff;
+  --green: rgba(143, 179, 92, .13); --violet: rgba(127, 111, 196, .2);
+  --near: rgba(0, 0, 0, .3); --far: rgba(0, 0, 0, .55); --dent: rgba(0, 0, 0, .6);
+  --piece-1: #5450d8; --piece-2: #a78fff; --piece-3: #ff4d69; --piece-4: #d160ce; --piece-5: #7f9bff;
+}
+.piece-1 { fill: var(--piece-1); } .piece-2 { fill: var(--piece-2); } .piece-3 { fill: var(--piece-3); } .piece-4 { fill: var(--piece-4); } .piece-5 { fill: var(--piece-5); }
+
+/* The ground stays still while the page scrolls: warm paper with one violet and one green piece of light. */
+.look-ground::before { content: ""; position: fixed; inset: 0; z-index: -1; background:
+  radial-gradient(40vw 56vh at 108% 62%, var(--green), transparent),
+  radial-gradient(44vw 62vh at -6% 96%, var(--violet), transparent), var(--ground); }
+
+/* A title has two halves: where the page belongs, light and gray, and what it is about. */
+.look-title, .look-place { font-size: clamp(32px, 4.6vw, 46px); line-height: 1.08; letter-spacing: -.042em; overflow-wrap: anywhere; }
+.look-title { color: var(--ink); font-weight: 500; }
+.look-place { color: var(--gray); font-weight: 300; }
+.look-lede { max-width: 36em; color: var(--text); font-size: 18px; line-height: 1.5; }
+
+/* A card has no line around it: its border is light, one pixel, and it lies on a soft shadow. */
+.look-card { border-radius: 22px; background: var(--front); box-shadow: inset 0 0 0 1px var(--edge), 0 1px 2px var(--near), 0 10px 24px -18px var(--far); }
+.look-pane { border-radius: 18px; background: var(--pane); box-shadow: inset 0 0 0 1px var(--edge), 0 1px 2px var(--near); }
+.look-hollow { border-radius: 16px; background: var(--hollow); box-shadow: inset 0 1px 3px var(--dent), 0 1px 0 var(--edge); }

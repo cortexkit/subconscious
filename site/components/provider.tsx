@@ -5,7 +5,7 @@ import { type ReactNode } from 'react';
 
 export function Provider({ children }: { children: ReactNode }) {
   return (
-    <RootProvider theme={{ enabled: false }} search={{ SearchDialog }}>
+    <RootProvider search={{ SearchDialog }}>
       {children}
     </RootProvider>
   );

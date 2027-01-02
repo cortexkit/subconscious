@@ -54,10 +54,40 @@ async function open(page: Page, origin: string, route: string) {
 }
 
 async function find(page: Page, phrase: string) {
-  await page.locator('#nd-sidebar').getByRole('button', { name: /^Search\b/ }).click();
+  await page.locator('#nd-subnav').getByRole('button', { name: /^Search\b/ }).click();
   const dialog = page.getByRole('dialog');
   await dialog.getByRole('combobox', { name: 'Search' }).fill(phrase);
   return dialog;
+}
+
+/** Runs in the page: the visible texts with less contrast to the colour behind them than 4.5 to 1. */
+function faintTexts() {
+  const canvas = document.createElement('canvas').getContext('2d', { willReadFrequently: true })!;
+  const parse = (color: string) => {
+    canvas.clearRect(0, 0, 1, 1);
+    canvas.fillStyle = color;
+    canvas.fillRect(0, 0, 1, 1);
+    const [r, g, b, a] = canvas.getImageData(0, 0, 1, 1).data;
+    return [r, g, b, a / 255];
+  };
+  const over = (top: number[], under: number[]) => [...[0, 1, 2].map((i) => top[i] * top[3] + under[i] * (1 - top[3])), 1];
+  const luminance = (color: number[]) => [0.2126, 0.7152, 0.0722].reduce((sum, weight, i) => {
+    const part = color[i] / 255;
+    return sum + weight * (part <= 0.04045 ? part / 12.92 : ((part + 0.055) / 1.055) ** 2.4);
+  }, 0);
+  const faint: string[] = [];
+  const texts = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  while (texts.nextNode()) {
+    const element = texts.currentNode.parentElement!;
+    if (!texts.currentNode.nodeValue?.trim() || !element.checkVisibility()) continue;
+    const layers = [];
+    for (let node: Element | null = element; node; node = node.parentElement) layers.push(parse(getComputedStyle(node).backgroundColor));
+    const ground = layers.reverse().reduce((under, layer) => over(layer, under), [255, 255, 255, 1]);
+    const [lighter, darker] = [luminance(over(parse(getComputedStyle(element).color), ground)), luminance(ground)].sort((a, b) => b - a);
+    const contrast = (lighter + 0.05) / (darker + 0.05);
+    if (contrast < 4.5) faint.push(`${contrast.toFixed(2)}: ${texts.currentNode.nodeValue.trim().slice(0, 40)}`);
+  }
+  return faint;
 }
 
 async function snapshot(browser: Browser, origin: string) {
@@ -78,7 +108,7 @@ async function snapshot(browser: Browser, origin: string) {
   }
 }
 
-test('fixture builds serve searchable, light-only docs and remove stale module content', { timeout: 900_000 }, async (t) => {
+test('fixture builds serve searchable docs in two looks and remove stale module content', { timeout: 900_000 }, async (t) => {
   const { api, ckDouble, breakChecksum } = await exportFixtures(t, site);
   await build(api, ckDouble);
   const origin = await serveExport(t);
@@ -89,7 +119,8 @@ test('fixture builds serve searchable, light-only docs and remove stale module c
 
   await t.test('renders the five navigation sections in order', async () => {
     await open(page, origin, '/');
-    const sections = page.locator('#nd-sidebar').getByText(/^(Getting started|Using ck|How it works|Modules|Troubleshooting)$/);
+    // The sidebar also holds the menu of parts that only a phone shows.
+    const sections = page.locator('#nd-sidebar').getByText(/^(Getting started|Using ck|How it works|Modules|Troubleshooting)$/).filter({ visible: true });
     assert.deepEqual(await sections.allTextContents(), ['Getting started', 'Using ck', 'How it works', 'Modules', 'Troubleshooting']);
   });
 
@@ -120,24 +151,67 @@ test('fixture builds serve searchable, light-only docs and remove stale module c
     assert.equal(await page.locator('h3[id="/backup/max_size"] code').innerText(), '/backup/max_size');
   });
 
-  await t.test('shows one alpha notice in the same light theme even with a dark system preference', async () => {
+  await t.test('follows the system in light and dark, and the switch keeps its choice without a flash', async () => {
+    const look = (on: Page) => on.evaluate(() => [document.documentElement.classList.contains('dark') ? 'dark' : 'light', getComputedStyle(document.body).backgroundColor]);
+    const ground = { light: 'rgb(235, 231, 228)', dark: 'rgb(26, 24, 22)' };
     for (const route of ['/', moduleRoute, '/modules/insula']) {
-      const colours = [];
       for (const colorScheme of ['light', 'dark'] as const) {
         await page.emulateMedia({ colorScheme });
         await open(page, origin, route);
-        assert.equal(await page.evaluate(() => matchMedia('(prefers-color-scheme: dark)').matches), colorScheme === 'dark');
         assert.equal(await page.getByText(alpha, { exact: true }).count(), 1, route);
-        assert.equal(await page.locator('html.dark').count(), 0, route);
-        assert.equal(await page.locator('[data-theme-toggle], button[aria-label*="theme" i]').count(), 0, route);
-        assert.equal(await page.locator('[style*="--shiki-dark"]').count(), 0, route);
-        colours.push(await page.locator('body').evaluate((body) => {
-          const style = getComputedStyle(body);
-          return [style.backgroundColor, style.color];
-        }));
+        assert.deepEqual(await look(page), [colorScheme, ground[colorScheme]], route);
       }
-      assert.deepEqual(colours[1], colours[0], route);
     }
+    // Pick the look that the system doesn't have. From then on no page may begin in the system's look.
+    await page.emulateMedia({ colorScheme: 'light' });
+    await open(page, origin, '/');
+    // The switch marks the current choice as soon as the page's own script runs, and answers from then on.
+    await page.locator('#nd-subnav [data-theme-toggle] .bg-fd-accent').waitFor();
+    await page.locator('#nd-subnav').getByRole('button', { name: 'Dark', exact: true }).click();
+    await page.locator('html.dark').waitFor();
+    await page.addInitScript(() => {
+      const seen: string[] = [];
+      Object.assign(window, { seen });
+      const frame = () => {
+        if (document.body) seen.push(getComputedStyle(document.body).backgroundColor);
+        requestAnimationFrame(frame);
+      };
+      requestAnimationFrame(frame);
+    });
+    for (const route of [null, moduleRoute]) {
+      if (route) await open(page, origin, route); else await page.reload();
+      await page.waitForFunction(() => (window as unknown as { seen: string[] }).seen.length > 5);
+      assert.deepEqual([...new Set(await page.evaluate(() => (window as unknown as { seen: string[] }).seen))], [ground.dark]);
+    }
+    assert.deepEqual(await page.evaluate(() => Object.entries(localStorage)), [['theme', 'dark']]);
+    await page.locator('#nd-subnav [data-theme-toggle] .bg-fd-accent').waitFor();
+    await page.locator('#nd-subnav').getByRole('button', { name: 'System', exact: true }).click();
+    await page.locator('html.light').waitFor();
+    assert.deepEqual(await look(page), ['light', ground.light]);
+  });
+
+  await t.test('has a contrast of at least 4.5 to 1 for every text, in both looks', async () => {
+    for (const colorScheme of ['light', 'dark'] as const) {
+      await page.emulateMedia({ colorScheme });
+      for (const route of ['/', moduleRoute, '/using-ck/reference/alpha', '/using-ck/connect-computers']) {
+        await open(page, origin, route);
+        assert.deepEqual(await page.evaluate(faintTexts), [], `${colorScheme} ${route}`);
+      }
+    }
+  });
+
+  await t.test('fits a phone', async () => {
+    await page.setViewportSize({ width: 360, height: 800 });
+    for (const route of ['/', moduleRoute, '/using-ck/reference/alpha', '/using-ck/connect-computers']) {
+      await open(page, origin, route);
+      // Some systems keep room for the scroll bar, so compare with the page's own width.
+      const [content, own] = await page.evaluate(() => {
+        const html = document.documentElement;
+        return [html.scrollWidth, Math.round(html.getBoundingClientRect().width)];
+      });
+      assert.equal(content, own, route);
+    }
+    await page.setViewportSize({ width: 1440, height: 900 });
   });
 
   await t.test('renders raw HTML as text and leaves no forbidden link targets or module images', async () => {

@@ -1,10 +1,6 @@
 import { source } from '@/lib/source';
-import {
-  DocsBody,
-  DocsDescription,
-  DocsPage,
-  DocsTitle,
-} from 'fumadocs-ui/layouts/docs/page';
+import { sections } from '@/lib/sections';
+import { DocsBody, DocsPage } from 'fumadocs-ui/layouts/notebook/page';
 import { notFound } from 'next/navigation';
 import { getMDXComponents } from '@/components/mdx';
 import type { Metadata } from 'next';
@@ -24,13 +20,16 @@ export default async function Page({ params }: PageProps<'/[[...slug]]'>) {
   const MDX = page.data.body;
 
   return (
-    <DocsPage toc={page.data.toc} full={page.data.full}>
-      <DocsTitle>{page.data.title}</DocsTitle>
-      <DocsDescription>{page.data.description}</DocsDescription>
-      <DocsBody>
-        <p className="rounded-lg border bg-fd-muted p-4">
-          CortexKit is alpha software: its settings, stored data and interfaces can change between versions.
-        </p>
+    <DocsPage toc={page.data.toc} full={page.data.full} breadcrumb={{ enabled: false }}>
+      <header>
+        <p className="look-place">{sections().find(({ urls }) => urls.includes(page.url))?.name}</p>
+        <h1 className="look-title">{page.data.title}</h1>
+        {page.data.description && <p className="look-lede mt-3.5">{page.data.description}</p>}
+      </header>
+      <p className="look-hollow notice">
+        CortexKit is alpha software: its settings, stored data and interfaces can change between versions.
+      </p>
+      <DocsBody className="look-card article">
         <MDX
           components={getMDXComponents({
             a: createRelativeLink(source, page),

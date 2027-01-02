@@ -8,7 +8,7 @@ use super::SupervisorHealthStatus;
 /// file always shows it.
 const REPEAT_MS: u64 = 60 * 60 * 1000;
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub(super) struct HealthLine {
     written: Option<(SupervisorHealthStatus, String, u64)>,
 }

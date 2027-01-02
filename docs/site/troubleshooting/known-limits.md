@@ -176,6 +176,8 @@ ck upgrade
 
 **More than 20,000 documents in one folder.** A Fonso finds words in the newest 20,000 only, and it says so. In such a folder, the first search can also end with an error; ask once more, or name a folder inside it. Agent Foundational Toolkit 0.92.0 raises the limit to 100,000 and repairs the error.
 
+**Scanned pages and photos on Linux.** A Fonso finds no words in a scan or photo on Linux once the Agent Foundational Toolkit has prepared the folder in the background, and the Fonso hears that the page couldn't be read. PDFs with real text work. Agent Foundational Toolkit 0.92.0 repairs this and reads those pages again by itself.
+
 **The first answer after you change how a Fonso replies, in OpenCode.** When you switch between answering while it works and answering at the end, the first answer after it can be missing from the chat, or an extra one appears. Ask once more; from the second message on it's right.
 
 ## Automations, plugins and GitHub

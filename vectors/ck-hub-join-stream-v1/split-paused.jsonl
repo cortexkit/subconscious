@@ -6,10 +6,10 @@
 {"code":"bad_command","retry":false,"schema":"ck.hub.join.event/v1","sentence":"That command is not valid for the current setup step.","seq":6,"type":"error"}
 {"code":"bad_command","retry":false,"schema":"ck.hub.join.event/v1","sentence":"That command is not valid for the current setup step.","seq":7,"type":"error"}
 {"code":"bad_command","retry":false,"schema":"ck.hub.join.event/v1","sentence":"That command is not valid for the current setup step.","seq":8,"type":"error"}
-{"phase":"joining_lists","schema":"ck.hub.join.event/v1","seq":9,"text":"Joining the shared lists. Verify it's you on this computer.","type":"phase"}
+{"phase":"joining_lists","schema":"ck.hub.join.event/v1","seq":9,"text":"Joining the shared lists. This computer may ask you to verify it's you.","type":"phase"}
 {"schema":"ck.hub.join.event/v1","sentence":"Verify it's you on this computer.","seq":10,"type":"prompt"}
 {"schema":"ck.hub.join.event/v1","seq":11,"type":"prompt_end"}
 {"done":0,"phase":"joining_lists","schema":"ck.hub.join.event/v1","seq":12,"text":"Joining the shared lists.","total":4,"type":"phase"}
 {"done":4,"phase":"waiting_permissions","schema":"ck.hub.join.event/v1","seq":13,"text":"Waiting for permissions.","total":4,"type":"phase"}
-{"backup_path":"/example/registry/store.db.pre-reconcile-123456-d0b7e84f","offline":["Work Desk"],"permissions":"paused","result":"joined_again","schema":"ck.hub.join.event/v1","seq":14,"text":"Joined. Permissions stay paused until the other computers have reported.","type":"done"}
+{"backup_path":"/example/registry/store.db.pre-reconcile-123456-0adfa591","offline":["Work Desk"],"permissions":"paused","result":"joined_again","schema":"ck.hub.join.event/v1","seq":14,"text":"Joined. Permissions stay paused until the other computers have reported.","type":"done"}
 {"exit_code":0,"schema":"ck.hub.join.event/v1","seq":15,"type":"end"}

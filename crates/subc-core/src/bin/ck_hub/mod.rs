@@ -179,6 +179,9 @@ trait ModuleCalls {
         Err(message("Run `ck callosum devices` to remove the computer."))
     }
 
+    /// The ID under which the modules know this computer, from the service itself.
+    async fn own_id(&mut self) -> Option<String>;
+
     /// Reads something that can be left out. It takes at most `limit`, and an
     /// answer that comes later disturbs no other request.
     async fn read_within(
@@ -251,16 +254,34 @@ impl ModuleCalls for CkClient {
         method: &str,
         params: Value,
     ) -> Option<Value> {
-        // A connection of its own can be dropped in the middle of an answer.
-        let file = connection_choice::discover_connection_file_quiet(Some(&self.path)).ok()?;
         time::timeout(limit, async {
-            let mut aside = CkClient::connect(file).await.ok()?;
+            let mut aside = connect_aside(&self.path).await?;
             aside.call(module, method, params).await.ok()
         })
         .await
         .ok()
         .flatten()
     }
+
+    async fn own_id(&mut self) -> Option<String> {
+        let describe = time::timeout(CONTROL_RESPONSE_TIMEOUT, async {
+            let mut aside = connect_aside(&self.path).await?;
+            aside
+                .rpc_value(ClientControlRequest::ServerDescribe {})
+                .await
+                .ok()
+        })
+        .await
+        .ok()
+        .flatten()?;
+        describe["machine_id"].as_str().map(str::to_owned)
+    }
+}
+
+/// A connection of its own can be dropped in the middle of an answer.
+async fn connect_aside(path: &Path) -> Option<CkClient> {
+    let file = connection_choice::discover_connection_file_quiet(Some(path)).ok()?;
+    CkClient::connect(file).await.ok()
 }
 
 async fn open_hub_route(client: &mut CkClient, module: &str) -> Result<RouteHandle, CallFailure> {

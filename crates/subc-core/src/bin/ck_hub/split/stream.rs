@@ -3,7 +3,7 @@ use serde_json::json;
 use subc_core::setup::presentation::{MapChoices, StreamQuestion};
 
 use super::super::{join::Stop, stream::Events};
-use super::{app_text, Choices, Front, Phase, Preview, Report};
+use super::{app_text, parts_not_paused, Choices, Front, Paused, Phase, Preview, Report};
 
 impl Front for Events<'_> {
     fn preview_split(&mut self, view: Preview<'_>) -> Result<(), Stop> {
@@ -75,7 +75,7 @@ impl Front for Events<'_> {
         }
     }
 
-    fn split_phase(&mut self, phase: Phase, counts: Option<(u64, u64)>) -> Result<(), Stop> {
+    fn split_phase(&mut self, phase: Phase<'_>, counts: Option<(u64, u64)>) -> Result<(), Stop> {
         let (kind, text) = phase.description();
         let mut fields = json!({"phase": kind, "text": text});
         if let Some((done, total)) = counts {
@@ -101,17 +101,34 @@ impl Front for Events<'_> {
         self.stream.send("prompt_end", json!({}));
     }
 
-    fn split_done(&mut self, backup: &str, offline: Option<&[String]>) -> Result<(), Stop> {
+    fn split_done(&mut self, backup: &str, paused: Option<Paused<'_>>) -> Result<(), Stop> {
         let mut fields = json!({"result": "joined_again", "backup_path": backup, "permissions": "on",
             "text": "Joined again. A copy of the list from before is kept."});
-        if let Some(offline) = offline {
+        if let Some(Paused {
+            offline,
+            only_here,
+            blocked_parts,
+        }) = paused
+        {
             fields["permissions"] = json!("paused");
             fields["offline"] = json!(offline
                 .iter()
                 .map(|name| app_text(name))
                 .collect::<Vec<_>>());
-            fields["text"] =
-                json!("Joined. Permissions stay paused until the other computers have reported.");
+            let mut text = if only_here {
+                "Joined. Permissions stay paused until this computer has reported too."
+            } else {
+                "Joined. Permissions stay paused until the other computers have reported."
+            }
+            .to_owned();
+            if !blocked_parts.is_empty() {
+                fields["blocked_parts"] = json!(blocked_parts);
+                text.push_str(&format!(
+                    " {} yet, so update CortexKit here.",
+                    parts_not_paused(blocked_parts)
+                ));
+            }
+            fields["text"] = json!(text);
         }
         self.stream.send("done", fields);
         Ok(())

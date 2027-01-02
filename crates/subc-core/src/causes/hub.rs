@@ -54,6 +54,7 @@ definitions! {
     DECLINED, "declined", PERMISSION, "The verification question did not approve joining. Try again when you can verify.";
     DEVICES_UNAVAILABLE, "devices_unavailable", CONNECTION, "Connected Devices did not answer or is not ready. Wait a moment and try again.";
     FONSO_STAYS_BEHIND, "fonso_stays_behind", OTHER, "A Fonso stays behind because it runs on another computer. Review what will come along before joining.", [FONSO, NAME, COMPUTER, COMPUTER_NAME];
+    GUARDS_PENDING, "guards_pending", UPDATE, "A part of CortexKit on this computer has not paused its shared permissions. Check that it is up to date.";
     HUB_CHANGED, "hub_changed", SETTINGS, "The other computer changed its main computer while you were joining. Review the new choice before trying again.", [COMPUTER];
     HUB_CHANGE_REFUSED, "hub_change_refused", OTHER, "Connected Devices refused to select the other main computer. Check for updates on all computers.";
     HUB_CHANGE_UNCONFIRMED, "hub_change_unconfirmed", CONNECTION, "The change of main computer could not be confirmed. Check hub status before trying again.";

@@ -6,7 +6,11 @@
 
 use cortexkit_causes::Cause;
 use subc_control::operator_prompt;
-use subc_core::causes::{self, hub};
+use subc_core::{
+    causes::{self, hub},
+    setup::presentation::plain,
+};
+use subc_protocol::error_codes::FRAME_TOO_LARGE;
 
 use super::super::ck_terminal_confirm::{reason_here, why_not_asked};
 use super::join::{Name, Stop};
@@ -442,15 +446,16 @@ pub(super) fn split_report_changed() -> Stop {
 
 pub(super) fn split_blocked(sentence: &str, kind: &str) -> Stop {
     let sentence = super::super::terminal_safe_string(sentence);
-    let terminal = if kind == "open_moves_or_archives" {
-        sentence.clone()
-    } else {
-        format!("{sentence} Nothing was changed. Ask for help with: ck doctor --issue")
-    };
-    let next = if kind == "open_moves_or_archives" {
-        TRY_AGAIN
-    } else {
-        REPORT_IT
+    let (terminal, next) = match kind {
+        "open_moves_or_archives" => (sentence.clone(), TRY_AGAIN),
+        "computers_too_old" => (
+            format!("{sentence} Nothing was changed. Update CortexKit there with `ck upgrade`, then try again."),
+            "Update CortexKit there, then try again.",
+        ),
+        _ => (
+            format!("{sentence} Nothing was changed. Ask for help with: ck doctor --issue"),
+            REPORT_IT,
+        ),
     };
     refused(message(terminal), later("split_blocked", sentence, next))
 }
@@ -510,6 +515,24 @@ pub(super) fn permission_recovery_unavailable() -> Stop {
     )
 }
 
+/// A join waits until every part that gives out shared permissions has paused
+/// them. An older version of such a part can't do that. `parts` are names for
+/// people, and it is empty when the service didn't say which parts they are.
+pub(super) fn guards_pending(parts: &[String]) -> Stop {
+    let sentence = format!("Not joined yet: {}.", super::split::parts_not_paused(parts));
+    refused(
+        message(format!(
+            "{} Update CortexKit here with `ck upgrade`, then try again.",
+            super::super::terminal_safe_string(&sentence)
+        )),
+        later(
+            "guards_pending",
+            sentence,
+            "Update CortexKit on this computer, then try again.",
+        ),
+    )
+}
+
 pub(super) fn hub_unavailable(name: &str) -> Refusal {
     later(
         "hub_unavailable",
@@ -545,9 +568,75 @@ pub(super) fn apply_failure(error: CallFailure, previous: Option<&Name>) -> Stop
     let CallFailure::Refused(refusal) = error else {
         return with_origin(unconfirmed(), origin);
     };
+    known_apply_refusal(&refusal, previous, origin.clone())
+        .unwrap_or_else(|| with_origin(unconfirmed(), origin))
+}
+
+/// Why two shared lists weren't joined. Every refusal comes before the join
+/// begins, also one with a code that this version doesn't know. Only when the
+/// answer is missing can nobody say whether it began.
+pub(super) fn split_apply_failure(error: CallFailure) -> Stop {
+    let origin = error.causes(REGISTRY);
+    let refusal = match error {
+        CallFailure::NoReply => return unconfirmed(),
+        CallFailure::RouteRefused(error) => {
+            let app = later(
+                "split_blocked",
+                "Not joined: a part of CortexKit on this computer didn't answer.",
+                TRY_AGAIN,
+            );
+            return split_not_joined(app, error.map(|error| error.code), origin);
+        }
+        CallFailure::Refused(refusal) => refusal,
+    };
+    match refusal.code.as_str() {
+        // The service puts this in the place of an answer that is too long.
+        FRAME_TOO_LARGE => return unconfirmed(),
+        "fed_not_ready" => {
+            let app = later(
+                "devices_unavailable",
+                "Not joined: Connected Devices on this computer isn't ready yet.",
+                "Wait a minute, then try again.",
+            );
+            return split_not_joined(app, None, origin);
+        }
+        "operator_confirmation_busy" => {
+            let mut app = cannot_verify(Some("busy"));
+            app.sentence = "Not joined: this computer is asking another question right now.".into();
+            return split_not_joined(app, None, origin);
+        }
+        _ => {}
+    }
+    if let Some(stop) = known_apply_refusal(&refusal, None, origin.clone()) {
+        return stop;
+    }
+    let sentence = match said_by(&refusal).map(|said| plain(&said, 400)) {
+        Some(said) if said.ends_with(['.', '!', '?', '…']) => format!("Not joined: {said}"),
+        Some(said) => format!("Not joined: {said}."),
+        None => "Not joined: Fonsos and Projects on this computer refused it.".into(),
+    };
+    let app = later("split_blocked", sentence, TRY_AGAIN);
+    split_not_joined(app, Some(refusal.code), origin)
+}
+
+/// For refusals that say the same in a terminal and in the app.
+fn split_not_joined(mut app: Refusal, refused_with: Option<String>, origin: Vec<Value>) -> Stop {
+    app.refused_with = refused_with;
+    refused(
+        message(format!("{} {}", app.sentence, app.next)),
+        app.with_origin(origin),
+    )
+}
+
+/// `None` for a code that `ck` has no words for.
+fn known_apply_refusal(
+    refusal: &ErrorBody,
+    previous: Option<&Name>,
+    origin: Vec<Value>,
+) -> Option<Stop> {
     let detail = refusal.detail.as_ref();
     let (terminal, app) = match refusal.code.as_str() {
-        "pending_writes" => return pending_writes(&refusal, previous),
+        "pending_writes" => return Some(pending_writes(refusal, previous)),
         "no_join_pending" => (
             "No join is waiting for confirmation. Run `ck hub status` to check the hub.".into(),
             later(
@@ -576,14 +665,14 @@ pub(super) fn apply_failure(error: CallFailure, previous: Option<&Name>) -> Stop
             cannot_verify(detail.and_then(|detail| detail["reason"].as_str())),
         ),
         "operator_confirmation_busy" => {
-            return refused(
+            return Some(refused(
                 message("Could not confirm the join. Check `ck hub status` before retrying."),
                 cannot_verify(Some("busy")).with_origin(origin),
-            )
+            ))
         }
-        _ => return with_origin(join_refusal(&refusal).unwrap_or_else(unconfirmed), origin),
+        _ => return join_refusal(refusal).map(|stop| with_origin(stop, origin)),
     };
-    refused(message(terminal), app.with_origin(origin))
+    Some(refused(message(terminal), app.with_origin(origin)))
 }
 
 pub(super) fn join_refusal(refusal: &ErrorBody) -> Option<Stop> {

@@ -227,7 +227,7 @@ fn upgrade_whole_does_not_count_a_core_companion_when_service_replacement_fails(
         error["sentence"]
             .as_str()
             .unwrap()
-            .contains("every part still has its old version"),
+            .contains("every part is as it was before"),
         "{all}"
     );
     assert_eq!(events.last().unwrap()["upgrade"]["result"], "failed");

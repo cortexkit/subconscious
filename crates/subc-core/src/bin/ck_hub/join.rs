@@ -518,10 +518,14 @@ impl super::split::Front for Unasked {
     fn ask_remove_again(&mut self, _: &str) -> Result<(), Stop> {
         Err(Stop::NotNow)
     }
-    fn split_phase(&mut self, _: super::split::Phase, _: Option<(u64, u64)>) -> Result<(), Stop> {
+    fn split_phase(
+        &mut self,
+        _: super::split::Phase<'_>,
+        _: Option<(u64, u64)>,
+    ) -> Result<(), Stop> {
         Ok(())
     }
-    fn split_done(&mut self, _: &str, _: Option<&[String]>) -> Result<(), Stop> {
+    fn split_done(&mut self, _: &str, _: Option<super::split::Paused<'_>>) -> Result<(), Stop> {
         Ok(())
     }
     fn split_read_only(&self) -> bool {

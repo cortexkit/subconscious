@@ -526,18 +526,20 @@ fn add_page(name: &str) -> Page {
         "setup-add-starting-80x24" | "setup-add-starting-120x36" => &["Getting a code…"],
         "setup-add-allow-120x36" => &["Now allow it on your device."],
         "setup-add-last-80x24" | "setup-add-last-120x36" => &[
-            "Go on only if this is your account. Until then nothing is shared.",
+            "Continue only if this is your account. Until then nothing is shared.",
             "",
             "It will work with:",
             "  mac-studio",
             "  server",
+            "  and computers that you add later",
         ],
         "setup-add-last-waits-120x36" => &[
-            "Go on only if this is your account. Until then nothing is shared.",
+            "Continue only if this is your account. Until then nothing is shared.",
             "For your safety it works with your other computers from 18:42.",
             "",
             "It will work with:",
             "  mac-studio",
+            "  and computers that you add later",
         ],
         _ => {
             page.code = Some(AddCode::new(
@@ -551,7 +553,7 @@ fn add_page(name: &str) -> Page {
     if name.starts_with("setup-add-last-") {
         page.lead =
             Some("This computer is added to olga@example.com's account, allowed on iPhone.".into());
-        page.choices = vec!["Go on".into(), "That's wrong: undo it".into()];
+        page.choices = vec!["Continue".into(), "That's wrong: undo it".into()];
     }
     page
 }

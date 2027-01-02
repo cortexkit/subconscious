@@ -84,26 +84,32 @@ pub(in super::super) async fn resume(
         if !matches!(recovery.phase.as_str(), "holding" | "waiting" | "refilling") {
             return Err(unavailable());
         }
+        let blocked_parts = recovery.blocked_parts();
         let preview: Preview = match callosum_call(calls, PREVIEW, json!({"incident_id": incident}))
             .await
         {
             Ok(value) => decode(value).map_err(|_| unavailable())?,
             Err(error) if refused_as(&error, "recovery_not_ready") => {
-                let offline = Computers::read(calls)
+                let awaited = Computers::read(calls)
                     .await
-                    .names(&recovery.missing_witnesses);
-                if !offline.is_empty() {
+                    .awaited(&recovery.missing_witnesses);
+                if !awaited.others.is_empty() {
                     output_line(
                         output.err,
                         format_args!(
                             "Permissions stay paused until these computers have reported: {}.",
-                            terminal::escaped_names(&offline)
+                            terminal::escaped_names(&awaited.others)
                         ),
                     )?;
                 }
-                return Err(message(
-                    "The other computers may still be reporting. Wait for them, then try again.",
-                ));
+                if let Some(sentence) = terminal::blocked_sentence(&blocked_parts) {
+                    output_line(output.err, format_args!("{sentence}"))?;
+                }
+                return Err(message(if awaited.only_here {
+                    "This computer hasn't reported yet. Wait a moment, then try again."
+                } else {
+                    "The other computers may still be reporting. Wait for them, then try again."
+                }));
             }
             Err(error) if refused_as(&error, "recovery_preview_too_large") => {
                 return Err(message("Too many computers are waiting to report. Nothing was changed. Wait for them, then try again."));
@@ -122,20 +128,27 @@ pub(in super::super) async fn resume(
             return Err(unavailable());
         }
         let computers = Computers::read(calls).await;
-        let offline = preview
+        let others = preview
             .missing
             .iter()
-            .map(|row| computers.name(&row.machine_id))
+            .filter(|row| !computers.is_own(&row.machine_id))
+            .map(|row| (computers.name(&row.machine_id), &row.state))
             .collect::<Vec<_>>();
         if output.json_output.ckni || output.json_output.enabled {
-            terminal::output_json(
-                &mut output,
-                json!({"split": {"offline": offline.iter().map(|name| app_text(name)).collect::<Vec<_>>()}, "permissions":"paused"}),
-            )?;
+            let mut value = json!({"split": {"offline": others.iter().map(|(name, _)| app_text(name)).collect::<Vec<_>>()}, "permissions":"paused"});
+            if !blocked_parts.is_empty() {
+                value["split"]["blocked_parts"] = json!(blocked_parts);
+            }
+            terminal::output_json(&mut output, value)?;
         } else {
-            output_line(output.out, format_args!("Permissions are waiting for:"))?;
-            for (name, row) in offline.iter().zip(&preview.missing) {
-                let state = match row.state {
+            let waits = if others.is_empty() {
+                "Permissions are waiting for this computer."
+            } else {
+                "Permissions are waiting for:"
+            };
+            output_line(output.out, format_args!("{waits}"))?;
+            for (name, state) in &others {
+                let state = match state {
                     MissingState::Offline => "offline",
                     MissingState::RemovedWithoutReceipt => {
                         "removed before its permission changes were checked"
@@ -145,6 +158,9 @@ pub(in super::super) async fn resume(
                     output.out,
                     format_args!("  {} ({state})", super::terminal_safe_string(name)),
                 )?;
+            }
+            if let Some(sentence) = terminal::blocked_sentence(&blocked_parts) {
+                output_line(output.out, format_args!("{sentence}"))?;
             }
             output
                 .out

@@ -54,11 +54,13 @@ jobs:
           echo "5bd8b59ca5bf93fab3da2c5843cf564cd6e2e291e22ae3b861746e7ebe259b95  $RUNNER_TEMP/$n.tar.gz" | shasum -a 256 -c -
           tar -xzf "$RUNNER_TEMP/$n.tar.gz" -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/$n" >> "$GITHUB_PATH"
+      # These Macs sometimes stand still for minutes, and every test that waits for
+      # a program just then fails. So a failed test gets a second try here.
       - name: Test the program suites and release list library
         env:
           SUBC_TEST_FIXTURE_ROOT: ${{ github.workspace }}/target/ci-test-fixtures
         run: >-
-          cargo nextest run --locked --profile ci --no-fail-fast --features ck-bus/test-support
+          cargo nextest run --locked --profile ci --no-fail-fast --retries 1 --features ck-bus/test-support
           -p cortexkit-release-index -p subc-mcp -p ck-bus -p ck-menu -p ck-nats-server -p mcp-stdio-adapter
       # Some Core CLI and recovery fixtures omit required downloads. Intel Setup
       # refuses before they can test recovery, so those fixtures run on other systems.

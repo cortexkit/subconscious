@@ -169,7 +169,7 @@ impl Front for Pages<'_> {
                 let choice = choice.trim_end_matches(" at once");
                 page.choices.iter().position(|c| c == choice).map(Some)
             }
-            Some(None) => page.choices.iter().any(|c| c == "Go on").then_some(None),
+            Some(None) => page.choices.iter().any(|c| c == "Continue").then_some(None),
             None => None,
         };
         if let Some(choice) = choice {
@@ -259,11 +259,11 @@ const ALLOW: &str = "Now allow it on your device.";
 const VERIFY: &str = "Verify it's you to show the code.";
 const FINISHING: &str =
     "This computer is added to olga@example.com's account, allowed on iPhone. | Finishing…";
-const ACCOUNT: &str = "This computer is added to olga@example.com's account, allowed on iPhone. | Go on only if this is your account. Until then nothing is shared.";
+const ACCOUNT: &str = "This computer is added to olga@example.com's account, allowed on iPhone. | Continue only if this is your account. Until then nothing is shared.";
 const CONNECTING: &str = "Connecting with your other computers…";
 
 const PRESSED: &str = "continue_pressed";
-const YES: Option<&str> = Some("Go on");
+const YES: Option<&str> = Some("Continue");
 const UNDO: Option<&str> = Some("That's wrong: undo it");
 
 /// Every recorded run, from the program over the reader to the pages.
@@ -443,7 +443,7 @@ fn a_new_code_after_a_used_one_replaces_it_without_a_word() {
 fn a_page_says_what_it_should_besides_its_first_line() {
     let connect = sample("in_the_account_but_connected_with_nothing");
     let stand_in = StandIn::new(&[connect, sample("continue_pressed")]);
-    let (_, pages) = go(&stand_in, &[Some("Go on")]);
+    let (_, pages) = go(&stand_in, &[Some("Continue")]);
     assert_eq!(pages[0].title, "Add this computer");
     assert!(pages[1..]
         .iter()
@@ -454,12 +454,18 @@ fn a_page_says_what_it_should_besides_its_first_line() {
     // Between the yes and the last page there is nothing to choose.
     assert!(pages[3].choices.is_empty());
     let last = &pages[4];
-    assert_eq!(last.choices, ["Go on", "That's wrong: undo it"]);
+    assert_eq!(last.choices, ["Continue", "That's wrong: undo it"]);
     assert_eq!(last.selected, 0);
-    // Nothing is connected before "Go on", so nothing is said about it.
+    // Nothing is connected before "Continue", so nothing is said about it.
     assert_eq!(
         last.lines[1..],
-        ["", "It will work with:", "  mac-studio", "  server"]
+        [
+            "",
+            "It will work with:",
+            "  mac-studio",
+            "  server",
+            "  and computers that you add later"
+        ]
     );
     assert_eq!(pages[5].choices, [""; 0]);
 
@@ -502,12 +508,12 @@ fn an_account_without_a_name_isnt_an_empty_place() {
 }
 
 /// A stranger could have read the code from the screen first, so only the person's
-/// "Go on" lets the account in.
+/// "Continue" lets the account in.
 #[test]
 fn only_go_on_accepts_the_account() {
     let run = || StandIn::new(&[sample("scan_same_network"), sample("continue_pressed")]);
     let stand_in = run();
-    go(&stand_in, &[Some("Go on")]);
+    go(&stand_in, &[Some("Continue")]);
     assert_eq!(stand_in.calls(), [NEW, ACCEPT]);
 
     let stand_in = run();
@@ -530,7 +536,7 @@ fn only_go_on_accepts_the_account() {
         line["works_with"][0]["connected"] = json!(true);
     }
     let stand_in = StandIn::new(&[before]);
-    let (end, pages) = go(&stand_in, &[Some("Go on")]);
+    let (end, pages) = go(&stand_in, &[Some("Continue")]);
     assert_eq!(
         end,
         Outcome::Added(added(&[("mac-studio", true), ("server", false)]))
@@ -541,7 +547,8 @@ fn only_go_on_accepts_the_account() {
             "",
             "It works with:",
             "  mac-studio",
-            "  server (connects when it's on)"
+            "  server (connects when it's on)",
+            "  and computers that you add later"
         ]
     );
     assert_eq!(stand_in.calls(), [NEW]);
@@ -552,7 +559,7 @@ fn only_go_on_accepts_the_account() {
 fn an_accepted_account_stays_accepted_without_the_last_line() {
     let accepted = vec![json!({"event": "accepted"})];
     let stand_in = StandIn::new(&[sample("scan_same_network"), accepted]).ends_at_once(2);
-    let (end, _) = go(&stand_in, &[Some("Go on")]);
+    let (end, _) = go(&stand_in, &[Some("Continue")]);
     assert_eq!(
         end,
         Outcome::Added(added(&[("mac-studio", false), ("server", false)]))
@@ -782,7 +789,7 @@ fn a_computer_leaves_its_account_only_after_the_yes() {
     for answer in ["Leave it as it is", "Take it out and add it here"] {
         let stand_in = StandIn::new(&runs());
         let takes_it_out = answer.starts_with("Take");
-        let answers = [Some(answer), Some("Go on")];
+        let answers = [Some(answer), Some("Continue")];
         let (end, pages) = go(&stand_in, &answers[..1 + usize::from(takes_it_out)]);
         // The answer that changes nothing is the one that Enter gives.
         assert_eq!(pages[1].selected, 1);
@@ -870,7 +877,7 @@ fn leaving_says_when_no_other_device_can_add_a_computer_afterwards() {
 }
 
 /// The same call can never pass, so the page offers nothing that would repeat it.
-/// Nor does it go back to "Go on": the connections to the other computers are gone
+/// Nor does it go back to "Continue": the connections to the other computers are gone
 /// already, and only the account key is left.
 #[test]
 fn a_computer_that_only_a_command_takes_out_says_which_one() {
@@ -1125,7 +1132,7 @@ fn without_the_full_screen_the_pages_are_lines() {
         .text()
         .ends_with("Enter one of the numbers above.\nChoose an answer [1]: "));
 
-    // The end of the input is no answer, least of all "Go on".
+    // The end of the input is no answer, least of all "Continue".
     let mut terminal = Terminal::new(|| None);
     let last = terminal.show(pages::last(&added(&[]), false));
     drop(terminal.keys);

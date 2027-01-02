@@ -169,12 +169,12 @@ pub(super) fn last(added: &Added, connect_only: bool) -> Page {
     let mut page = Page::new(
         title(connect_only),
         &[],
-        &["Go on", "That's wrong: undo it"],
+        &["Continue", "That's wrong: undo it"],
     );
     page.lead = Some(added_sentence(added));
     if !added.accepted {
         page.lines
-            .push("Go on only if this is your account. Until then nothing is shared.".into());
+            .push("Continue only if this is your account. Until then nothing is shared.".into());
     }
     let waits = waits_sentence(added);
     let only_names = waits.is_some() || !added.accepted;
@@ -204,6 +204,9 @@ pub(super) fn last(added: &Added, connect_only: bool) -> Page {
     if more > 0 {
         page.lines.push(format!("  and {more} more"));
     }
+    // Computers that are added with a code connect with those added later, and
+    // nobody is asked about each of them. So the yes on this page covers them too.
+    page.lines.push("  and computers that you add later".into());
     page
 }
 

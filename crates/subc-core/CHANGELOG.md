@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.25.85
+
+- When a second try at a partly finished update changes nothing, `ck upgrade` no longer says that every part still has its old version.
+- If CortexKit can no longer confirm the file or folder whose settings you approved, it asks you to approve the change again.
+- When shared lists that changed separately can't be joined yet, `ck hub join` names the computers that need an update first, or the parts on this computer that haven't paused their shared permissions, and says what to do. It gives those parts about 10 seconds before it shows the lists, so that nobody decides about every item for a join that is then refused.
+- When permissions stay paused after such a join, `ck hub join` also says if a part on this computer is holding them up, not only which computers haven't reported.
+- After such a join, `ck hub join` gives your computers about 20 seconds to report before it says that permissions stay paused. Until now it said so at once, even when the permissions counted again a second later.
+- `ck hub join` and `ck hub join --resume-permissions` no longer list this computer by a number among the computers that haven't reported. If only this computer is missing, they say so.
+- When joining two such lists is refused, `ck hub join` says that nothing was joined and why, for example that Connected Devices isn't ready yet. Until now it could say that it isn't clear whether the join has begun.
+- The sentence that whoever adds a computer with a code may also approve for it comes in your language.
+- When you update another computer from this one and its update can't begin, for example because its list of updates has changed meanwhile, that computer now reports that nothing was changed, not that its update failed.
+- When you add this computer with a code, its last page says that it will also work with computers that you add later. The button there is called Continue, as the other computer says.
+
 ## 0.25.84
 
 - `ck restore` says more clearly what it does and what went wrong: the part that failed, the parts that weren't tried because of it, the lost computer's name right above the question, and what you still have to do, in the second person. After a refusal that going on can't solve, it offers to take the restore back instead of `--continue`.

@@ -538,7 +538,7 @@ impl<'a, F: Front> Flow<'a, F> {
     }
 
     /// The page on which the person says whether the account is theirs. This
-    /// computer works with nobody before "Go on", because a stranger could have been
+    /// computer works with nobody before "Continue", because a stranger could have been
     /// the first to read the code from the screen.
     fn last_page(&mut self, added: &Added) -> LastPage {
         loop {

@@ -47,7 +47,7 @@ fn layer_unavailable(detail: impl std::fmt::Display) -> GateError {
 fn changed() -> GateError {
     GateError::new(
         "config_changed_since_review",
-        "affected project registry entries or layer locations changed; plan again",
+        "CortexKit could not confirm that the settings file and its folder are still the ones you approved. Please approve the change again.",
     )
 }
 

@@ -41,7 +41,7 @@ pub(super) enum Event {
     /// An earlier run came as far as the account, and this one goes on there.
     Resumed,
     Added(Added),
-    /// The person's "Go on" counts from now on.
+    /// The person's "Continue" counts from now on.
     Accepted {
         asks: bool,
     },

@@ -102,13 +102,13 @@ definitions! {
     PROXY_SCRIPT_UNSUPPORTED, "proxy_script_unsupported", SETTINGS, "CortexKit cannot use a script to choose a proxy and could not connect directly. Set the proxy explicitly if required.";
     PERMISSIONS_NOT_CHECKED, "permissions_not_checked", OTHER, "This version of the check does not inspect folder permissions on Windows.";
     DAEMON_CPU_HIGH, "daemon_cpu_high", WAIT, "The service used more processor time than expected. Check again if it stays busy.";
-    UPDATE_INTERRUPTED, "update_interrupted", UPDATE, "An update stopped before it finished. Review the update and undo it if offered.", PROGRESS;
+    UPDATE_INTERRUPTED, "update_interrupted", UPDATE, "An update stopped before it finished. Start the update again; it goes on where it stopped.", PROGRESS;
     UPDATE_UNDO_INTERRUPTED, "update_undo_interrupted", UPDATE, "Undoing an update stopped before it finished. Review the update and resume the undo if offered.", UPDATE;
     UPDATE_UNDO_RUNNING, "update_undo_running", WAIT, "An update is being undone. Wait for it to finish.", UPDATE;
     UPDATE_UNDO_UNCONFIRMED, "update_undo_unconfirmed", WAIT, "An undo may still be in progress. Check again before starting the service.", UPDATE;
     UPDATE_RUNNING, "update_running", WAIT, "An update is still running. Wait for it to finish.", UPDATE;
     UPDATE_RECORD_UNREADABLE, "update_record_unreadable", DEFECT, "The update record could not be read. Ask for help recovering it.";
-    UPDATE_MODULE_UNHEALTHY, "update_module_unhealthy", UPDATE, "A part that previously worked started failing after an update. Review whether to undo that update.", UPDATE_MODULE;
+    UPDATE_MODULE_UNHEALTHY, "update_module_unhealthy", UPDATE, "A part that previously worked started failing after an update. Restart the part, and ask for help if it keeps failing.", UPDATE_MODULE;
     UPDATE_CLOSED_LOW_SPACE, "update_closed_low_space", DISK, "Saved update data was cleaned up early to free disk space.", UPDATE;
     UPDATE_CLEANUP_BLOCKED, "update_cleanup_blocked", DISK, "Disk space is low and a saved update cannot be cleaned up yet. Free space elsewhere.", UPDATE;
     MODULES_UNAVAILABLE, "modules_unavailable", CONNECTION, "The service is unreachable, so its modules cannot be checked. Restore the service connection.";

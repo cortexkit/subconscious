@@ -107,6 +107,69 @@ fn unattended_run_records_an_unanswered_prompt_without_changing_anything() {
 }
 
 #[test]
+fn unattended_run_with_an_old_plan_says_that_nothing_changed() {
+    use crate::setup::Recovered;
+    for (number, recovered, result) in [
+        ("0013", None, UpdateRunResult::NothingChanged),
+        ("0014", Some(Recovered::PutBack), UpdateRunResult::Failed),
+    ] {
+        let root = ScratchDir::new("unattended-stale");
+        let id = format!("20270101T001000Z-{number}");
+        let run = UpdateRun::begin_unattended(root.path(), &id, None)
+            .unwrap()
+            .unwrap();
+        assert!(run.start_unattended(&"ab".repeat(32), &"cd".repeat(16), "1798762200000"));
+        run.stop_stale(recovered);
+        let seen = records::read(root.path(), &id).unwrap().unwrap().run;
+        assert_eq!(seen.state, UpdateRunState::Failed);
+        assert_eq!(seen.result, Some(result));
+        assert_eq!(seen.error.unwrap().code, "plan_stale");
+    }
+}
+
+#[test]
+fn only_an_unattended_refusal_before_the_start_ends_as_nothing_changed() {
+    let offline = |run: &UpdateRun| run.stop_unplanned("offline", "no connection");
+    let not_started = |run: &UpdateRun| run.stop_unfinished(Some("could not start"));
+    let cannot_ask = |run: &UpdateRun| {
+        run.prompt_watcher()(PromptEvent::CouldNotAsk, None);
+        run.stop_unfinished(Some("nobody could be asked"));
+    };
+    let recovering = |run: &UpdateRun| {
+        run.set_recovering(true);
+        cannot_ask(run);
+    };
+    type Refusal<'a> = &'a dyn Fn(&UpdateRun);
+    let refusals: [(Refusal<'_>, UpdateRunResult); 4] = [
+        (&offline, UpdateRunResult::NothingChanged),
+        (&not_started, UpdateRunResult::NothingChanged),
+        (&cannot_ask, UpdateRunResult::NothingChanged),
+        (&recovering, UpdateRunResult::Failed),
+    ];
+    for (refuse, result) in refusals {
+        let root = ScratchDir::new("unattended-refusal");
+        let id = "20270101T001000Z-0015";
+        let run = UpdateRun::begin_unattended(root.path(), id, None)
+            .unwrap()
+            .unwrap();
+        assert!(run.start_unattended(&"ab".repeat(32), &"cd".repeat(16), "1798762200000"));
+        refuse(&run);
+        let seen = records::read(root.path(), id).unwrap().unwrap().run;
+        assert_eq!(seen.state, UpdateRunState::Failed);
+        assert_eq!(seen.result, Some(result));
+        assert!(seen.error.is_some());
+
+        // A person who started it here reads the error itself.
+        let root = ScratchDir::new("attended-refusal");
+        let run = started(root.path());
+        run.start(None, None);
+        refuse(&run);
+        let seen = records::newest(root.path()).unwrap().unwrap().run;
+        assert_eq!(seen.result, Some(UpdateRunResult::Failed));
+    }
+}
+
+#[test]
 fn drain_wait_stream_reports_changes_and_ten_second_heartbeats_then_ends_once() {
     use crate::setup::restart_wait::WaitStream;
     use subc_control::SupervisorDrain;

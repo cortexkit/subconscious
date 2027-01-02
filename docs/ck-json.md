@@ -457,7 +457,7 @@ Just before `end` stands one line that says how it ended:
 computer it used before. When it is true, this computer uses the other one already
 or may do so, and its own projects and Fonsos wait. `--resume` goes on from there.
 
-**Split lists (samples v1.1).** A named join to the main computer that is already
+**Split lists (samples v1.2).** A named join to the main computer that is already
 selected may go straight to `split`, without `before` or a change of main
 computer. The preview has `cause` (`lists_parted` or `hub_log_gap`), `text`,
 `blockers` (sentences), `keep`, `removals`, `not_kept`, `review`, `added`,
@@ -467,7 +467,8 @@ and `default`. Missing names and unavailable defaults are null. `review` is
 for changes whose category this version doesn't recognize and has no `default` member. A `remove_again`
 question names the computer that needs removing. A successful removal prompts
 another preview; a failed removal ends with its exit code. Any other blocker
-ends the join without applying the preview.
+ends the join without applying the preview. Changes that settle themselves are
+not in the preview.
 
 `confirm_split` follows the preview. To confirm, send `choice: 0` with an optional
 `choices` object keyed by `item`, for example:
@@ -490,11 +491,27 @@ The reconciliation phases are `comparing_lists`, `joining_lists`, and
 `waiting_permissions`; progress can include `done` and `total`. `--resume` or a
 named join follows an accepted reconciliation without asking again. Its `done`
 has `result: "joined_again"`, `backup_path`, and `permissions: "on"` or
-`"paused"`. `"paused"` includes `offline` and still exits 0. `stopping` can also
-say that the work continues. Other split failures include `split_blocked` and
-`permission_recovery_unavailable`. The failure `lists_parted` means that this
-version of Fonsos and Projects can't put the lists together, and sets
-`retry: true`. A newer version may not be out yet, so show `next` as it is.
+`"paused"`. `"paused"` includes `offline` and still exits 0. Since `ck` 0.25.85 it
+also has `blocked_parts` if parts of CortexKit on this computer haven't paused
+their shared permissions yet: their names, or the ID of a part that `ck` has no
+name for. It is left out when there are none. Since the same version,
+`waiting_permissions` can last about 20 seconds. If every computer reports in that
+time, `permissions` is `"on"`; otherwise `offline` names the computers that were
+missing at the last answer. `offline` leaves out this computer, here and in `split`.
+If only this computer is missing, `offline` is empty and `text` says so. `stopping`
+can also say that the work continues.
+
+Other split failures include `split_blocked` and `permission_recovery_unavailable`.
+Since `ck` 0.25.85, `guards_pending` means that nothing was joined, because parts of
+CortexKit on this computer haven't paused their shared permissions. `sentence` names
+them if they are known. It can come before the first `split` or any later one: `ck`
+says in a `comparing_lists` phase which parts it waits for, and gives them about 10
+seconds before it shows the preview. It can also come after `confirm_split`. Since the
+same version, every refused join of split lists says that nothing was joined: `devices_unavailable` if Connected Devices on this
+computer isn't ready yet, and `split_blocked` with the other code in `refused_with`
+if `ck` doesn't know that code. `join_unconfirmed` only means that no answer came.
+The failure `lists_parted` means that this version of Fonsos and Projects can't put
+the lists together, and sets `retry: true`. A newer version may not be out yet, so show `next` as it is.
 
 **`before`.** Each item has `kind` and `count`, and most have `names`, at most 20.
 `count` can be larger than the number of names. New kinds can come later.
@@ -1851,7 +1868,7 @@ doesn't have the member; treat it as false.
 | `part` | `done`, `failed` and `skipped` are final. The `text` of a failed part says which version runs now. The app is `skipped` with `reason: "app_needs_newer_system"` when its new version can't run on this computer. The installed version stays, and the run is no failure. The same is true for `reason: "needs_approval"`: the service wouldn't have started the new version, and `text` says why. If only some programs of a part stay out, the part is `done` and a `notice` names the module. A part whose module doesn't run after the update, as before it, is `done`, too: its new version is installed, `text` says that it isn't running, and a `notice` near the end names it once more. A part that is updated and can't be used yet, because another part that it needs doesn't run, is `done` as well, and a `notice` near the end names both. |
 | `nothing_changed` | New: `reason`, which is `up_to_date`, `not_approved`, `needs_approval` when the service wouldn't have started any of the new files, or `app_needs_newer_system` when the only thing to update was a version of the app that can't run on this computer. A "no" from the person is no error, so there is no `error` line. |
 | `error` | Can have `detail`, as described above. A run from a terminal ends with the code `recovered` when what it put back after a cut-off update was `ck` itself. The `ck` that is there now goes on at once, as a new run. |
-| `end` | New: `at_ms` and `upgrade: {result, app, undo}`. `result` is `updated`, `partly`, `nothing_changed`, `stopped` or `failed`. When stopped, `app` and `undo` are null and the line carries `sentence: "The update was stopped. Nothing was changed."` Otherwise `app` is the new version of the app, `{version, state}` with `waiting` or `placed`, or null. `undo` is `{update_id, available_until_ms}`, or null when there is no backup or when an undo would already be refused, for example because a new version has saved data that the old one can't read. An undo is possible until the new version has run well for a day, so `available_until_ms`, a day after the update, is the earliest end. `upgrade` is null when there was no run or when it was cut off. It can have `settings_protection: {"state": "on"}`, only when this run turned settings protection on. |
+| `end` | New: `at_ms` and `upgrade: {result, app, undo}`. `result` is `updated`, `partly`, `nothing_changed`, `stopped` or `failed`. When stopped, `app` and `undo` are null and the line carries `sentence: "The update was stopped. Nothing was changed."` Otherwise `app` is the new version of the app, `{version, state}` with `waiting` or `placed`, or null. `undo` is `{update_id, available_until_ms}`, or null when there is no backup or when an undo would already be refused, for example because a new version has saved data that the old one can't read. Since `ck` 0.25.85, a run that another computer started and that ended with an error before it changed anything has `result: "nothing_changed"`; older versions say `failed`. An undo is possible until the new version has run well for a day, so `available_until_ms`, a day after the update, is the earliest end. `upgrade` is null when there was no run or when it was cut off. It can have `settings_protection: {"state": "on"}`, only when this run turned settings protection on. |
 
 The `plan` and `end.upgrade` objects can also carry `still_to_do`, with the
 [rows described below](#ckupgradev1). The plan says what still needs attention
@@ -1904,7 +1921,7 @@ it adds that answered questions may be asked again.
 | `service_not_installed_by_setup` | The plan would replace the service, but Setup did not install it. The run refuses before downloading any archives, with `retry: false`. |
 | `service_definition_edited` | The plan would touch the CortexKit service definition, but somebody edited it. The run names the file and refuses before downloading any archives, with `retry: false`. |
 | `download_failed` | Nothing was changed. If a proxy is the cause, the `sentence` names it. |
-| `update_failed` | Every part still has its old version, or the run couldn't finish an update that was cut off. |
+| `update_failed` | This run changed nothing, or the run couldn't finish an update that was cut off. |
 | `partly_updated` | Some parts are updated, and others aren't. Starting the update again finishes it. |
 | `cannot_verify` | The service couldn't ask "Verify it's you", so nobody answered. |
 | `interrupted` | The process of the run ended without a last line. The command that prints adds this line and an `end`; the file doesn't have them. |

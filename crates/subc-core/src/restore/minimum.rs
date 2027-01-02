@@ -13,25 +13,25 @@ use super::{
 
 const BACKUP: &str = "engram";
 /// The parts whose data a backup holds, with the first public version of each that takes
-/// it over by the contract; `None` as long as there is none. An older one is refused: it
-/// may declare a restore and then lose what it should have kept of this computer. One
-/// that declares nothing is refused as well. Leaving it out would bring the person's
-/// computer back without its chats, for example.
-const MINIMUM: [(&str, Option<&str>); 14] = [
-    ("entorhinal", Some("0.1.187")),
-    ("thalamus-harness", Some("0.1.4")),
-    ("magic-context", Some("1.0.0-alpha9")),
-    (BACKUP, Some("0.2.0")),
-    ("cingulate", Some("0.92.0")),
-    ("cerebellum", Some("0.4.0")),
-    ("plexus", Some("0.1.11")),
-    ("prefrontal", Some("0.1.16")),
-    ("fusiform", Some("0.1.3")),
-    ("broca", None),
-    ("basal", None),
-    ("astrocyte", None),
-    ("occipital", None),
-    ("claustrum", None),
+/// it over by the contract. An older one is refused: it may declare a restore and then
+/// lose what it should have kept of this computer. One that declares nothing is refused
+/// as well. Leaving it out would bring the person's computer back without its chats, for
+/// example.
+const MINIMUM: [(&str, &str); 14] = [
+    ("entorhinal", "0.1.192"),
+    ("thalamus-harness", "0.1.4"),
+    ("magic-context", "1.0.0-beta.3"),
+    (BACKUP, "0.1.12"),
+    ("cingulate", "0.92.0"),
+    ("cerebellum", "0.4.0"),
+    ("plexus", "0.1.11"),
+    ("prefrontal", "0.1.26"),
+    ("fusiform", "0.1.3"),
+    ("broca", "0.4.309"),
+    ("basal", "0.1.9"),
+    ("astrocyte", "0.1.10"),
+    ("occipital", "0.1.8"),
+    ("claustrum", "0.20.0"),
 ];
 
 /// Check after all the parts have said what's here. Only a new plan uses this
@@ -62,7 +62,7 @@ pub(super) async fn check(
             host.is_listed(local, release)
                 .then_some(release.version.as_str())
         });
-        let good = minimum.is_some_and(|minimum| compatible(version, minimum));
+        let good = compatible(version, minimum);
         (!good || undeclared(plan, id)).then_some(id)
     });
     refuse_old(old.chain(without_a_row(plan)))
@@ -118,18 +118,19 @@ mod tests {
     #[test]
     fn restore_minimum_versions_follow_semver_including_prereleases() {
         for (part, version, expected) in [
-            ("entorhinal", Some("0.1.186"), false),
-            ("entorhinal", Some("0.1.187"), true),
-            ("magic-context", Some("1.0.0-alpha8"), false),
-            ("magic-context", Some("1.0.0-alpha9"), true),
-            ("magic-context", Some("1.0.0-beta.1"), true),
+            ("entorhinal", Some("0.1.191"), false),
+            ("entorhinal", Some("0.1.192"), true),
+            ("magic-context", Some("1.0.0-alpha10"), false),
+            ("magic-context", Some("1.0.0-beta.3"), true),
+            ("magic-context", Some("1.0.0-beta.2"), false),
             ("magic-context", Some("1.0.0"), true),
             ("cerebellum", Some("0.3.3"), false),
             ("cerebellum", Some("0.4.0"), true),
             ("plexus", Some("not-semver"), false),
-            ("broca", Some("99.0.0"), false),
+            ("broca", Some("0.4.308"), false),
             ("engram", None, false),
-            ("engram", Some("0.2.0+build"), true),
+            ("engram", Some("0.1.11"), false),
+            ("engram", Some("0.1.12+build"), true),
             ("another-part", Some("not-semver"), true),
         ] {
             let minimum = MINIMUM
@@ -137,9 +138,7 @@ mod tests {
                 .find(|(id, _)| *id == part)
                 .map(|(_, version)| *version);
             assert_eq!(
-                minimum.is_none_or(|minimum| {
-                    minimum.is_some_and(|minimum| compatible(version, minimum))
-                }),
+                minimum.is_none_or(|minimum| compatible(version, minimum)),
                 expected,
                 "{part} {version:?}"
             );

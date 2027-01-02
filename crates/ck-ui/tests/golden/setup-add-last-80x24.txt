@@ -5,17 +5,17 @@
   │  This computer is added to olga@example.com's account, allowed on        │  
   │  iPhone.                                                                 │  
   │                                                                          │  
-  │  Go on only if this is your account. Until then nothing is shared.       │  
+  │  Continue only if this is your account. Until then nothing is shared.    │  
   │                                                                          │  
   │  It will work with:                                                      │  
   │    mac-studio                                                            │  
   │    server                                                                │  
+  │    and computers that you add later                                      │  
   │                                                                          │  
-  │  ❯ Go on                                                                 │  
+  │  ❯ Continue                                                              │  
   │    That's wrong: undo it                                                 │  
   │                                                                          │  
   ╰──────────────────────────────────────────────────────────────────────────╯  
-                                                                                
                                                                                 
                                                                                 
                                                                                 

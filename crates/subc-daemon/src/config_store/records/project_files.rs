@@ -86,6 +86,9 @@ pub struct ProjectFileTarget {
     pub layer: ProjectFileLayer,
     pub registry_revision: Digest,
     pub root: PathBuf,
+    /// On Unix, a device number is only comparable within one boot. If a
+    /// restart renumbers the volume, ask for a new approval rather than
+    /// trusting an inode that might now name a folder on another volume.
     pub root_identity: RegistryFileId,
     pub relative_path: PathBuf,
 }

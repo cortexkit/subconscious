@@ -130,9 +130,7 @@ impl SystemUpgradeBackend {
                     // Every part starts again with the service, also one that got no
                     // new version, and some then wait for the vault. The service asks
                     // each one only every half minute, so its last answer can be old.
-                    // A part with a new version has had this time already.
-                    (row["live"] == true && !self.health_before.reports.contains(id))
-                        .then_some(self.health_before.report_stays)
+                    (row["live"] == true).then_some(self.health_before.report_stays)
                 })
             };
             // A failed update may have waited for this part already. Read its
@@ -309,8 +307,8 @@ mod tests {
         assert!(compared.worse.is_empty(), "{:?}", compared.worse);
         assert_eq!(compared.well_before, ["fusiform"]);
 
-        // It had its time when its own new version came.
-        backend.health_before.reports.insert("fusiform".into());
+        // One that says the same after that time is worse.
+        backend.health_before.report_stays = std::time::Duration::ZERO;
         let stays = status(row("fusiform", "degraded"));
         service
             .0

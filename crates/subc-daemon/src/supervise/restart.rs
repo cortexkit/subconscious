@@ -577,6 +577,7 @@ pub(super) async fn set_child_enabled(
         enabled,
         failure,
         true,
+        false,
     )
     .await
 }
@@ -592,6 +593,7 @@ pub(super) async fn set_child_enabled_with_budget_policy(
     enabled: bool,
     failure: &FailureContext,
     reset_budget: bool,
+    operator_start: bool,
 ) -> Result<bool, SuperviseError> {
     let (current_enabled, current_state, respawn_pending) = {
         let state = lock_snapshot(snapshot)?;
@@ -647,6 +649,11 @@ pub(super) async fn set_child_enabled_with_budget_policy(
         }
         start_child(spec, runtime, process_liveness, snapshot, child, failure).await?;
         if child.is_some() {
+            // Only a start that produced a child ends the old restart loop.
+            // The actor hasn't processed any exits of this new child yet.
+            if operator_start {
+                runtime.observe_operator_action(&spec.module_id);
+            }
             debug!(module_id = %spec.module_id, "supervised module enabled");
         }
         Ok(true)

@@ -3,7 +3,7 @@
 use std::{
     env, fs,
     io::{self, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process, thread,
     time::{Duration, Instant},
 };
@@ -13,6 +13,10 @@ use cortexkit_doctor::{
     ModuleId, PathCategory, Severity, Template, MAX_OUTPUT_BYTES,
 };
 use serde::Deserialize;
+use subc_client_rs::{
+    async_trait, HandlerOutcome, HealthReport, ModuleHandler, RequestCtx, ServeOptions,
+};
+use subc_protocol::manifest::{Concurrency, ModuleManifest, ProviderRole};
 
 #[derive(Deserialize)]
 #[serde(default)]
@@ -34,6 +38,7 @@ struct Scenario {
     check_sleep_ms: u64,
     fix_sleep_ms: u64,
     clean_after_fix: bool,
+    repair_damage: bool,
     record_fix: bool,
     private_ref: Option<String>,
     private_path: Option<String>,
@@ -63,6 +68,7 @@ impl Default for Scenario {
             check_sleep_ms: 0,
             fix_sleep_ms: 0,
             clean_after_fix: false,
+            repair_damage: false,
             record_fix: false,
             private_ref: None,
             private_path: None,
@@ -112,9 +118,19 @@ fn main() {
     let mut scenario: Scenario =
         serde_json::from_slice(&fs::read(root.join(format!("{name}.json"))).unwrap()).unwrap();
     let marker = root.join(format!("{name}.fixed"));
+    let damage = scenario
+        .repair_damage
+        .then(|| root.join(format!("{name}.damaged")));
+    if let Some(damage) = &damage {
+        if env::var_os("SUBC_MODULE_ID").is_some() {
+            return serve_module(damage);
+        }
+    }
     let args = env::args().skip(1).collect::<Vec<_>>();
     let args = args.iter().map(String::as_str).collect::<Vec<_>>();
-    let fixed = marker.exists();
+    let fixed = damage
+        .as_ref()
+        .map_or_else(|| marker.exists(), |damage| !damage.exists());
     let stage_path = |stage: &str, event: &str| root.join(format!("{name}.{stage}.{event}"));
     let stage = match args.as_slice() {
         ["doctor", "check", "--json"] if fixed => "recheck",
@@ -190,7 +206,7 @@ fn main() {
             if scenario.record_fix || scenario.clean_after_fix {
                 fs::write(&marker, b"fix called\n").unwrap();
             }
-            fix(&scenario, id, digest);
+            fix(&scenario, id, digest, damage.as_deref());
         }
         ["doctor", "manifest"] => manifest(&scenario),
         _ => process::exit(2),
@@ -214,7 +230,14 @@ fn finding(scenario: &Scenario) -> Finding {
     } else {
         Fix::safe
     };
-    let fix = fix(&id, scenario.needs_stop, steps, 4_000).unwrap();
+    // The test observes the real supervisor before letting the repair remove
+    // the damage marker.
+    let timeout_ms = if scenario.repair_damage {
+        15_000
+    } else {
+        4_000
+    };
+    let fix = fix(&id, scenario.needs_stop, steps, timeout_ms).unwrap();
     let mut evidence = vec![Evidence::new("attempts", EvidenceValue::Count(3)).unwrap()];
     if let Some(reference) = &scenario.private_ref {
         evidence.push(Evidence::new("reference", EvidenceValue::Ref(reference.clone())).unwrap());
@@ -461,7 +484,7 @@ async fn redirect_doctor_cli() {
     process::exit(child.wait().await.unwrap().code().unwrap());
 }
 
-fn fix(scenario: &Scenario, id: &str, digest: &str) {
+fn fix(scenario: &Scenario, id: &str, digest: &str, damage: Option<&Path>) {
     let offered = finding(scenario);
     if id != offered.id().as_str() || digest != offered.fix().plan().unwrap().digest() {
         emit(FixOutput::refused("plan_changed").unwrap());
@@ -469,7 +492,13 @@ fn fix(scenario: &Scenario, id: &str, digest: &str) {
     }
     thread::sleep(Duration::from_millis(scenario.fix_sleep_ms));
     let output = match scenario.fix.as_str() {
-        "fixed" => FixOutput::fixed(),
+        "fixed" => {
+            if let Some(damage) = damage {
+                let _lock = module_lock(damage);
+                fs::remove_file(damage).unwrap();
+            }
+            FixOutput::fixed()
+        }
         "sleep" => {
             thread::sleep(Duration::from_secs(3));
             FixOutput::fixed()
@@ -489,6 +518,56 @@ fn fix(scenario: &Scenario, id: &str, digest: &str) {
     } else {
         output
     });
+}
+
+// The server owns the lock until it exits. The fix cannot clear the damage
+// while a server is still using the same state, even before it registers.
+fn module_lock(damage: &Path) -> fs::File {
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(damage.with_extension("module-lock"))
+        .unwrap();
+    file.try_lock().expect("module and repair must not overlap");
+    file
+}
+
+fn serve_module(damage: &Path) {
+    let _lock = module_lock(damage);
+    if damage.exists() {
+        eprintln!("Fixture state is damaged");
+        process::exit(42);
+    }
+    let manifest = ModuleManifest::builder("doctor-fixture", "1.0.0")
+        .provides(vec![ProviderRole::ToolProvider {
+            tools: vec![],
+            identity_scope: vec![],
+            concurrency: Concurrency::ModuleManaged,
+            emits_push: false,
+            sub_supervises: false,
+        }])
+        .build();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(ServeOptions::default().serve(manifest, RepairableModule))
+        .unwrap();
+}
+
+struct RepairableModule;
+
+#[async_trait]
+impl ModuleHandler for RepairableModule {
+    async fn handle(&self, _: RequestCtx, body: Vec<u8>) -> HandlerOutcome {
+        HandlerOutcome::Response(body)
+    }
+
+    async fn health(&self) -> HealthReport {
+        HealthReport::ok()
+    }
 }
 
 fn manifest(scenario: &Scenario) {

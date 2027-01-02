@@ -1085,6 +1085,7 @@ pub(super) async fn handle_supervisor_command(
                 true,
                 &failure,
                 false,
+                false,
             )
             .await;
             if let Err(error) = &result {
@@ -1324,7 +1325,7 @@ pub(super) async fn handle_supervisor_command(
                     } else {
                         match set_child_enabled_with_budget_policy(
                             spec, runtime, registry, process_liveness, snapshot, child,
-                            next.enabled, &failure, true,
+                            next.enabled, &failure, true, false,
                         ).await {
                             Ok(_) => {},
                             Err(SuperviseError::ConfigHeld { .. }) if next.enabled => {},
@@ -1924,6 +1925,9 @@ pub(super) async fn handle_supervisor_command(
                         || containment::current(&runtime.child_roster.containment).is_some()
                 }
             };
+            // The resume half of an update or restore is not a new operator
+            // start: a restart loop still belongs to the same executable.
+            let operator_start = enabled && !runtime.hosts_wait_for_update;
             runtime.hosts_wait_for_update = for_update;
             if enabled {
                 runtime.start_requester = requester.clone();
@@ -1946,6 +1950,7 @@ pub(super) async fn handle_supervisor_command(
                     enabled,
                     &runtime.failure_context(false),
                     reset_budget,
+                    operator_start,
                 )
                 .await
             };

@@ -4,6 +4,7 @@
 
 - On Windows, `ck app trust` and `ck app trusted` show a program's path as it is, without doubled backslashes.
 - An app can give `ck restore` recovery words through a pipe, or tell it to go on without saved sign-ins and keys when an earlier key is needed.
+- When `ck doctor --fix` brings a repaired part back, its health no longer counts crashes from before the repair.
 
 ## 0.25.81
 

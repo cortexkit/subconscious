@@ -637,6 +637,84 @@ mod program_replacement {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn operator_enable_clears_old_crashes_but_counts_new_ones() {
+        let backoff = Duration::from_secs(1);
+        let fixture =
+            CrashingProgram::start(RestartPolicy::new(2, backoff).with_max_backoff(backoff));
+        let pending = |status: &ModuleStatus| {
+            status.state == ModuleState::Restarting
+                && lock_snapshot(&fixture.module.inner.snapshot)
+                    .unwrap()
+                    .respawn_pending
+        };
+        fixture.wait_for(pending).await;
+        tokio::time::advance(backoff).await;
+        fixture
+            .wait_for(|status| pending(status) && status.restart_count == 1)
+            .await;
+        tokio::time::advance(backoff).await;
+        let failed = fixture
+            .wait_for(|status| status.state == ModuleState::Failed)
+            .await;
+        fixture.tick();
+        assert_eq!(fixture.reason(&failed), Some(Reason::RestartLoop));
+
+        assert!(fixture.module.set_enabled(true).await.unwrap());
+        let restarted = fixture.wait_for(pending).await;
+        fixture.tick();
+        assert_eq!(fixture.reason(&restarted), None);
+        assert_eq!(fixture.restarts(), 0);
+
+        tokio::time::advance(backoff).await;
+        fixture
+            .wait_for(|status| pending(status) && status.restart_count == 1)
+            .await;
+        assert_eq!(fixture.restarts(), 1);
+        tokio::time::advance(backoff).await;
+        let failed_again = fixture
+            .wait_for(|status| status.state == ModuleState::Failed)
+            .await;
+        fixture.tick();
+        assert_eq!(failed_again.restart_count, 2);
+        assert_eq!(fixture.restarts(), 2);
+        assert_eq!(fixture.reason(&failed_again), Some(Reason::RestartLoop));
+    }
+
+    #[tokio::test]
+    async fn update_resume_of_the_same_program_preserves_crash_observations() {
+        let fixture = CrashingProgram::start(RestartPolicy::new(2, Duration::ZERO));
+        let failed = fixture
+            .wait_for(|status| status.state == ModuleState::Failed)
+            .await;
+        fixture.tick();
+        assert_eq!(fixture.restarts(), 2);
+        assert_eq!(fixture.reason(&failed), Some(Reason::RestartLoop));
+
+        let module = &fixture.module;
+        assert!(
+            module
+                .stop_for_update(Duration::from_secs(60), None)
+                .await
+                .unwrap()
+                .0
+        );
+        assert!(module.set_enabled(true).await.unwrap());
+        let failed_again = fixture
+            .wait_for(|status| {
+                status.state == ModuleState::Failed
+                    && status.spawn_generation > failed.spawn_generation
+            })
+            .await;
+        fixture.tick();
+        assert_eq!(
+            fixture.restarts(),
+            4,
+            "resuming did not replace the program"
+        );
+        assert_eq!(fixture.reason(&failed_again), Some(Reason::RestartLoop));
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn automatic_restart_into_a_new_program_does_not_spend_its_budget() {
         let backoff = Duration::from_secs(1);
         let fixture =

@@ -25,6 +25,8 @@ mod full_stream;
 mod inspecting_program;
 #[path = "common/redirected_terminal.rs"]
 mod redirected_terminal;
+#[path = "doctor_programs_cli/restart_loop.rs"]
+mod restart_loop;
 #[path = "common/stand_in_proxy/mod.rs"]
 mod stand_in_proxy;
 use redirected_terminal::{text, Tty};

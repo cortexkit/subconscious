@@ -531,6 +531,7 @@ fn add_page(name: &str) -> Page {
             "It will work with:",
             "  mac-studio",
             "  server",
+            "  and computers that you add later",
         ],
         "setup-add-last-waits-120x36" => &[
             "Go on only if this is your account. Until then nothing is shared.",
@@ -538,6 +539,7 @@ fn add_page(name: &str) -> Page {
             "",
             "It will work with:",
             "  mac-studio",
+            "  and computers that you add later",
         ],
         _ => {
             page.code = Some(AddCode::new(

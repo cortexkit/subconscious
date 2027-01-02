@@ -459,7 +459,13 @@ fn a_page_says_what_it_should_besides_its_first_line() {
     // Nothing is connected before "Go on", so nothing is said about it.
     assert_eq!(
         last.lines[1..],
-        ["", "It will work with:", "  mac-studio", "  server"]
+        [
+            "",
+            "It will work with:",
+            "  mac-studio",
+            "  server",
+            "  and computers that you add later"
+        ]
     );
     assert_eq!(pages[5].choices, [""; 0]);
 
@@ -541,7 +547,8 @@ fn only_go_on_accepts_the_account() {
             "",
             "It works with:",
             "  mac-studio",
-            "  server (connects when it's on)"
+            "  server (connects when it's on)",
+            "  and computers that you add later"
         ]
     );
     assert_eq!(stand_in.calls(), [NEW]);

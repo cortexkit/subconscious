@@ -9,12 +9,12 @@
   │                                                                                                                  │  
   │  It will work with:                                                                                              │  
   │    mac-studio                                                                                                    │  
+  │    and computers that you add later                                                                              │  
   │                                                                                                                  │  
   │  ❯ Go on                                                                                                         │  
   │    That's wrong: undo it                                                                                         │  
   │                                                                                                                  │  
   ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯  
-                                                                                                                        
                                                                                                                         
                                                                                                                         
                                                                                                                         

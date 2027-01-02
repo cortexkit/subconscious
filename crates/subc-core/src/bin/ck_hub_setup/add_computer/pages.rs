@@ -204,6 +204,9 @@ pub(super) fn last(added: &Added, connect_only: bool) -> Page {
     if more > 0 {
         page.lines.push(format!("  and {more} more"));
     }
+    // Computers that are added with a code connect with those added later, and
+    // nobody is asked about each of them. So the yes on this page covers them too.
+    page.lines.push("  and computers that you add later".into());
     page
 }
 

@@ -6,6 +6,7 @@
 - On Windows, an update that you started from another computer no longer ends with "Start the update again to finish it" after all parts were updated.
 - A module can pass a confirmation back to the terminal of the command that called its opener module. This changes where the question appears, not who may ask or which actions can skip it. Closing either route withdraws the question.
 - On Linux with Settings protection off, the service sometimes could not tell which version of the Credential Vault ran. `ck upgrade` then took its update back although it had worked.
+- When the service refuses a module's registration, the module hears why, and the log says it. Until now, most of these answers were lost because the channel closed first, and only "connection closed" was left.
 
 ## 0.84.17
 

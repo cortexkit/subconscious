@@ -230,15 +230,6 @@ impl ControlHandler {
         self.forwarding
             .operator_confirms()
             .forget_program(connection_id);
-        let resuming = resume.is_some();
-        let check_spawn = |spawn: &crate::supervise::RegistrationSpawn| {
-            if resuming {
-                spawn.verdict()
-            } else {
-                spawn.check()
-            }
-        };
-        let primary_sink = channel_spawn.as_ref().and_then(|_| sink.clone());
         #[cfg(test)]
         if prefix_binding.is_some() {
             self.claims.pause_prefix_hello_for_test(5);
@@ -319,6 +310,53 @@ impl ControlHandler {
             spawn: channel_spawn.clone(),
             sink: sink.clone(),
         };
+        let module_id = channel_spawn.as_ref().map(|spawn| spawn.module_id.clone());
+        let replies = self.decide_hello(
+            connection_id,
+            sink.clone(),
+            frame,
+            wait_for_gate,
+            prefix_binding,
+            channel_spawn,
+            hello_value,
+            resume,
+        )?;
+        // The attempt above closes the channel of a refused launch at once, and
+        // nothing that this function returns reaches the log or the module then.
+        if let (true, Some(module_id), Some(sink)) = (wait_for_gate, module_id, sink) {
+            if replies
+                .iter()
+                .any(|reply| reply.header.ty == FrameType::Error)
+            {
+                log_hello_refusals(Some(&module_id), connection_id.get(), &replies);
+                send_before_close(&sink, replies);
+                return Ok(Vec::new());
+            }
+        }
+        Ok(replies)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn decide_hello(
+        &self,
+        connection_id: ConnectionId,
+        sink: Option<crate::FrameSink>,
+        frame: Frame,
+        wait_for_gate: bool,
+        prefix_binding: Option<claims::ClaimBinding>,
+        channel_spawn: Option<Arc<crate::supervise::RegistrationSpawn>>,
+        hello_value: Result<serde_json::Value, serde_json::Error>,
+        resume: Option<ResumeAttempt>,
+    ) -> Result<Vec<Frame>, RouterError> {
+        let resuming = resume.is_some();
+        let check_spawn = |spawn: &crate::supervise::RegistrationSpawn| {
+            if resuming {
+                spawn.verdict()
+            } else {
+                spawn.check()
+            }
+        };
+        let primary_sink = channel_spawn.as_ref().and_then(|_| sink.clone());
         if let Ok(value) = &hello_value {
             if let Some(refusal) = reserved_hello_refusal(&frame, value)? {
                 return Ok(vec![refusal]);
@@ -2683,6 +2721,35 @@ struct HelloAuthority {
     /// Whether admitting this HELLO froze the spawn's requested declarations,
     /// so a refusal after admission undoes that freeze and no other.
     froze: std::sync::atomic::AtomicBool,
+}
+
+/// Write the refusals to the module before its channel is closed. The caller is
+/// on a blocking thread, and a module that reads nothing holds it up for a
+/// second at most.
+fn send_before_close(sink: &crate::FrameSink, refusals: Vec<Frame>) {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    for refusal in refusals {
+        let (written, mut done) = tokio::sync::oneshot::channel();
+        let sent = sink.try_send_with_flush(
+            refusal,
+            written,
+            #[cfg(all(
+                feature = "test-support",
+                any(target_os = "linux", target_os = "macos")
+            ))]
+            None,
+        );
+        if sent.is_err() {
+            return;
+        }
+        while matches!(
+            done.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+        ) && std::time::Instant::now() < until
+        {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
 }
 
 fn reserved_hello_refusal(

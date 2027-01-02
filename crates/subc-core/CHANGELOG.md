@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.25.85
+
+- When a second try at a partly finished update changes nothing, `ck upgrade` no longer says that every part still has its old version.
+
 ## 0.25.84
 
 - `ck restore` says more clearly what it does and what went wrong: the part that failed, the parts that weren't tried because of it, the lost computer's name right above the question, and what you still have to do, in the second person. After a refusal that going on can't solve, it offers to take the restore back instead of `--continue`.

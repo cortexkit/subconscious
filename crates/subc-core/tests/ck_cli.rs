@@ -7090,7 +7090,7 @@ fn upgrade_reports_bus_entry_write_failure_and_closes_its_journal() {
     assert!(!stdout.contains("evidence: "), "{stdout}");
     assert!(
         stderr.starts_with(
-            "The update failed, and every part still has its old version. Try again later.\nReason: ck-bus message bus failed:"
+            "The update failed, and every part is as it was before. Try again later.\nReason: ck-bus message bus failed:"
         ),
         "{stderr}"
     );

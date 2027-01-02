@@ -728,7 +728,7 @@ impl Recorder {
         sentence += &permissions;
         if done.is_none() && named.is_none() && !split {
             let sentence =
-                "The update failed, and every part still has its old version. Try again later.";
+                "The update failed, and every part is as it was before. Try again later.";
             self.run.error(
                 "update_failed",
                 sentence,

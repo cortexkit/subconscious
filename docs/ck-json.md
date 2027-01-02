@@ -1904,7 +1904,7 @@ it adds that answered questions may be asked again.
 | `service_not_installed_by_setup` | The plan would replace the service, but Setup did not install it. The run refuses before downloading any archives, with `retry: false`. |
 | `service_definition_edited` | The plan would touch the CortexKit service definition, but somebody edited it. The run names the file and refuses before downloading any archives, with `retry: false`. |
 | `download_failed` | Nothing was changed. If a proxy is the cause, the `sentence` names it. |
-| `update_failed` | Every part still has its old version, or the run couldn't finish an update that was cut off. |
+| `update_failed` | This run changed nothing, or the run couldn't finish an update that was cut off. |
 | `partly_updated` | Some parts are updated, and others aren't. Starting the update again finishes it. |
 | `cannot_verify` | The service couldn't ask "Verify it's you", so nobody answered. |
 | `interrupted` | The process of the run ended without a last line. The command that prints adds this line and an `end`; the file doesn't have them. |

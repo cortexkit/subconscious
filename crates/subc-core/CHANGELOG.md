@@ -2,6 +2,8 @@
 
 ## 0.25.84
 
+- `ck restore` says more clearly what it does and what went wrong: the part that failed, the parts that weren't tried because of it, the lost computer's name right above the question, and what you still have to do, in the second person. After a refusal that going on can't solve, it offers to take the restore back instead of `--continue`.
+
 ## 0.25.83
 
 - `ck upgrade` records which parts were healthy before the update so the service can spot failures that show up later.

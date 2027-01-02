@@ -2,6 +2,8 @@
 
 ## 0.84.16
 
+- The questions and the status of a restore speak of parts, not of modules, and name the lost computer if the account confirms its name.
+
 ## 0.84.15
 
 - For ten minutes after an update ends, apps can see which previously healthy parts fail or recover, even after `ck upgrade` has finished.

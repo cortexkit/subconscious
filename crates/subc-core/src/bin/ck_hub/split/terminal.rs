@@ -118,12 +118,13 @@ pub(in super::super) fn preview(out: &mut impl Write, view: Preview<'_>) -> Resu
         report,
         previous,
         blockers,
+        earlier,
         ..
     } = view;
     let introduction = if previous.is_some() {
         super::CHANGED
     } else {
-        report.cause.sentence()
+        report.cause.sentence(earlier)
     };
     output_line(out, format_args!("{introduction}"))?;
     for (category, title) in [
@@ -148,7 +149,11 @@ pub(in super::super) fn preview(out: &mut impl Write, view: Preview<'_>) -> Resu
     }
     group(
         out,
-        "Added from your main computer",
+        if earlier {
+            "Added from an earlier state of this computer"
+        } else {
+            "Added from your main computer"
+        },
         &report.origin,
         report.added(previous),
         report.added_more(previous),
@@ -292,9 +297,7 @@ pub(in super::super) fn ask_split(
 impl<O: Write, E: Write> Front for Terminal<'_, O, E> {
     fn preview_split(&mut self, view: Preview<'_>) -> Result<(), Stop> {
         if self.output.json_output.enabled || self.output.json_output.ckni {
-            let split = view
-                .report
-                .event(view.previous, view.blockers, view.offline);
+            let split = view.report.event(view);
             return output_json(&mut self.output, json!({"split": split})).map_err(Stop::Output);
         }
         let read_only = self.split_read_only();
@@ -322,7 +325,7 @@ impl<O: Write, E: Write> Front for Terminal<'_, O, E> {
         )
     }
 
-    fn ask_remove_again(&mut self, name: &str) -> Result<(), Stop> {
+    fn ask_remove_again(&mut self, name: &str, _: &str) -> Result<(), Stop> {
         yes(
             &mut io::stdin().lock(),
             self.output.out,

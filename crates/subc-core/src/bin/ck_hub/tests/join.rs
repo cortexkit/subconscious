@@ -540,7 +540,7 @@ fn join_cancel_requires_no_computer_and_appears_in_help() {
 
 #[tokio::test]
 async fn join_refuses_targets_other_than_paired_computers() {
-    for target in ["Workshop", "Desk", "Phone", LOCAL] {
+    for target in ["Workshop", "Phone"] {
         let mut calls = Calls::default();
         calls.roster(self_hub(), "established");
         let (result, out, err) = calls.run(join_target(target), false).await;

@@ -11,8 +11,10 @@ use super::{
     join::{self, Stop},
     message, refusal, status, CallFailure, CkError, Duration, Instant, ModuleCalls, POLL_INTERVAL,
 };
+use details::{ComputerDetail, Detail};
 use report::Report;
 
+pub(super) mod details;
 pub(super) mod permissions;
 pub(super) mod report;
 mod stream;
@@ -47,7 +49,7 @@ pub(super) trait Front {
         retained: Choices,
         offline: &[String],
     ) -> Result<Choices, Stop>;
-    fn ask_remove_again(&mut self, name: &str) -> Result<(), Stop>;
+    fn ask_remove_again(&mut self, name: &str, fingerprint: &str) -> Result<(), Stop>;
     fn split_phase(&mut self, phase: Phase<'_>, counts: Option<(u64, u64)>) -> Result<(), Stop>;
     fn split_started(&mut self) {}
     fn split_verified(&mut self) {}
@@ -65,7 +67,9 @@ pub(super) struct Preview<'a> {
     pub(super) report: &'a Report,
     pub(super) previous: Option<&'a Report>,
     pub(super) blockers: &'a [String],
+    pub(super) blocker_details: &'a [Detail<'a>],
     pub(super) offline: &'a [String],
+    pub(super) earlier: bool,
 }
 
 /// What a finished join still waits for before permissions count again.
@@ -398,6 +402,23 @@ pub(super) async fn try_named(
     computer: &str,
     front: &mut impl Front,
 ) -> Result<bool, Stop> {
+    if roster
+        .main_computer()
+        .is_some_and(|main| main.this_computer)
+        && roster
+            .find(computer, true)
+            .is_ok_and(|target| target.this_computer)
+    {
+        // A self-join can only compare an earlier state of the selected main computer.
+        let Ok(status) = read_status(calls).await else {
+            return Err(refusal::already_main());
+        };
+        if !matches!(status.state, State::PendingReview) {
+            return Err(refusal::already_main());
+        }
+        review_pending(calls, front, &status, true).await?;
+        return Ok(true);
+    }
     if roster.hub_fingerprint().ok().flatten().is_some_and(|hub| {
         join::target(roster, computer).is_ok_and(|target| target.fingerprint == hub)
     }) {
@@ -424,13 +445,7 @@ pub(super) async fn try_join(
         return Ok(false);
     }
     match status.state {
-        State::PendingReview if named => {
-            let incident = status
-                .incident_id
-                .as_deref()
-                .ok_or_else(|| unread(CallFailure::NoReply))?;
-            review(calls, front, incident).await?;
-        }
+        State::PendingReview if named => review_pending(calls, front, &status, false).await?,
         State::Running | State::WaitingPermissions | State::Done => {
             watch(calls, front, status).await?
         }
@@ -456,10 +471,24 @@ fn unread(error: CallFailure) -> Stop {
     refusal::with_origin(refusal::split_unread(), origin)
 }
 
+async fn review_pending(
+    calls: &mut impl ModuleCalls,
+    front: &mut impl Front,
+    status: &Status,
+    earlier: bool,
+) -> Result<(), Stop> {
+    let incident = status
+        .incident_id
+        .as_deref()
+        .ok_or_else(|| unread(CallFailure::NoReply))?;
+    review(calls, front, incident, earlier).await
+}
+
 async fn review(
     calls: &mut impl ModuleCalls,
     front: &mut impl Front,
     incident: &str,
+    earlier: bool,
 ) -> Result<(), Stop> {
     let mut previous = None;
     let mut choices = Choices::new();
@@ -506,10 +535,16 @@ async fn review(
                 .find(id)
                 .filter(|_| !removed.iter().any(|old| old == id))
         };
-        let parts = report
+        let blocked_modules = report
             .permission_recovery
             .as_ref()
-            .map_or_else(Vec::new, Recovery::blocked_parts);
+            .map_or_else(Vec::new, |recovery| {
+                details::parts(&recovery.blocked_modules)
+            });
+        let parts: Vec<_> = blocked_modules
+            .iter()
+            .map(|part| part.name.clone())
+            .collect();
         // The service refuses the join while one of these parts hasn't paused, so
         // wait before anybody has to decide anything. Don't wait if nobody can
         // decide here, or if the join ends at this report for another reason.
@@ -534,17 +569,32 @@ async fn review(
                 }
             };
             if Instant::now() >= until {
-                return Err(refusal::guards_pending(&parts));
+                return Err(refusal::guards_pending(details::RECOVERY, blocked_modules));
             }
             tokio::time::sleep(POLL_INTERVAL).await;
             continue;
         }
         wait_until = None;
+        let mut blocker_details: Vec<_> = report
+            .blockers
+            .iter()
+            .zip(&blockers)
+            .map(|(blocker, sentence)| Detail::blocker(blocker, sentence, &computers))
+            .collect();
+        if !blocked_modules.is_empty() {
+            blocker_details.push(Detail::blocked_parts(
+                details::RECOVERY,
+                &app_text(&details::parts_sentence(&blocked_modules)),
+                &blocked_modules,
+            ));
+        }
         front.preview_split(Preview {
             report: &report,
             previous: previous.as_ref(),
             blockers: &blockers,
+            blocker_details: &blocker_details,
             offline: &offline,
+            earlier,
         })?;
         if front.split_read_only() {
             return Err(refusal::split_needs_terminal());
@@ -569,7 +619,7 @@ async fn review(
             let Some(computer) = removable(id) else {
                 return Err(refusal::split_remove_unavailable(&name));
             };
-            front.ask_remove_again(&name)?;
+            front.ask_remove_again(&name, &computer.fingerprint)?;
             front.split_phase(Phase::RemovingAgain, None)?;
             let result = calls
                 .remove_computer(&computer.fingerprint, front.split_is_stream())
@@ -616,8 +666,8 @@ async fn review(
             Err(CallFailure::Refused(error)) if error.code == "guards_pending" => {
                 let parts = error
                     .detail
-                    .map_or_else(Vec::new, |detail| part_names(&detail["modules"]));
-                return Err(refusal::guards_pending(&parts));
+                    .map_or_else(Vec::new, |detail| details::parts(&detail["modules"]));
+                return Err(refusal::guards_pending("guards_pending", parts));
             }
             Err(error) => return Err(refusal::split_apply_failure(error)),
             Ok(value) => {

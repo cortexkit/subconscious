@@ -64,6 +64,14 @@ pub fn out_of_sync(name: Option<&str>) -> String {
     )
 }
 
+#[doc(hidden)]
+pub fn out_of_sync_with_earlier_state(fingerprint: &str) -> String {
+    format!(
+        "This computer is out of sync with an earlier state of this computer. See the differences with: {}",
+        split_list_remedy(Some(fingerprint))
+    )
+}
+
 /// The suggestion can be pasted into a shell. Only insert a name verbatim when it is
 /// safe in both Unix shells and Windows consoles.
 fn safe_name(name: Option<&str>) -> Option<&str> {

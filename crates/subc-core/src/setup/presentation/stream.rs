@@ -502,6 +502,27 @@ impl SetupStream {
 
     /// Asks over the stream, reporting a closed stream separately from an explicit leave answer.
     pub fn try_ask(&self, question: Question, meta: StreamQuestion) -> io::Result<Option<usize>> {
+        self.try_ask_question(question, meta, None)
+    }
+
+    #[doc(hidden)]
+    pub fn ask_with_computer(
+        &self,
+        question: Question,
+        meta: StreamQuestion,
+        computer: Option<Value>,
+    ) -> Option<usize> {
+        self.try_ask_question(question, meta, computer)
+            .ok()
+            .flatten()
+    }
+
+    fn try_ask_question(
+        &self,
+        question: Question,
+        meta: StreamQuestion,
+        computer: Option<Value>,
+    ) -> io::Result<Option<usize>> {
         let choices = question
             .choices
             .iter()
@@ -519,6 +540,9 @@ impl SetupStream {
         });
         if !meta.headings.is_empty() {
             members["headings"] = json!(meta.headings);
+        }
+        if let Some(computer) = computer {
+            members["computer"] = computer;
         }
         match self.wait("question", Expected::Choice(choices.len()), members) {
             Some(Reply::Choice(index)) => Ok(Some(index)),

@@ -27,6 +27,7 @@ pub(super) struct Refusal {
     pub(super) retry: bool,
     /// The refusing module's own code, where `code` stands for more than one.
     pub(super) refused_with: Option<String>,
+    pub(super) blocked_parts: Option<(&'static str, Vec<super::split::details::Part>)>,
     cause: Cause,
     origin: Vec<Value>,
     use_origin: bool,
@@ -78,6 +79,7 @@ fn later(code: &'static str, sentence: impl Into<String>, next: impl Into<String
         next: next.into(),
         retry: true,
         refused_with: None,
+        blocked_parts: None,
         cause: causes::new(*definition),
         origin: Vec::new(),
         use_origin: false,
@@ -152,6 +154,14 @@ pub(super) fn not_paired() -> Refusal {
         "That computer isn't paired with this one.",
         "Pair the two computers first, then join.",
     )
+}
+
+pub(super) fn already_main() -> Stop {
+    let sentence = "This computer is your main computer already.";
+    let mut app = not_paired();
+    app.sentence = sentence.into();
+    app.next = "Choose another computer only if you want it to be your main computer.".into();
+    refused(message(sentence), app)
 }
 
 pub(super) fn several_computers() -> Refusal {
@@ -519,20 +529,21 @@ pub(super) fn permission_recovery_unavailable() -> Stop {
 }
 
 /// A join waits until every part that gives out shared permissions has paused
-/// them. An older version of such a part can't do that. `parts` are names for
-/// people, and it is empty when the service didn't say which parts they are.
-pub(super) fn guards_pending(parts: &[String]) -> Stop {
-    let sentence = format!("Not synced yet: {}.", super::split::parts_not_paused(parts));
+/// them. An older version of such a part can't do that.
+pub(super) fn guards_pending(kind: &'static str, parts: Vec<super::split::details::Part>) -> Stop {
+    let sentence = super::split::details::parts_sentence(&parts);
+    let mut app = later(
+        "guards_pending",
+        &sentence,
+        "Update CortexKit on this computer, then try again.",
+    );
+    app.blocked_parts = Some((kind, parts));
     refused(
         message(format!(
             "{} Update CortexKit here with `ck upgrade`, then try again.",
             super::super::terminal_safe_string(&sentence)
         )),
-        later(
-            "guards_pending",
-            sentence,
-            "Update CortexKit on this computer, then try again.",
-        ),
+        app,
     )
 }
 

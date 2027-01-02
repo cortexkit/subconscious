@@ -3,15 +3,13 @@ use serde_json::json;
 use subc_core::setup::presentation::{MapChoices, StreamQuestion};
 
 use super::super::{join::Stop, stream::Events};
-use super::{app_text, parts_not_paused, Choices, Front, Paused, Phase, Preview, Report};
+use super::{
+    app_text, parts_not_paused, Choices, ComputerDetail, Front, Paused, Phase, Preview, Report,
+};
 
 impl Front for Events<'_> {
     fn preview_split(&mut self, view: Preview<'_>) -> Result<(), Stop> {
-        self.stream.send(
-            "split",
-            view.report
-                .event(view.previous, view.blockers, view.offline),
-        );
+        self.stream.send("split", view.report.event(view));
         Ok(())
     }
 
@@ -62,14 +60,16 @@ impl Front for Events<'_> {
         Ok(retained)
     }
 
-    fn ask_remove_again(&mut self, name: &str) -> Result<(), Stop> {
+    fn ask_remove_again(&mut self, name: &str, fingerprint: &str) -> Result<(), Stop> {
         let title = format!("Remove \"{}\" again now?", app_text(name));
         let mut question = Question::new(&title, &[], &["Remove", "Not now"]);
         question.selected = 1;
-        match self
-            .stream
-            .ask(question, StreamQuestion::new("remove_again", "Not now"))
-        {
+        let computer = ComputerDetail::identified(name, fingerprint).map(|row| json!(row));
+        match self.stream.ask_with_computer(
+            question,
+            StreamQuestion::new("remove_again", "Not now"),
+            computer,
+        ) {
             Some(0) => Ok(()),
             _ => Err(Stop::NotNow),
         }

@@ -1075,6 +1075,40 @@ fn doctor_names_the_main_computer_when_its_shared_list_split() {
 }
 
 #[test]
+fn doctor_suggests_joining_this_main_computer_to_review_its_earlier_state() {
+    let fingerprint = "a".repeat(32);
+    for state in ["pending_review", "running", "none"] {
+        let mut host = Fixture::new("doctor-earlier-state");
+        host.set_daemon(FakeDaemon {
+            modules: vec![module("callosum", "running")],
+            callosum_devices: Some(json!({"result": {
+                "self":{"fingerprint":fingerprint}, "hub":{"source":"self"}, "devices":[]
+            }})),
+            hub_reconcile_status: Some(json!({"result":{"state":state}})),
+            ..FakeDaemon::default()
+        });
+        let result = run_with(
+            Arc::new(host),
+            DoctorOptions::default(),
+            Arc::new(FakeLogs::default()),
+            &fixture_limits(),
+        );
+        if state == "pending_review" {
+            let finding = finding(&result, "module.shared_list_split");
+            assert_eq!(
+                finding.evidence["remedy"],
+                format!("ck hub join {fingerprint}")
+            );
+            assert!(finding
+                .summary
+                .contains("out of sync with an earlier state of this computer"));
+        } else {
+            assert!(!ids(&result).contains(&"module.shared_list_split"));
+        }
+    }
+}
+
+#[test]
 fn healthy_stack_uses_inventory_and_one_connection() {
     let mut host = Fixture::new("doctor-healthy");
     host.versions.insert("ck".into(), "1.2.3".into());

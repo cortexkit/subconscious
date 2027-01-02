@@ -26,13 +26,17 @@ fn done() -> Value {
 }
 
 fn split_start() -> Calls {
+    split_start_for(peer_hub(), "pending_review")
+}
+
+fn split_start_for(hub: Value, state: &str) -> Calls {
     let mut calls = Calls::default();
-    calls.roster(peer_hub(), "established");
+    calls.roster(hub, "established");
     calls.expect(
         REGISTRY,
         protocol::STATUS,
         json!({}),
-        Ok(json!({"result":{"state":"pending_review", "incident_id": INCIDENT}})),
+        Ok(json!({"result":{"state":state, "incident_id": INCIDENT}})),
     );
     calls
 }
@@ -107,9 +111,93 @@ async fn join_stream_split_refuses_four_bad_choice_lines_before_accepting() {
         .iter()
         .all(|line| line["code"] == "bad_command"));
     assert_eq!(run.one("split")["removals"][0]["default"], Value::Null);
+    assert_eq!(
+        run.one("split")["added"][0]["from_computer"],
+        json!({"name":"Meadow", "fingerprint":MISSING})
+    );
+    assert_eq!(
+        run.one("split")["not_kept"][0]["from_computer"],
+        json!({"name":"Meadow", "fingerprint":MISSING})
+    );
     assert_eq!(run.one("done")["result"], "joined_again");
     assert_eq!(run.one("done")["offline"], json!(["Work Desk"]));
     assert_eq!(run.one("done")["permissions"], "paused");
+}
+
+#[tokio::test(start_paused = true)]
+async fn join_stream_split_writer_needs_a_report_fingerprint_even_when_the_name_matches() {
+    let mut calls = split_start();
+    let mut report = report();
+    let rows = report["result"]["hub_added"]["items"]
+        .as_array_mut()
+        .unwrap();
+    rows[0].as_object_mut().unwrap().remove("writer");
+    rows[0]["writer_name"] = json!("Studio");
+    rows[1]["writer"] = json!("f".repeat(5000));
+    rows[1]["writer_name"] = json!("Studio");
+    rows[2]["writer_name"] = json!(format!("Shed\u{1b}[2J\n`rm` {}", "x".repeat(5000)));
+    split_report(&mut calls, &report);
+    let run = play(calls, join(false), &[Answer::Null]).await;
+    let rows = run.one("split")["added"].as_array().unwrap();
+    for row in &rows[..2] {
+        assert_eq!(row["from"], "Studio");
+        assert!(row.get("from_computer").is_none());
+    }
+    let name = format!("Shed[2J rm {}…", "x".repeat(148));
+    assert_eq!(rows[2]["from"], name);
+    assert_eq!(
+        rows[2]["from_computer"],
+        json!({"name":name, "fingerprint":MISSING})
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn join_stream_split_this_main_computer_goes_straight_to_a_pending_review() {
+    let mut calls = split_start_for(self_hub(), "pending_review");
+    let mut report = report();
+    report["result"]["cause"] = json!("lists_parted");
+    let origin = report["result"]["origin"].clone();
+    report["result"]["hub_added"]["items"][0]["writer"] = origin;
+    report["result"]["hub_added"]["items"][0]["writer_name"] = json!("Desk");
+    split_report(&mut calls, &report);
+    let request = Request {
+        computer: Some("Desk".into()),
+        ..join(false)
+    };
+    let run = sample("split-earlier-state", calls, request, &[Answer::Null]).await;
+    assert_eq!(
+        run.types(),
+        ["start", "phase", "split", "question", "not_now", "end"]
+    );
+    let split = run.one("split");
+    assert!(split["text"]
+        .as_str()
+        .unwrap()
+        .contains("out of sync with an earlier state of this computer"));
+    assert_eq!(
+        split["added"][0]["from"],
+        "an earlier state of this computer"
+    );
+    assert_eq!(run.outcome()["changed"], false);
+}
+
+#[tokio::test(start_paused = true)]
+async fn join_stream_split_this_main_computer_refuses_without_a_pending_review() {
+    for state in ["none", "running", "done"] {
+        let calls = split_start_for(self_hub(), state);
+        let request = Request {
+            computer: Some(LOCAL.into()),
+            ..join(false)
+        };
+        let run = play(calls, request, &[]).await;
+        assert_eq!(run.types(), ["start", "failed", "end"]);
+        assert_eq!(run.outcome()["code"], "not_paired");
+        assert_eq!(run.outcome()["changed"], false);
+        assert_eq!(
+            run.outcome()["sentence"],
+            "This computer is your main computer already."
+        );
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -174,8 +262,24 @@ async fn join_stream_split_unknown_blocker_stops_before_any_question() {
         run.one("split")["blockers"],
         json!(["Another review is in the way."])
     );
+    assert_eq!(
+        run.one("split")["blocker_details"],
+        json!([{
+            "kind":"future_blocker", "sentence":"Another review is in the way."
+        }])
+    );
     assert_eq!(run.outcome()["code"], "split_blocked");
     assert!(run.all("question").is_empty());
+
+    let mut calls = split_start();
+    let mut report = self::report();
+    report["result"]["blockers"] = json!([{"kind":format!("\u{1b}{}", "x".repeat(5000))}]);
+    split_report(&mut calls, &report);
+    let run = play(calls, join(false), &[]).await;
+    assert_eq!(
+        run.one("split")["blocker_details"][0]["kind"],
+        format!("{}…", "x".repeat(159))
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -201,12 +305,20 @@ async fn join_stream_split_removes_a_reopened_computer_by_fingerprint_then_refre
             split_report(&mut calls, &report());
             answers.push(Answer::Null);
         }
-        let run = play(calls, join(false), &answers).await;
+        let run = if code == 0 {
+            sample("split-remove-again", calls, join(false), &answers).await
+        } else {
+            play(calls, join(false), &answers).await
+        };
         assert_eq!(run.all("question")[0]["kind"], "remove_again");
         assert_eq!(run.all("question")[0]["selected"], 1);
         assert_eq!(
             run.all("question")[0]["title"],
             "Remove \"Work Desk\" again now?"
+        );
+        assert_eq!(
+            run.all("question")[0]["computer"],
+            json!({"name":"Work Desk", "fingerprint":"75877bb41d393b5fb8455ce60ecd8dda"})
         );
         assert_eq!(run.exit_code, code);
         if code == 0 {
@@ -239,6 +351,54 @@ async fn join_stream_split_does_not_choose_between_two_computers_with_one_id() {
     );
     let run = play(calls, join(false), &[]).await;
     assert!(run.all("question").is_empty());
+    assert!(run.one("split")["blocker_details"][0]
+        .get("computers")
+        .is_none());
+    assert_eq!(run.outcome()["code"], "split_blocked");
+}
+
+#[tokio::test(start_paused = true)]
+async fn join_stream_split_details_keep_the_computer_blocker_before_the_parts() {
+    let mut calls = split_start();
+    let mut blocked = report();
+    let fingerprint = "75877bb41d393b5fb8455ce60ecd8dda";
+    blocked["result"]["blockers"] = json!([{
+        "removed_box_id":MISSING, "kind":"member_removed_reopened", "action":"remove_again_now"
+    }]);
+    split_report(&mut calls, &blocked);
+    witnesses(&mut calls);
+    calls.expect(
+        "callosum",
+        "devices remove",
+        json!({"fingerprint":fingerprint,"stream":true}),
+        Ok(json!({"exit_code":0})),
+    );
+    // The computer reappeared. Don't ask to remove it twice in the same run.
+    split_report(
+        &mut calls,
+        &blocked_by(blocked, json!(["claustrum", "sample-part"])),
+    );
+    witnesses(&mut calls);
+    let run = sample(
+        "split-blocker-details",
+        calls,
+        join(false),
+        &[Answer::Choice(JOIN)],
+    )
+    .await;
+    let split = run.all("split")[1];
+    assert_eq!(
+        split["blocker_details"],
+        json!([
+            {"kind":"member_removed_reopened", "sentence":split["blockers"][0],
+                "computers":[{"name":"Work Desk", "fingerprint":fingerprint}]},
+            {"kind":"permission_recovery.blocked_modules",
+                "sentence":"Not synced yet: Credential Vault and sample-part on this computer haven't paused their shared permissions.",
+                "modules":[{"id":"claustrum","name":"Credential Vault"}, {"id":"sample-part","name":"sample-part"}]}
+        ])
+    );
+    assert_eq!(split["blockers"].as_array().unwrap().len(), 1);
+    assert_eq!(run.all("question").len(), 1);
     assert_eq!(run.outcome()["code"], "split_blocked");
 }
 
@@ -608,6 +768,15 @@ async fn join_stream_split_names_the_computers_that_are_too_old() {
         };
         assert!(run.all("question").is_empty());
         assert_eq!(run.one("split")["blockers"], json!([sentence]));
+        let detail = &run.one("split")["blocker_details"][0];
+        assert_eq!(detail["kind"], "computers_too_old");
+        assert_eq!(detail["sentence"], sentence);
+        if name.is_some() {
+            assert_eq!(
+                detail["computers"],
+                json!([{"name":"Garden shed"}, {"name":"Attic"}])
+            );
+        }
         assert_eq!(run.outcome()["code"], "split_blocked");
         assert_eq!(run.outcome()["changed"], false);
         assert_eq!(run.outcome()["sentence"], sentence);
@@ -666,6 +835,17 @@ async fn join_stream_split_names_the_parts_that_have_not_paused_their_permission
         assert_eq!(failed["changed"], false);
         assert_eq!(failed["retry"], true);
         assert_eq!(failed["sentence"], sentence);
+        let detail = &failed["blocker_details"][0];
+        assert_eq!(detail["kind"], "guards_pending");
+        assert_eq!(detail["sentence"], sentence);
+        if name.is_some() {
+            assert_eq!(detail["modules"], json!([
+                {"id":"claustrum", "name":"Credential Vault"},
+                {"id":"sample-part", "name":"sample-part"}
+            ]));
+        } else if sentence == general {
+            assert!(detail.get("modules").is_none());
+        }
         assert_eq!(
             failed["next"],
             "Update CortexKit on this computer, then try again."
@@ -932,12 +1112,20 @@ async fn join_stream_split_ends_when_parts_stay_unpaused() {
     let refused = play(calls, join(false), &[ACCEPT]).await;
     let ending = |run: &Recording| {
         let mut line = run.outcome().clone();
-        line.as_object_mut().unwrap().remove("seq");
+        let fields = line.as_object_mut().unwrap();
+        fields.remove("seq");
+        fields.remove("blocker_details");
         line
     };
     assert_eq!(ending(&run)["code"], "guards_pending");
     assert_eq!(ending(&run)["changed"], false);
     assert_eq!(ending(&run), ending(&refused));
+    let before = &run.outcome()["blocker_details"][0];
+    let after = &refused.outcome()["blocker_details"][0];
+    assert_eq!(before["kind"], "permission_recovery.blocked_modules");
+    assert_eq!(after["kind"], "guards_pending");
+    assert_eq!(before["modules"], after["modules"]);
+    assert_eq!(before["sentence"], after["sentence"]);
 }
 
 #[tokio::test(start_paused = true)]

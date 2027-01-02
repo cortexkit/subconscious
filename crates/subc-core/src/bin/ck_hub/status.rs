@@ -1114,10 +1114,21 @@ pub(super) async fn read_progress(
         if context == ProgressContext::Status
             && row.this_computer
             && row.state == State::NeedsAttention
-            && row.causes.is_none()
-            && super::split::needs_review(calls).await
         {
-            show_split(row, hub_name);
+            if roster.hub == Some(Hub::ThisComputer) {
+                // Fonsos and Projects can stop accepting changes for other reasons too.
+                if super::split::needs_review(calls).await {
+                    show_split(
+                        row,
+                        callosum::out_of_sync_with_earlier_state(&row.fingerprint),
+                    );
+                } else if row.causes.is_some() {
+                    row.message = None;
+                    row.causes = None;
+                }
+            } else if row.causes.is_none() && super::split::needs_review(calls).await {
+                show_split(row, callosum::out_of_sync(hub_name));
+            }
         }
         if context == ProgressContext::Status
             && row.this_computer
@@ -1134,8 +1145,8 @@ pub(super) async fn read_progress(
     progress
 }
 
-fn show_split(row: &mut ComputerProgress, hub_name: Option<&str>) {
-    row.message = Some(callosum::out_of_sync(hub_name));
+fn show_split(row: &mut ComputerProgress, sentence: String) {
+    row.message = Some(sentence);
     row.causes = Some(vec![hub::computer(
         hub::LISTS_PARTED,
         &row.fingerprint,
@@ -1173,7 +1184,7 @@ fn apply_sample(
                     hub_name
                 }
             };
-            show_split(row, hub_name);
+            show_split(row, callosum::out_of_sync(hub_name));
         }
         return;
     }

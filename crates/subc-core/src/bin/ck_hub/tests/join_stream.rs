@@ -278,6 +278,7 @@ async fn play(mut calls: Calls, request: Request, answers: &[Answer]) -> Recordi
 /// Plays a run and compares it with the recording of that name.
 async fn sample(name: &str, calls: Calls, request: Request, answers: &[Answer]) -> Recording {
     let recording = play(calls, request, answers).await;
+    assert_v1_6_bytes(name, &recording);
     let mut text = String::new();
     for line in &recording.lines {
         let mut line = line.clone();
@@ -301,6 +302,38 @@ async fn sample(name: &str, calls: Calls, request: Request, answers: &[Answer]) 
         .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
     assert_eq!(text, recorded, "{name}");
     recording
+}
+
+fn assert_v1_6_bytes(name: &str, recording: &Recording) {
+    let before = match name {
+        "split-paused" => include_str!("join_stream/v1.6/split-paused.jsonl"),
+        "split-blocked" => include_str!("join_stream/v1.6/split-blocked.jsonl"),
+        "split-computers-too-old" => include_str!("join_stream/v1.6/split-computers-too-old.jsonl"),
+        "split-guards-pending" => include_str!("join_stream/v1.6/split-guards-pending.jsonl"),
+        "split-parts-not-paused" => include_str!("join_stream/v1.6/split-parts-not-paused.jsonl"),
+        _ => return,
+    };
+    let mut text = String::new();
+    for mut line in recording.lines.clone() {
+        match line["type"].as_str().unwrap() {
+            "start" => line["version"] = json!(VERSION),
+            "split" => {
+                line.as_object_mut().unwrap().remove("blocker_details");
+                for group in ["keep", "removals", "not_kept", "review", "added"] {
+                    for row in line[group].as_array_mut().unwrap() {
+                        row.as_object_mut().unwrap().remove("from_computer");
+                    }
+                }
+            }
+            "failed" => {
+                line.as_object_mut().unwrap().remove("blocker_details");
+            }
+            _ => (),
+        }
+        text.push_str(&sorted(&line));
+        text.push('\n');
+    }
+    assert_eq!(text, before, "legacy fields of {name}");
 }
 
 /// Keys in order, also when another crate turns on serde_json's `preserve_order`.

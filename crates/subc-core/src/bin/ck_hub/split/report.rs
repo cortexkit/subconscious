@@ -3,9 +3,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use super::{app_text, Blocker, Choices, Recovery};
+use super::{app_text, Blocker, Choices, ComputerDetail, Preview, Recovery};
 
 pub(super) const MOVED_FILES: &str = "Your files and folders on this computer stay untouched.";
+pub(super) const EARLIER: &str = "an earlier state of this computer";
 
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -25,7 +26,14 @@ impl Cause {
         }
     }
 
-    pub(super) fn sentence(self) -> &'static str {
+    pub(super) fn sentence(self, earlier: bool) -> &'static str {
+        if earlier {
+            return match self {
+                Self::HubLogGap => "This computer lost its last changes, probably in a power cut.",
+                Self::ListsParted => "This computer is out of sync with an earlier state of this computer, because both were changed separately.",
+                Self::Other => "This computer is out of sync with an earlier state of this computer. Look at the differences before syncing.",
+            };
+        }
         match self {
             Self::HubLogGap => "Your main computer lost its last changes, probably in a power cut.",
             Self::ListsParted => {
@@ -70,7 +78,7 @@ pub(super) struct Item {
     pub(super) subject: Subject,
     pub(super) action: String,
     op: String,
-    writer: String,
+    writer: Option<String>,
     writer_name: Option<String>,
     pub(super) renamed_to: Option<String>,
     #[serde(default)]
@@ -86,7 +94,7 @@ impl Item {
     pub(super) fn writer(&self, origin: &str) -> Option<&str> {
         self.writer_name
             .as_deref()
-            .filter(|_| self.writer != origin)
+            .filter(|_| self.writer.as_deref() != Some(origin))
     }
 
     pub(super) fn required(&self) -> bool {
@@ -135,18 +143,26 @@ impl Item {
         }
     }
 
-    fn event(&self, origin: &str, include_default: bool) -> Value {
+    fn event(&self, origin: &str, include_default: bool, earlier: bool) -> Value {
+        let from = self.writer(origin).or(earlier.then_some(EARLIER));
         let mut row = json!({
             "item": self.entry_id,
             "kind": app_text(&self.subject.kind),
             "name": self.subject.name.as_deref().map(app_text),
             "action": app_text(&self.action),
-            "from": self.writer(origin).map(app_text),
+            "from": from.map(app_text),
             "renamed_to": self.renamed_to.as_deref().map(app_text),
             "choices": self.choices().collect::<Vec<_>>(),
         });
         if include_default {
             row["default"] = json!(self.default());
+        }
+        if let Some(computer) = from
+            .and(self.writer_name.as_deref())
+            .zip(self.writer.as_deref())
+            .and_then(|(name, fingerprint)| ComputerDetail::identified(name, fingerprint))
+        {
+            row["from_computer"] = json!(computer);
         }
         row
     }
@@ -246,15 +262,18 @@ impl Report {
         }
     }
 
-    pub(super) fn event(
-        &self,
-        previous: Option<&Report>,
-        blocker_text: &[String],
-        offline: &[String],
-    ) -> Value {
+    pub(super) fn event(&self, view: Preview<'_>) -> Value {
+        let Preview {
+            previous,
+            blockers,
+            blocker_details,
+            offline,
+            earlier,
+            ..
+        } = view;
         let group = |category| {
             self.visible(previous, category)
-                .map(|row| row.event(&self.origin, category != Category::Review))
+                .map(|row| row.event(&self.origin, category != Category::Review, false))
                 .collect::<Vec<_>>()
         };
         let withdrawn = previous.map(|old| {
@@ -273,13 +292,14 @@ impl Report {
         });
         json!({
             "cause": self.cause.code(),
-            "text": if previous.is_some() { super::CHANGED } else { self.cause.sentence() },
-            "blockers": blocker_text.iter().map(|text| app_text(text)).collect::<Vec<_>>(),
+            "text": if previous.is_some() { super::CHANGED } else { self.cause.sentence(earlier) },
+            "blockers": blockers.iter().map(|text| app_text(text)).collect::<Vec<_>>(),
+            "blocker_details": blocker_details,
             "keep": group(Category::OwnChange),
             "removals": group(Category::OwnDestructive),
             "not_kept": group(Category::OtherComputerChange),
             "review": group(Category::Review),
-            "added": self.added(previous).map(|row| row.event(&self.origin, true)).collect::<Vec<_>>(),
+            "added": self.added(previous).map(|row| row.event(&self.origin, true, earlier)).collect::<Vec<_>>(),
             "added_more": self.added_more(previous),
             "permissions_note": self.permission_witnesses_note.as_deref().map(app_text),
             "offline": offline.iter().map(|name| app_text(name)).collect::<Vec<_>>(),

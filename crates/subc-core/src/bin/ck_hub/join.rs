@@ -523,7 +523,7 @@ impl super::split::Front for Unasked {
     ) -> Result<std::collections::BTreeMap<String, String>, Stop> {
         Err(Stop::NotNow)
     }
-    fn ask_remove_again(&mut self, _: &str) -> Result<(), Stop> {
+    fn ask_remove_again(&mut self, _: &str, _: &str) -> Result<(), Stop> {
         Err(Stop::NotNow)
     }
     fn split_phase(

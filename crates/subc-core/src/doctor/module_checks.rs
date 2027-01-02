@@ -313,12 +313,12 @@ pub(super) fn hub_finding(
     let body = daemon.callosum_devices(deadline)?;
     match callosum::hub(&body) {
         Ok(Hub::Missing) => (),
-        Ok(Hub::Other) => {
+        Ok(hub @ (Hub::ThisComputer | Hub::Other)) => {
             return Ok(daemon
                 .hub_reconcile_status(deadline)
                 .ok()
                 .filter(|reply| reply["result"]["state"] == "pending_review")
-                .map(|_| split_list(&body)));
+                .and_then(|_| split_list(&body, hub)));
         }
         _ => return Ok(None),
     }
@@ -339,26 +339,42 @@ pub(super) fn hub_finding(
     ).for_module(callosum::MODULE)))
 }
 
-fn split_list(roster: &Value) -> Finding {
+fn split_list(roster: &Value, hub: Hub) -> Option<Finding> {
     let roster = roster.get("result").unwrap_or(roster);
-    let fingerprint = roster["hub"]["fingerprint"].as_str();
-    let name = roster["devices"]
-        .as_array()
-        .and_then(|devices| {
-            devices
-                .iter()
-                .find(|row| fingerprint.is_some() && row["fingerprint"].as_str() == fingerprint)
-        })
-        .and_then(|row| row["name"].as_str());
-    let remedy = callosum::split_list_remedy(name);
-    Finding::new(
-        "module.shared_list_split",
-        Layer::Module,
-        Severity::Warning,
-        callosum::out_of_sync(name),
-        json!({"remedy": remedy}),
+    let (summary, remedy) = if hub == Hub::ThisComputer {
+        // The fingerprint also works when this computer has no name or shares one.
+        let fingerprint = roster["self"]["fingerprint"].as_str().filter(|fp| {
+            fp.len() == 32 && fp.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        })?;
+        (
+            callosum::out_of_sync_with_earlier_state(fingerprint),
+            callosum::split_list_remedy(Some(fingerprint)),
+        )
+    } else {
+        let fingerprint = roster["hub"]["fingerprint"].as_str();
+        let name = roster["devices"]
+            .as_array()
+            .and_then(|devices| {
+                devices
+                    .iter()
+                    .find(|row| fingerprint.is_some() && row["fingerprint"].as_str() == fingerprint)
+            })
+            .and_then(|row| row["name"].as_str());
+        (
+            callosum::out_of_sync(name),
+            callosum::split_list_remedy(name),
+        )
+    };
+    Some(
+        Finding::new(
+            "module.shared_list_split",
+            Layer::Module,
+            Severity::Warning,
+            summary,
+            json!({"remedy": remedy}),
+        )
+        .for_module("entorhinal"),
     )
-    .for_module("entorhinal")
 }
 
 pub(super) fn collect_modules(

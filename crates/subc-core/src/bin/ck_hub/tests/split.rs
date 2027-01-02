@@ -58,6 +58,41 @@ async fn join_split_ckni_json_and_pipes_only_read_the_report() {
     }
 }
 
+#[tokio::test]
+async fn join_split_to_this_main_computer_only_previews_a_pending_review() {
+    for target in ["Desk", LOCAL] {
+        for state in ["none", "running", "pending_review"] {
+            let mut calls = Calls::default();
+            calls.roster(self_hub(), "established");
+            calls.expect(
+                REGISTRY,
+                split::STATUS,
+                json!({}),
+                Ok(json!({"result":{"state":state, "incident_id":INCIDENT}})),
+            );
+            if state == "pending_review" {
+                calls.expect(REGISTRY, split::REPORT, json!({}), Ok(report()));
+            }
+            let action = Action::Join {
+                computer: target.into(),
+                after_pairing: false,
+            };
+            let (result, out, err) = calls.run(action, false).await;
+            let error = result.unwrap_err().to_string();
+            if state == "pending_review" {
+                assert!(
+                    out.contains("Added from an earlier state of this computer"),
+                    "{out}"
+                );
+                assert!(error.contains("needs a terminal"), "{error}");
+            } else {
+                assert_eq!(error, "This computer is your main computer already.");
+                assert!(out.is_empty() && err.is_empty());
+            }
+        }
+    }
+}
+
 #[test]
 fn join_split_terminal_removal_has_no_empty_default_and_eof_does_not_confirm() {
     let mut value = report();
@@ -112,7 +147,9 @@ fn join_split_terminal_escapes_names_and_surplus_rows() {
             report: &report,
             previous: None,
             blockers: &[],
+            blocker_details: &[],
             offline: &[],
+            earlier: false,
         },
     )
     .unwrap();
@@ -288,7 +325,7 @@ impl split::Front for AtTerminal {
     ) -> Result<std::collections::BTreeMap<String, String>, Stop> {
         Ok([(REMOVAL.to_owned(), "leave".to_owned())].into())
     }
-    fn ask_remove_again(&mut self, _: &str) -> Result<(), Stop> {
+    fn ask_remove_again(&mut self, _: &str, _: &str) -> Result<(), Stop> {
         unreachable!("no computer has to be removed again")
     }
     fn split_phase(&mut self, _: Phase<'_>, _: Option<(u64, u64)>) -> Result<(), Stop> {

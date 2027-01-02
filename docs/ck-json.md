@@ -413,8 +413,9 @@ ck hub join --stream --resume
 
 The join for the Alfonso app. It asks before it changes anything, says what comes
 along, and follows the join to its end. `<computer>` is the name or the fingerprint
-of a paired computer. Pass the fingerprint, because two computers can have the same
-name. `--resume` takes no computer and goes on with the join that waits or runs on
+of a paired computer, or of this computer in the case described below. Pass the
+fingerprint, because two computers can have the same name. `--resume` takes no
+computer and goes on with the join that waits or runs on
 this computer, for example after the app was closed. A second start for the same
 computer goes on with that join too. No other argument is allowed but `--subc`
 before the command. `--json` and `--cancel` are refused.
@@ -460,9 +461,14 @@ Just before `end` stands one line that says how it ended:
 computer it used before. When it is true, this computer uses the other one already
 or may do so, and its own projects and Fonsos wait. `--resume` goes on from there.
 
-**Split lists (samples v1.2).** A named join to the main computer that is already
+**Sync again (samples v1.7).** A named join to the main computer that is already
 selected may go straight to `split`, without `before` or a change of main
-computer. The preview has `cause` (`lists_parted` or `hub_log_gap`), `text`,
+computer. If this computer is the selected main computer and
+`hub.reconcile_status` reports `pending_review`, its own name or fingerprint
+also goes straight to `split`. The other side is an earlier state of this computer.
+Without a pending review, naming this computer itself is refused.
+
+The preview has `cause` (`lists_parted` or `hub_log_gap`), `text`,
 `blockers` (sentences), `keep`, `removals`, `not_kept`, `review`, `added`,
 `added_more`, `permissions_note` and `offline` (computer names). Each row has
 `item` (the entry ID), `kind`, `name`, `action`, `from`, `renamed_to`, `choices`
@@ -472,6 +478,23 @@ question names the computer that needs removing. A successful removal prompts
 another preview; a failed removal ends with its exit code. Any other blocker
 ends the join without applying the preview. Changes that settle themselves are
 not in the preview.
+
+Since v1.7, a `remove_again` question includes `computer: {name, fingerprint}`
+when the computer is identified. A split row with `from` can also include
+`from_computer: {name, fingerprint}` when Fonsos and Projects supplies the
+writer's identity. `ck` does not look up a writer by name.
+
+`split.blocker_details` describes the blockers as objects with `kind`,
+`sentence`, and optional `computers` and `modules` arrays. The existing blockers
+come first in the same order, one for each sentence in `blockers`; a final
+`permission_recovery.blocked_modules` entry may make the list longer. Display
+these details instead of `blockers` when they are present, never both. `kind`
+is the blocker code (including codes this version of `ck` does not recognize).
+`computers` contains `{name, fingerprint}` objects; `fingerprint` is absent when
+Fonsos and Projects identifies a computer by name alone. Display that name but
+do not offer actions that need its identity. `modules` contains `{id, name}`
+objects, with the ID also used as the name when `ck` has no name for a part.
+Empty arrays on a detail are omitted.
 
 `confirm_split` follows the preview. To confirm, send `choice: 0` with an optional
 `choices` object keyed by `item`, for example:
@@ -515,6 +538,12 @@ computer isn't ready yet, and `split_blocked` with the other code in `refused_wi
 if `ck` doesn't know that code. `join_unconfirmed` only means that no answer came.
 The failure `lists_parted` means that this version of Fonsos and Projects can't put
 the lists together, and sets `retry: true`. A newer version may not be out yet, so show `next` as it is.
+
+Since v1.7, a `failed` event for parts that haven't paused includes
+`blocker_details` in the same shape. Its one detail has kind
+`permission_recovery.blocked_modules` when the preview was waiting for those
+parts, or `guards_pending` when the service refused the confirmed join. Its
+`sentence` is the event's existing `sentence`.
 
 **`before`.** Each item has `kind` and `count`, and most have `names`, at most 20.
 `count` can be larger than the number of names. New kinds can come later.

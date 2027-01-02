@@ -796,6 +796,28 @@ async fn status_reports_split_even_when_the_main_computer_did_not_change() {
 }
 
 #[tokio::test]
+async fn status_names_a_working_join_command_when_this_computer_is_main() {
+    for state in ["pending_review", "none"] {
+        let mut calls = Calls::default();
+        calls.roster(self_hub(), "away");
+        calls.sample(false, bus(Some(NEW), "ok"), registry(Some(NEW), "fenced"));
+        calls.expect(
+            REGISTRY,
+            super::split::STATUS,
+            json!({}),
+            Ok(json!({"result":{"state":state}})),
+        );
+        let (result, out, _) = calls.run(Action::Status, false).await;
+        result.unwrap();
+        if state == "pending_review" {
+            assert!(out.contains(&format!("This computer is out of sync with an earlier state of this computer. See the differences with: ck hub join {LOCAL}")), "{out}");
+        } else {
+            assert!(!out.contains("ck hub join"), "{out}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn status_suggests_cancelling_a_waiting_join_but_reviewing_split_lists() {
     for (state, expected_state) in [
         ("join_pending", "join_pending"),

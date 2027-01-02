@@ -5,6 +5,9 @@
 - When Chat Bots is available, add it with `ck setup wernicke` or choose it in Setup so your Fonsos can answer in Slack, Discord and Telegram. It stays off unless you choose it.
 - `ck restore` asks for the 24 words only once this computer is signed in, and says before that how long a sign-in takes without another device.
 - On Linux, an update of Credential Vault no longer fails now and then with "authenticated module provenance does not match the placed executable". It did when the service hadn't seen the vault's program file at its start, for example right after the computer had started.
+- On a Linux server, `ck config apply` can ask about a new entry in a settings file, such as one more provider in AI Model Routing. Until now it said that this computer can't ask about the change.
+- After a restore that stopped halfway, this computer's own backup leaves out the parts that still wait for the lost computer's data. Until now a backup could mix two computers.
+- On Windows and Linux, Alfonso can open again by itself after it closes, for example after a change of language. This needs the next Alfonso.
 
 ## 0.25.82
 

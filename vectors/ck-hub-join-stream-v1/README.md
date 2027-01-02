@@ -45,6 +45,7 @@ against scripted replies of the modules. "Studio" is the other computer. The
 | `split-stale-twice.jsonl` | Another change after confirmation ends the join. |
 | `split-permission-recovery-unavailable.jsonl` | Connected Devices cannot help recover permissions. |
 | `split-guards-pending.jsonl` | After the confirmation, two parts on this computer haven't paused their shared permissions. `ck` has no name for one of them, so its ID is there. |
+| `split-parts-not-paused.jsonl` | The same two parts haven't paused before the preview either. `ck` waits about 10 seconds for them, then ends the join without a preview or a question. |
 | `split-devices-not-ready.jsonl` | Connected Devices on this computer isn't ready yet, so the join is refused before it begins. |
 | `split-unknown-refusal.jsonl` | The join is refused with a code that `ck` doesn't know. Nothing was joined, and the refusal's own message says why. |
 | `pending-changes.jsonl` | This computer has changes that aren't saved yet with the main computer it used before. |

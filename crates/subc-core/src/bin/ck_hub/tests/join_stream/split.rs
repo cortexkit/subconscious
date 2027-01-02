@@ -802,3 +802,240 @@ async fn join_stream_split_refusals_say_that_nothing_was_joined() {
         assert_eq!(failed["changed"], false);
     }
 }
+
+fn blocked_by(mut report: Value, modules: Value) -> Value {
+    report["result"]["permission_recovery"]["blocked_modules"] = modules;
+    report
+}
+
+const WAITS_FOR_VAULT: &str = "Waiting for Credential Vault to pause its shared permissions.";
+
+#[tokio::test(start_paused = true)]
+async fn join_stream_split_waits_for_parts_and_goes_on_with_the_newest_report() {
+    let mut calls = split_start();
+    let blocked = blocked_by(report(), json!(["claustrum"]));
+    split_report(&mut calls, &blocked);
+    split_report(&mut calls, &blocked);
+    let mut newest = blocked_by(report(), json!([]));
+    newest["result"]["report_digest"] = json!("newest-report");
+    newest["result"]["items"][0]["subject"]["name"] = json!("Newest work");
+    split_report(&mut calls, &newest);
+    split_apply(
+        &mut calls,
+        &newest,
+        json!({(REMOVE):"leave_untouched"}),
+        Ok(applying()),
+    );
+    calls.expect(REGISTRY, protocol::STATUS, json!({}), Ok(done()));
+    let run = play(calls, join(false), &[ACCEPT]).await;
+    assert_eq!(
+        run.phases(),
+        [
+            "comparing_lists",
+            "comparing_lists",
+            "joining_lists",
+            "joining_lists"
+        ]
+    );
+    assert_eq!(run.all("phase")[1]["text"], WAITS_FOR_VAULT);
+    // Nobody sees the reports from before, so the newest isn't a changed one.
+    assert_eq!(run.one("split")["keep"][0]["name"], "Newest work");
+    assert_eq!(run.one("split")["changed"], Value::Null);
+    assert_eq!(run.all("question").len(), 1);
+    assert_eq!(run.outcome()["result"], "joined_again");
+}
+
+#[tokio::test(start_paused = true)]
+async fn join_stream_split_ends_when_parts_stay_unpaused() {
+    let mut calls = split_start();
+    let blocked = blocked_by(report(), json!(["claustrum", "sample-part"]));
+    for _ in 0..6 {
+        split_report(&mut calls, &blocked);
+    }
+    let started = tokio::time::Instant::now();
+    let run = sample("split-parts-not-paused", calls, join(false), &[]).await;
+    assert_eq!(started.elapsed().as_secs(), 10);
+    assert_eq!(run.phases(), ["comparing_lists", "comparing_lists"]);
+    assert_eq!(
+        run.all("phase")[1]["text"],
+        "Waiting for Credential Vault and sample-part to pause their shared permissions."
+    );
+    assert!(run.all("split").is_empty());
+    assert!(run.all("question").is_empty());
+    assert_eq!(run.exit_code, 1);
+
+    // It ends like a join that the service refused for the same parts.
+    let mut calls = split_start();
+    let report = report();
+    split_report(&mut calls, &report);
+    split_apply(
+        &mut calls,
+        &report,
+        json!({(REMOVE):"leave_untouched"}),
+        Err(refusal(
+            "guards_pending",
+            Some(json!({"modules":["claustrum", "sample-part"]})),
+        )),
+    );
+    let refused = play(calls, join(false), &[ACCEPT]).await;
+    let ending = |run: &Recording| {
+        let mut line = run.outcome().clone();
+        line.as_object_mut().unwrap().remove("seq");
+        line
+    };
+    assert_eq!(ending(&run)["code"], "guards_pending");
+    assert_eq!(ending(&run)["changed"], false);
+    assert_eq!(ending(&run), ending(&refused));
+}
+
+#[tokio::test(start_paused = true)]
+async fn join_stream_split_does_not_wait_without_ids_of_parts() {
+    let mut reports: Vec<_> = [
+        json!([]),
+        Value::Null,
+        json!({"claustrum":true}),
+        json!("claustrum"),
+        json!(7),
+        json!([7, null, ["claustrum"], " "]),
+    ]
+    .into_iter()
+    .map(|modules| blocked_by(report(), modules))
+    .collect();
+    for recovery in [None, Some(Value::Null)] {
+        let mut report = report();
+        let fields = report["result"].as_object_mut().unwrap();
+        fields.remove("permission_recovery");
+        if let Some(recovery) = recovery {
+            fields.insert("permission_recovery".into(), recovery);
+        }
+        reports.push(report);
+    }
+    for report in reports {
+        let mut calls = split_start();
+        split_report(&mut calls, &report);
+        let run = play(calls, join(false), &[Answer::Null]).await;
+        assert_eq!(run.phases(), ["comparing_lists"]);
+        assert_eq!(run.all("split").len(), 1);
+        assert_eq!(run.outcome()["type"], "not_now");
+    }
+
+    // A report without a usable state of the permissions can't be reviewed.
+    let mut calls = split_start();
+    let mut report = report();
+    report["result"]["permission_recovery"] = json!("holding");
+    split_report(&mut calls, &report);
+    let run = play(calls, join(false), &[]).await;
+    assert_eq!(run.phases(), ["comparing_lists"]);
+    assert!(run.all("question").is_empty());
+    assert_eq!(run.outcome()["type"], "failed");
+    assert_ne!(run.outcome()["code"], "guards_pending");
+}
+
+#[tokio::test(start_paused = true)]
+async fn join_stream_split_shows_what_ends_the_join_instead_of_waiting_for_parts() {
+    let other = json!({"kind":"future_blocker", "message":"Another review is in the way."});
+    let gone = json!({
+        "removed_box_id":MISSING, "kind":"member_removed_reopened", "action":"remove_again_now"
+    });
+    for (blockers, needs_unknown_choice) in [
+        (json!([other]), false),
+        (json!([gone, other]), false),
+        // Nobody can remove a computer that isn't on the list of computers.
+        (json!([gone]), false),
+        (json!([]), true),
+    ] {
+        // Once at the first look, and once while it already waits.
+        for waits in [false, true] {
+            let mut calls = split_start();
+            let mut blocked = blocked_by(report(), json!(["claustrum"]));
+            if waits {
+                split_report(&mut calls, &blocked);
+            }
+            blocked["result"]["blockers"] = blockers.clone();
+            if needs_unknown_choice {
+                let items = blocked["result"]["items"].as_array_mut().unwrap();
+                items.push(row_without_choices());
+            }
+            split_report(&mut calls, &blocked);
+            if blockers.as_array().unwrap().contains(&gone) {
+                calls.expect(
+                    "callosum",
+                    "callosum.computers_read",
+                    json!({}),
+                    Ok(json!({"result":{"computers":[]}})),
+                );
+            }
+            let run = play(calls, join(false), &[]).await;
+            assert_eq!(run.phases().len(), if waits { 2 } else { 1 });
+            assert_eq!(
+                run.one("split")["blockers"].as_array().unwrap().len(),
+                blockers.as_array().unwrap().len()
+            );
+            assert!(run.all("question").is_empty());
+            assert_eq!(run.outcome()["code"], "split_blocked");
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn join_stream_split_waits_for_parts_again_at_a_later_look() {
+    // After a report that had changed when it was confirmed.
+    let mut calls = split_start();
+    let first = report();
+    split_report(&mut calls, &first);
+    split_apply(
+        &mut calls,
+        &first,
+        json!({(REMOVE):"leave_untouched"}),
+        Err(refusal("reconcile_report_stale", None)),
+    );
+    let blocked = blocked_by(report(), json!(["claustrum"]));
+    split_report(&mut calls, &blocked);
+    let mut second = report();
+    second["result"]["report_digest"] = json!("second-report");
+    split_report(&mut calls, &second);
+    split_apply(
+        &mut calls,
+        &second,
+        json!({(REMOVE):"leave_untouched"}),
+        Ok(applying()),
+    );
+    calls.expect(REGISTRY, protocol::STATUS, json!({}), Ok(done()));
+    let run = play(calls, join(false), &[ACCEPT, Answer::Choice(JOIN)]).await;
+    assert_eq!(run.all("phase")[2]["text"], WAITS_FOR_VAULT);
+    assert_eq!(run.all("split").len(), 2);
+    assert_eq!(run.all("split")[1]["changed"], true);
+    assert_eq!(
+        run.all("question")[1]["retained"],
+        json!({(REMOVE):"leave"})
+    );
+    assert_eq!(run.outcome()["result"], "joined_again");
+
+    // Before the question about a computer, and after that computer was removed.
+    let mut calls = split_start();
+    let mut reopened = blocked_by(report(), json!(["claustrum"]));
+    reopened["result"]["blockers"] = json!([{
+        "removed_box_id":MISSING, "kind":"member_removed_reopened", "action":"remove_again_now"
+    }]);
+    split_report(&mut calls, &reopened);
+    witnesses(&mut calls);
+    reopened["result"]["permission_recovery"]["blocked_modules"] = json!([]);
+    split_report(&mut calls, &reopened);
+    witnesses(&mut calls);
+    calls.expect(
+        "callosum",
+        "devices remove",
+        json!({"fingerprint":"75877bb41d393b5fb8455ce60ecd8dda", "stream":true}),
+        Ok(json!({"exit_code":0})),
+    );
+    for _ in 0..6 {
+        split_report(&mut calls, &blocked);
+    }
+    let run = play(calls, join(false), &[Answer::Choice(JOIN)]).await;
+    assert_eq!(run.all("phase")[1]["text"], WAITS_FOR_VAULT);
+    assert_eq!(run.all("phase")[3]["text"], WAITS_FOR_VAULT);
+    assert_eq!(run.phases().len(), 4);
+    assert_eq!(run.one("question")["kind"], "remove_again");
+    assert_eq!(run.all("split").len(), 1);
+    assert_eq!(run.outcome()["code"], "guards_pending");
+}

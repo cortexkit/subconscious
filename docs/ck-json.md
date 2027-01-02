@@ -500,8 +500,10 @@ work continues.
 Other split failures include `split_blocked` and `permission_recovery_unavailable`.
 Since `ck` 0.25.85, `guards_pending` means that nothing was joined, because parts of
 CortexKit on this computer haven't paused their shared permissions. `sentence` names
-them if they are known. Since the same version, every refused join of split lists
-says that nothing was joined: `devices_unavailable` if Connected Devices on this
+them if they are known. It can come before the first `split` or any later one: `ck`
+says in a `comparing_lists` phase which parts it waits for, and gives them about 10
+seconds before it shows the preview. It can also come after `confirm_split`. Since the
+same version, every refused join of split lists says that nothing was joined: `devices_unavailable` if Connected Devices on this
 computer isn't ready yet, and `split_blocked` with the other code in `refused_with`
 if `ck` doesn't know that code. `join_unconfirmed` only means that no answer came.
 The failure `lists_parted` means that this version of Fonsos and Projects can't put

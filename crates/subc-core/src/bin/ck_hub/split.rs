@@ -1,6 +1,6 @@
 //! Review and follow a reconciliation on the main computer already selected.
 
-use std::{collections::BTreeMap, path::Path, process::Stdio};
+use std::{borrow::Cow, collections::BTreeMap, path::Path, process::Stdio};
 
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -9,7 +9,7 @@ use subc_core::setup::{callosum, part_name, presentation::plain};
 use super::super::{ck_terminal_confirm, running_executable, terminal_safe_string};
 use super::{
     join::{self, Stop},
-    message, refusal, status, CallFailure, CkError, ModuleCalls, POLL_INTERVAL,
+    message, refusal, status, CallFailure, CkError, Duration, Instant, ModuleCalls, POLL_INTERVAL,
 };
 use report::Report;
 
@@ -26,6 +26,10 @@ const COMPUTERS: &str = "callosum.computers_read";
 const CHANGED: &str = "The lists changed since you looked. Review what is new.";
 const BLOCKED: &str = "Something in these lists can't be joined automatically.";
 const NOTHING_WAITS: &str = "No permissions are waiting to resume.";
+/// How long a review waits for parts on this computer to pause their shared
+/// permissions. Right after a start that takes seconds; a part that is too old
+/// to pause never does, so waiting longer wouldn't help.
+const PAUSE_WAIT: Duration = Duration::from_secs(10);
 
 type Choices = BTreeMap<String, String>;
 
@@ -38,7 +42,7 @@ pub(super) trait Front {
         offline: &[String],
     ) -> Result<Choices, Stop>;
     fn ask_remove_again(&mut self, name: &str) -> Result<(), Stop>;
-    fn split_phase(&mut self, phase: Phase, counts: Option<(u64, u64)>) -> Result<(), Stop>;
+    fn split_phase(&mut self, phase: Phase<'_>, counts: Option<(u64, u64)>) -> Result<(), Stop>;
     fn split_started(&mut self) {}
     fn split_verified(&mut self) {}
     fn split_interrupted(&mut self) -> Result<(), Stop> {
@@ -67,18 +71,30 @@ pub(super) struct Paused<'a> {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum Phase {
+pub(super) enum Phase<'a> {
     Comparing,
+    /// The names of the parts on this computer that haven't paused yet.
+    WaitingForParts(&'a [String]),
     Confirming,
     Joining,
     WaitingPermissions,
     RemovingAgain,
 }
 
-impl Phase {
-    fn description(self) -> (&'static str, &'static str) {
-        match self {
+impl Phase<'_> {
+    fn description(self) -> (&'static str, Cow<'static, str>) {
+        let (kind, text) = match self {
             Self::Comparing => ("comparing_lists", "Comparing the shared lists."),
+            // Nothing is joined yet, so for an app this still belongs to the
+            // comparison, which every app that shows split lists knows.
+            Self::WaitingForParts(parts) => {
+                let whose = if parts.len() == 1 { "its" } else { "their" };
+                let text = format!(
+                    "Waiting for {} to pause {whose} shared permissions.",
+                    listed(parts)
+                );
+                return ("comparing_lists", text.into());
+            }
             Self::Confirming => (
                 "joining_lists",
                 "Joining the shared lists. This computer may ask you to verify it's you.",
@@ -89,7 +105,8 @@ impl Phase {
                 "comparing_lists",
                 "Removing the computer again. This computer may ask you to verify it's you.",
             ),
-        }
+        };
+        (kind, text.into())
     }
 }
 
@@ -207,8 +224,10 @@ struct Recovery {
     phase: String,
     #[serde(default)]
     missing_witnesses: Vec<String>,
-    /// Module IDs on this computer. Older versions leave them out. The review
-    /// doesn't show those of a report, because the parts pause only after the yes.
+    /// IDs of the modules on this computer that haven't confirmed yet that they
+    /// paused their shared permissions. They are asked to as soon as the split is
+    /// found, and a join is refused while one of them is left. Older versions of
+    /// the service leave this list out.
     #[serde(default)]
     blocked_modules: Value,
 }
@@ -305,15 +324,24 @@ fn part_names(modules: &Value) -> Vec<String> {
         .collect()
 }
 
+/// Names in a sentence: "A", "A and B" or "A, B and C".
+fn listed(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [name] => name.clone(),
+        [names @ .., last] => format!("{} and {last}", names.join(", ")),
+    }
+}
+
 /// Says which parts on this computer still hold up the permissions, as the
 /// beginning of a sentence. Without names it speaks of a part in general.
 pub(super) fn parts_not_paused(parts: &[String]) -> String {
     match parts {
         [] => "a part of CortexKit on this computer hasn't paused its shared permissions".into(),
         [part] => format!("{part} on this computer hasn't paused its shared permissions"),
-        [parts @ .., last] => format!(
-            "{} and {last} on this computer haven't paused their shared permissions",
-            parts.join(", ")
+        parts => format!(
+            "{} on this computer haven't paused their shared permissions",
+            listed(parts)
         ),
     }
 }
@@ -390,7 +418,8 @@ async fn review(
     let mut previous = None;
     let mut choices = Choices::new();
     let mut stale = false;
-    let mut removed = Vec::new();
+    let mut removed: Vec<String> = Vec::new();
+    let mut wait_until = None;
     front.split_phase(Phase::Comparing, None)?;
     loop {
         let value = join::registry_call(calls, REPORT, json!({}))
@@ -426,6 +455,45 @@ async fn review(
             .map(|blocker| blocker.sentence(&computers))
             .collect();
         let offline = computers.names(witnesses);
+        let removable = |id: &str| {
+            computers
+                .find(id)
+                .filter(|_| !removed.iter().any(|old| old == id))
+        };
+        let parts = report
+            .permission_recovery
+            .as_ref()
+            .map_or_else(Vec::new, Recovery::blocked_parts);
+        // The service refuses the join while one of these parts hasn't paused, so
+        // wait before anybody has to decide anything. Don't wait if nobody can
+        // decide here, or if the join ends at this report for another reason.
+        if !parts.is_empty()
+            && !front.split_read_only()
+            && !report.needs_unknown_choice()
+            && !report
+                .blockers
+                .iter()
+                .any(|blocker| blocker.remove_again().is_none())
+            && report
+                .blockers
+                .first()
+                .and_then(Blocker::remove_again)
+                .is_none_or(|id| removable(id).is_some())
+        {
+            let until = match wait_until {
+                Some(until) => until,
+                None => {
+                    front.split_phase(Phase::WaitingForParts(&parts), None)?;
+                    *wait_until.insert(Instant::now() + PAUSE_WAIT)
+                }
+            };
+            if Instant::now() >= until {
+                return Err(refusal::guards_pending(&parts));
+            }
+            tokio::time::sleep(POLL_INTERVAL).await;
+            continue;
+        }
+        wait_until = None;
         front.preview_split(Preview {
             report: &report,
             previous: previous.as_ref(),
@@ -452,10 +520,7 @@ async fn review(
                 .remove_again()
                 .expect("only the remove-again blockers can remain");
             let name = computers.name(id);
-            let Some(computer) = computers
-                .find(id)
-                .filter(|_| !removed.iter().any(|old| old == id))
-            else {
+            let Some(computer) = removable(id) else {
                 return Err(refusal::split_remove_unavailable(&name));
             };
             front.ask_remove_again(&name)?;

@@ -75,7 +75,7 @@ impl Front for Events<'_> {
         }
     }
 
-    fn split_phase(&mut self, phase: Phase, counts: Option<(u64, u64)>) -> Result<(), Stop> {
+    fn split_phase(&mut self, phase: Phase<'_>, counts: Option<(u64, u64)>) -> Result<(), Stop> {
         let (kind, text) = phase.description();
         let mut fields = json!({"phase": kind, "text": text});
         if let Some((done, total)) = counts {

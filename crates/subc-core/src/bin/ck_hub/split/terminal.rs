@@ -330,11 +330,12 @@ impl<O: Write, E: Write> Front for Terminal<'_, O, E> {
         )
     }
 
-    fn split_phase(&mut self, phase: Phase, counts: Option<(u64, u64)>) -> Result<(), Stop> {
+    fn split_phase(&mut self, phase: Phase<'_>, counts: Option<(u64, u64)>) -> Result<(), Stop> {
         if self.output.json_output.enabled || self.output.json_output.ckni {
             return Ok(());
         }
         let (_, text) = phase.description();
+        let text = terminal_safe_string(&text);
         let out = &mut self.output.err;
         if let Some((done, total)) = counts {
             output_line(out, format_args!("{text} {done} of {total}"))

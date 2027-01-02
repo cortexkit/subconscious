@@ -291,7 +291,7 @@ impl split::Front for AtTerminal {
     fn ask_remove_again(&mut self, _: &str) -> Result<(), Stop> {
         unreachable!("no computer has to be removed again")
     }
-    fn split_phase(&mut self, _: Phase, _: Option<(u64, u64)>) -> Result<(), Stop> {
+    fn split_phase(&mut self, _: Phase<'_>, _: Option<(u64, u64)>) -> Result<(), Stop> {
         Ok(())
     }
     fn split_done(&mut self, _: &str, _: Option<Paused<'_>>) -> Result<(), Stop> {
@@ -383,6 +383,64 @@ async fn join_split_terminal_names_parts_that_have_not_paused() {
             error,
             format!("Not joined yet: {who}. Update CortexKit here with `ck upgrade`, then try again.")
         );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn join_split_terminal_ends_before_the_preview_when_parts_stay_unpaused() {
+    let mut report = report();
+    report["result"]["permission_recovery"]["blocked_modules"] =
+        json!(["claustrum", "sample-part"]);
+    let mut calls = Calls::default();
+    calls.expect(
+        REGISTRY,
+        split::STATUS,
+        json!({}),
+        Ok(json!({"result":{"state":"pending_review", "incident_id":INCIDENT}})),
+    );
+    for _ in 0..6 {
+        calls.expect(REGISTRY, split::REPORT, json!({}), Ok(report.clone()));
+    }
+    let mut person = AtTerminal(Vec::new());
+    let stop = split::try_join(&mut calls, &mut person, true)
+        .await
+        .err()
+        .unwrap();
+    assert!(calls.0.is_empty());
+    assert!(person.0.is_empty());
+    assert_eq!(
+        stop.into_terminal().to_string(),
+        "Not joined yet: Credential Vault and sample-part on this computer haven't paused their shared permissions. Update CortexKit here with `ck upgrade`, then try again."
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn join_split_without_a_terminal_does_not_wait_for_parts() {
+    for json in [false, true] {
+        let mut calls = begin_review();
+        let Ok(reply) = &mut calls.0.back_mut().unwrap().reply else {
+            unreachable!()
+        };
+        reply["result"]["permission_recovery"]["blocked_modules"] = json!(["claustrum"]);
+        let action = Action::Join {
+            computer: "Studio".into(),
+            after_pairing: false,
+        };
+        let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+        let error = run_with(
+            &mut calls,
+            action,
+            json.into(),
+            false,
+            &mut stdout,
+            &mut stderr,
+        )
+        .await
+        .unwrap_err();
+        assert!(calls.0.is_empty());
+        assert!(error.to_string().contains("needs a terminal"));
+        assert!(!stdout.is_empty());
+        assert!(!String::from_utf8(stderr).unwrap().contains("Waiting for"));
     }
 }
 

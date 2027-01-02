@@ -557,6 +557,17 @@ async fn requested_renewal_requires_strict_params_but_accepts_an_undo_and_a_vaul
         assert_eq!(hub.fixture().record(), hub.earlier.old);
         hub.earlier.assert_streams_untouched();
     }
+    for known in ["restored", "restore_undone", "unpaired"] {
+        let mut request = hub.wire_request("known");
+        request["params"]["reason"] = json!(known);
+        assert!(
+            serde_json::from_value::<crate::federation::hub::area::RenewRequest>(
+                request["params"].clone()
+            )
+            .is_ok_and(|request| request.valid()),
+            "{known}"
+        );
+    }
     let mut undo = hub.wire_request(&" ~".repeat(64));
     undo["params"]["reason"] = json!("restore_undone");
     hub.fixture().vault.down.store(true, Ordering::SeqCst);

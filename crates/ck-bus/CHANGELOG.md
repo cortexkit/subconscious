@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.13.126
+
+- Fonsos and Projects can also have the message hub start anew for a computer that was unpaired from all others.
+
 ## 0.13.125
 
 - After a restore onto a single new computer, or after its undo, Fonsos and Projects can have the message hub start anew, with a new key and empty shared lists (`ckbus.hub_renew`). A hub that other computers use is left alone.

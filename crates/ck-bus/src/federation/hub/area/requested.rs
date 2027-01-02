@@ -22,6 +22,8 @@ const FILE: &str = "hub-renewal.json";
 enum Reason {
     Restored,
     RestoreUndone,
+    /// This computer was unpaired from all others and goes on alone.
+    Unpaired,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

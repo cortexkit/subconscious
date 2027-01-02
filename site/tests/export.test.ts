@@ -119,7 +119,8 @@ test('fixture builds serve searchable docs in two looks and remove stale module 
 
   await t.test('renders the five navigation sections in order', async () => {
     await open(page, origin, '/');
-    const sections = page.locator('#nd-sidebar').getByText(/^(Getting started|Using ck|How it works|Modules|Troubleshooting)$/);
+    // The sidebar also holds the menu of parts that only a phone shows.
+    const sections = page.locator('#nd-sidebar').getByText(/^(Getting started|Using ck|How it works|Modules|Troubleshooting)$/).filter({ visible: true });
     assert.deepEqual(await sections.allTextContents(), ['Getting started', 'Using ck', 'How it works', 'Modules', 'Troubleshooting']);
   });
 
@@ -163,7 +164,11 @@ test('fixture builds serve searchable docs in two looks and remove stale module 
     }
     // Pick the look that the system doesn't have. From then on no page may begin in the system's look.
     await page.emulateMedia({ colorScheme: 'light' });
+    await open(page, origin, '/');
+    // The switch marks the current choice as soon as the page's own script runs, and answers from then on.
+    await page.locator('#nd-subnav [data-theme-toggle] .bg-fd-accent').waitFor();
     await page.locator('#nd-subnav').getByRole('button', { name: 'Dark', exact: true }).click();
+    await page.locator('html.dark').waitFor();
     await page.addInitScript(() => {
       const seen: string[] = [];
       Object.assign(window, { seen });
@@ -179,7 +184,9 @@ test('fixture builds serve searchable docs in two looks and remove stale module 
       assert.deepEqual([...new Set(await page.evaluate(() => (window as unknown as { seen: string[] }).seen))], [ground.dark]);
     }
     assert.deepEqual(await page.evaluate(() => Object.entries(localStorage)), [['theme', 'dark']]);
+    await page.locator('#nd-subnav [data-theme-toggle] .bg-fd-accent').waitFor();
     await page.locator('#nd-subnav').getByRole('button', { name: 'System', exact: true }).click();
+    await page.locator('html.light').waitFor();
     assert.deepEqual(await look(page), ['light', ground.light]);
   });
 
